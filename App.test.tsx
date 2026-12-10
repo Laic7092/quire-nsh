@@ -1,0 +1,350 @@
+import { expect, open, test } from "nsh/test";
+import { SAMPLE_EPUB_BASE64 } from "./src/fixtures/sample-epub";
+
+const TXT = [
+  "第一章 起风",
+  "风从海上来。",
+  "他合上书。",
+  "",
+  "第二章 落雨",
+  "雨落在窗上。",
+  "",
+  "第三章 归航",
+  "船回来了。",
+].join("\n");
+
+function bytesOf(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+function screen(app: { texts(): string[] }): string {
+  return app.texts().join("\n");
+}
+
+test("imports a TXT, reads it and deletes it", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("id:library");
+  expect(screen(app)).toContain("书架还是空的");
+
+  app.onPick(() => [{ name: "海上的书.txt", data: new TextEncoder().encode(TXT) }]);
+  await app.press("id:import");
+  await app.waitFor("text:海上的书");
+
+  await app.press("text:海上的书");
+  await app.waitFor("id:reader");
+  expect(screen(app)).toContain("风从海上来");
+  expect(screen(app)).toContain("第一章 起风");
+
+  await app.press("id:reader-toc");
+  await app.waitFor("id:toc-list");
+  expect(screen(app)).toContain("第三章 归航");
+  const toc = app.layout("id:toc-list");
+  expect(toc).not.toBeNull();
+  expect(toc!.height).toBeGreaterThan(150);
+  expect(toc!.width).toBeGreaterThan(200);
+  await app.press("id:toc-item-1");
+  await app.waitFor("id:reader");
+  expect(screen(app)).toContain("雨落在窗上");
+
+  await app.press("id:footer-next");
+  expect(screen(app)).toContain("船回来了");
+
+  await app.press("id:reader-back");
+  await app.waitFor("id:library");
+  await app.press("label:删除《海上的书》");
+  await app.press("id:delete-confirm");
+  await app.waitFor("id:import-empty");
+  expect(screen(app)).toContain("书架还是空的");
+});
+
+test("imports an EPUB and reads its chapters", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("id:library");
+  app.onPick(() => [{ name: "星海拾遗.epub", data: bytesOf(SAMPLE_EPUB_BASE64) }]);
+  await app.press("id:import");
+  await app.waitFor("text:星海拾遗");
+  expect(screen(app)).toContain("林晚");
+
+  await app.press("text:星海拾遗");
+  await app.waitFor("id:reader");
+  const text = screen(app);
+  expect(text).toContain("他推开门");
+
+  await app.press("id:reader-toc");
+  await app.waitFor("id:toc-list");
+  expect(screen(app)).toContain("第二章 归来");
+
+  await app.press("id:toc-item-1");
+  await app.waitFor("id:reader");
+  expect(screen(app)).toContain("雨停了");
+});
+
+function seededStorage(): Record<string, string> {
+  const chapters = Array.from({ length: 5 }, (_, index) => ({
+    title: `第 ${index + 1} 章`,
+    html: `<p>这是第 ${index + 1} 章的开头。</p>` + "<p>海风一直吹着，船一直往前。</p>".repeat(80),
+  }));
+  const content = {
+    title: "旧书",
+    author: "某人",
+    format: "txt",
+    chapters,
+    toc: chapters.map((chapter, chapter_) => ({ title: chapter.title, chapter: chapter_ })),
+  };
+  const meta = {
+    id: "seed1",
+    title: "旧书",
+    author: "某人",
+    format: "txt",
+    chapters: chapters.length,
+    addedAt: 1000,
+    openedAt: 2000,
+    percent: 44,
+  };
+  const progress = { chapter: 2, fraction: 0.5, percent: 50, updatedAt: 3000 };
+  return {
+    "quire.index": JSON.stringify([meta]),
+    "quire.book.seed1": JSON.stringify(content),
+    "quire.progress.seed1": JSON.stringify(progress),
+    "quire.settings": JSON.stringify({ fontSize: 19, lineHeight: 1.75, theme: "sepia" }),
+  };
+}
+
+test("opens where it was left, saves progress and settings", async () => {
+  const app = await open("./App.tsx", { storage: seededStorage() });
+  await app.waitFor("id:library");
+  expect(screen(app)).toContain("旧书");
+
+  await app.press("text:旧书");
+  await app.waitFor("id:reader");
+  expect(screen(app)).toContain("第 3 章");
+
+  const before = app.storage()["quire.progress.seed1"];
+  expect(before).toBeDefined();
+
+  await app.scroll("id:reader-scroll", 500);
+  await app.wait(500);
+  const after = JSON.parse(app.storage()["quire.progress.seed1"] ?? "{}") as {
+    chapter?: number;
+    fraction?: number;
+  };
+  expect(after.chapter).toBe(2);
+  expect(after.fraction).toBeGreaterThan(0);
+
+  // A long scroll runs on into the next chapter, seamlessly.
+  await app.scroll("id:reader-scroll", 3000);
+  await app.wait(700);
+  expect(screen(app)).toContain("第 4 章");
+  const crossed = JSON.parse(app.storage()["quire.progress.seed1"] ?? "{}") as {
+    chapter?: number;
+  };
+  expect(crossed.chapter).toBeGreaterThan(2);
+
+  await app.press("id:reader-settings");
+  await app.press("id:font-larger");
+  await app.press("id:settings-close");
+  await app.wait(50);
+  const settings = JSON.parse(app.storage()["quire.settings"] ?? "{}") as { fontSize?: number };
+  expect(settings.fontSize).toBe(20);
+
+  await app.press("id:reader-back");
+  await app.waitFor("id:library");
+  const index = JSON.parse(app.storage()["quire.index"] ?? "[]") as { percent?: number }[];
+  expect(index[0].percent).toBeGreaterThan(0);
+});
+
+function longChapters(count: number): { chapters: unknown[]; toc: unknown[] } {
+  const chapters = Array.from({ length: count }, (_, index) => ({
+    title: `第 ${index + 1} 章`,
+    html:
+      `<p>这是第 ${index + 1} 章的开头。</p>` +
+      "<p>海风一直吹着，船一直往前。船上的灯亮了一夜，天亮时才慢慢暗下去。</p>".repeat(60),
+  }));
+  return {
+    chapters,
+    toc: chapters.map((chapter, index) => ({ title: chapter.title, chapter: index })),
+  };
+}
+
+function seedBook(options: {
+  title: string;
+  chapters: number;
+  chapter?: number;
+  fraction?: number;
+  mode?: "scroll" | "paged";
+}): Record<string, string> {
+  const content = longChapters(options.chapters);
+  const chapter = options.chapter ?? 0;
+  const fraction = options.fraction ?? 0;
+  return {
+    "quire.index": JSON.stringify([
+      {
+        id: "seed1",
+        title: options.title,
+        author: "",
+        format: "txt",
+        chapters: options.chapters,
+        addedAt: 1,
+        openedAt: 2,
+        percent: 10,
+      },
+    ]),
+    "quire.book.seed1": JSON.stringify({
+      title: options.title,
+      author: "",
+      format: "txt",
+      chapters: content.chapters,
+      toc: content.toc,
+    }),
+    "quire.progress.seed1": JSON.stringify({
+      chapter,
+      fraction,
+      percent: 10,
+      updatedAt: 3,
+    }),
+    "quire.settings": JSON.stringify({
+      fontSize: 18,
+      lineHeight: 1.75,
+      theme: "light",
+      mode: options.mode ?? "scroll",
+    }),
+  };
+}
+
+function pageLabel(app: { texts(): string[] }): string | null {
+  return app.texts().find((text) => /^\d+ \/ \d+$/.test(text)) ?? null;
+}
+
+async function waitForPage(
+  app: { texts(): string[]; wait(ms: number): Promise<void> },
+  predicate: (label: string | null) => boolean,
+  timeout = 3000,
+): Promise<string | null> {
+  const start = Date.now();
+  let label = pageLabel(app);
+  while (!predicate(label) && Date.now() - start < timeout) {
+    await app.wait(80);
+    label = pageLabel(app);
+  }
+  return label;
+}
+
+test("renders only the chapters around the viewport", async () => {
+  const app = await open("./App.tsx", {
+    storage: seedBook({ title: "多章之书", chapters: 60, chapter: 30 }),
+  });
+  await app.waitFor("id:library");
+  await app.press("text:多章之书");
+  await app.waitFor("id:reader");
+  await app.wait(300);
+
+  expect(app.layout("id:chapter-row-30")).not.toBeNull();
+  expect(app.layout("id:chapter-row-0")).toBeNull();
+  expect(app.layout("id:chapter-row-59")).toBeNull();
+});
+
+test("pages through a chapter and keeps the mode", async () => {
+  const app = await open("./App.tsx", {
+    storage: seedBook({ title: "分页之书", chapters: 6, chapter: 2, fraction: 0.45, mode: "paged" }),
+  });
+  await app.waitFor("id:library");
+  await app.press("text:分页之书");
+  await app.waitFor("id:reader");
+  await app.wait(400);
+
+  const first = pageLabel(app);
+  expect(first).not.toBeNull();
+  const [page, pages] = first!.split(" / ").map(Number);
+  expect(pages).toBeGreaterThan(1);
+  expect(page).toBeGreaterThan(1);
+
+  if (page < pages) {
+    await app.press("id:footer-next");
+    const second = await waitForPage(app, (label) => label === `${page + 1} / ${pages}`);
+    expect(second).toBe(`${page + 1} / ${pages}`);
+
+    // A swipe turns a page too (the scroll view stops at page boundaries).
+    await app.scroll("id:reader-scroll", 900);
+    const afterSwipe = await waitForPage(app, (label) => label !== second);
+    expect(afterSwipe).not.toBe(second);
+  }
+
+  await app.press("id:reader-settings");
+  await app.press("id:mode-scroll");
+  await app.press("id:settings-close");
+  await app.wait(100);
+  const settings = JSON.parse(app.storage()["quire.settings"] ?? "{}") as { mode?: string };
+  expect(settings.mode).toBe("scroll");
+  expect(app.shows("id:reader-page")).toBe(false);
+});
+
+test("crosses chapter edges in paged mode", async () => {
+  const app = await open("./App.tsx", {
+    storage: seedBook({ title: "边际之书", chapters: 5, chapter: 2, mode: "paged" }),
+  });
+  await app.waitFor("id:library");
+  await app.press("text:边际之书");
+  await app.waitFor("id:reader");
+  await app.wait(400);
+
+  expect(pageLabel(app)?.startsWith("1 / ")).toBe(true);
+  expect(screen(app)).toContain("这是第 3 章的开头。");
+
+  // Back from a chapter's first page opens the previous chapter at its end.
+  await app.press("id:footer-prev");
+  const lastLabel = await waitForPage(app, (label) => {
+    const parts = label?.split(" / ").map(Number);
+    return !!parts && parts.length === 2 && parts[0] === parts[1] && parts[0] > 1;
+  });
+  const last = lastLabel?.split(" / ").map(Number) ?? [0, 0];
+  expect(last[0]).toBe(last[1]);
+  expect(screen(app)).toContain("第 2 章");
+  expect(screen(app)).not.toContain("第 3 章");
+
+  // Forward from the last page opens the next chapter at its first page.
+  await app.press("id:footer-next");
+  expect((await waitForPage(app, (label) => label?.startsWith("1 / ") ?? false))?.startsWith("1 / ")).toBe(true);
+  expect(screen(app)).toContain("第 3 章");
+
+  await app.press("id:reader-toc");
+  await app.waitFor("id:toc-list");
+  await app.press("id:toc-item-0");
+  await waitForPage(app, (label) => label?.startsWith("1 / ") ?? false);
+  expect(app.enabled("id:footer-prev")).toBe(false);
+});
+
+test("pages start on line boundaries", async () => {
+  const app = await open("./App.tsx", {
+    storage: seedBook({ title: "对齐之书", chapters: 2, chapter: 0, mode: "paged" }),
+  });
+  await app.waitFor("id:library");
+  await app.press("text:对齐之书");
+  await app.waitFor("id:reader");
+  await app.wait(400);
+
+  const text = app.layout("id:page-text");
+  const line = Math.round(18 * 1.75);
+  expect(text?.height ?? 0).toBeGreaterThan(0);
+  expect(Math.abs((text?.height ?? 0) % line)).toBeLessThan(1);
+  expect(pageLabel(app)).not.toBeNull();
+});
+
+test("centers its dialogs", async () => {
+  const app = await open("./App.tsx", {
+    storage: seedBook({ title: "居中之书", chapters: 3, chapter: 1 }),
+  });
+  await app.waitFor("id:library");
+  await app.press("text:居中之书");
+  await app.waitFor("id:reader");
+  await app.press("id:reader-settings");
+  await app.waitFor("id:settings-sheet");
+  const sheet = app.layout("id:settings-sheet");
+  expect(sheet).not.toBeNull();
+  // 86% of the 390-point viewport leaves 27 points on each side.
+  expect(sheet!.x).toBeGreaterThan(10);
+  expect(sheet!.y).toBeGreaterThan(10);
+  await app.press("id:settings-close");
+});

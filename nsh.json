@@ -1,0 +1,13 @@
+{
+  "name": "quire-nsh",
+  "id": "com.example.quirensh",
+  "version": "1.0.0",
+  "build": 1,
+  "capabilities": {
+    "picker": true,
+    "fs": {
+      "read": ["${dataDir}"],
+      "write": ["${dataDir}"]
+    }
+  }
+}

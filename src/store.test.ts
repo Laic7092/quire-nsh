@@ -1,0 +1,52 @@
+import { expect, test } from "nsh/test";
+import { Storage } from "nsh";
+import { deleteContent, loadBook, loadChapter, saveBook } from "./store";
+import type { BookContent } from "./types";
+
+const BOOK: BookContent = {
+  title: "拆开的书",
+  author: "",
+  format: "epub",
+  chapters: [
+    { title: "一", html: '<p>一</p><img src="quire-img:k1">', src: "a.xhtml" },
+    { title: "二", html: '<p>二</p><img src="quire-img:k1">', src: "b.xhtml" },
+  ],
+  toc: [{ title: "一", chapter: 0 }],
+  images: [{ key: "k1", mime: "image/png", data: new Uint8Array([1, 2, 3, 4]) }],
+};
+
+test("splits a book into meta, chapters and one copy of each image", async () => {
+  await saveBook("split1", BOOK);
+
+  const text = await loadBook("split1");
+  expect(text?.chapters.map((chapter) => chapter.title)).toEqual(["一", "二"]);
+  expect(text?.chapters[0].src).toBe("a.xhtml");
+
+  const first = await loadChapter("split1", 0);
+  expect(first).toContain("<p>一</p>");
+  expect(first).toContain("data:image/png;base64,");
+  expect(first).not.toContain("quire-img:");
+
+  // The image is written once, shared by both chapters.
+  const image = await Storage.getItem("quire.book.split1.img.k1");
+  expect(image?.startsWith("data:image/png;base64,")).toBe(true);
+
+  // Opening needs only the meta: removing a chapter keeps the book openable.
+  await Storage.removeItem("quire.book.split1.ch.1");
+  expect((await loadBook("split1"))?.chapters.length).toBe(2);
+  expect(await loadChapter("split1", 1)).toBe("");
+
+  await deleteContent("split1");
+  expect(await Storage.getItem("quire.book.split1.meta")).toBeNull();
+  expect(await Storage.getItem("quire.book.split1.ch.0")).toBeNull();
+  expect(await Storage.getItem("quire.book.split1.img.k1")).toBeNull();
+});
+
+test("reads a book stored as one JSON by an older version", async () => {
+  await Storage.setItem("quire.book.old1", JSON.stringify(BOOK));
+  const text = await loadBook("old1");
+  expect(text?.chapters.length).toBe(2);
+  expect(await loadChapter("old1", 0)).toContain("<p>一</p>");
+  await deleteContent("old1");
+  expect(await Storage.getItem("quire.book.old1")).toBeNull();
+});

@@ -1,0 +1,93 @@
+// The shapes shared by the importers, the store and the screens.
+
+export type BookFormat = "epub" | "txt";
+
+/** One chapter of a book, as HTML the reader shows. */
+export interface Chapter extends ChapterInfo {
+  html: string;
+}
+
+/** A chapter without its text: the store loads the text when it is needed. */
+export interface ChapterInfo {
+  title: string;
+  /** Where it came from in an EPUB (for the links between chapters). */
+  src?: string;
+}
+
+/** An image kept beside the chapters, once per path, not once per chapter. */
+export interface BookImage {
+  key: string;
+  mime: string;
+  data: Uint8Array;
+}
+
+/** A parsed table of contents entry, pointing at a chapter. */
+export interface TocEntry {
+  title: string;
+  chapter: number;
+}
+
+/** A parsed book, with every chapter's HTML, before the store splits it. */
+export interface BookContent {
+  title: string;
+  author: string;
+  format: BookFormat;
+  chapters: Chapter[];
+  toc: TocEntry[];
+  /** Images the chapters refer to as `quire-img:<key>`, only at import. */
+  images?: BookImage[];
+}
+
+/** A book open for reading: chapter text comes from the store on demand. */
+export interface BookText {
+  title: string;
+  author: string;
+  format: BookFormat;
+  chapters: ChapterInfo[];
+  toc: TocEntry[];
+  /** The MIME type of each image key, for the data URLs the store builds. */
+  imageTypes: Record<string, string>;
+}
+
+/** A book on the shelf, as the store keeps it. */
+export interface BookMeta {
+  id: string;
+  title: string;
+  author: string;
+  format: BookFormat;
+  chapters: number;
+  /** Milliseconds since the Unix epoch. */
+  addedAt: number;
+  /** The last time it was opened, 0 when it never was. */
+  openedAt: number;
+  /** How much of it was read, 0 to 100. */
+  percent: number;
+}
+
+export interface ReadingProgress {
+  chapter: number;
+  /** How far into the chapter, 0 to 1 (of its scrollable height). */
+  fraction: number;
+  /** How much of the whole book was read, 0 to 100. */
+  percent: number;
+  updatedAt: number;
+}
+
+export type ReaderTheme = "light" | "sepia" | "dark";
+
+/** Seamless scrolling from chapter to chapter, or one page at a time. */
+export type ReaderMode = "scroll" | "paged";
+
+export interface ReaderSettings {
+  fontSize: number;
+  lineHeight: number;
+  theme: ReaderTheme;
+  mode: ReaderMode;
+}
+
+export const DEFAULT_SETTINGS: ReaderSettings = {
+  fontSize: 17,
+  lineHeight: 1.75,
+  theme: "light",
+  mode: "scroll",
+};

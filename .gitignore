@@ -1,0 +1,5 @@
+.nsh/
+target/
+
+*.ipa
+.DS_Store

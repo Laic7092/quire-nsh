@@ -1,0 +1,72 @@
+name: iOS unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  NSH_VERSION: v0.9.0
+
+jobs:
+  build:
+    name: Build unsigned .ipa
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install nsh
+        run: |
+          set -euo pipefail
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/nsh" --version
+
+      - name: Package iOS app (unsigned)
+        run: |
+          set -euo pipefail
+          # Without --sign, nsh builds an unsigned .app.
+          nsh package --target ios --out "$RUNNER_TEMP/ios"
+
+      - name: Wrap into Payload/*.ipa
+        run: |
+          set -euo pipefail
+          APP=$(find "$RUNNER_TEMP/ios" -maxdepth 2 -type d -name '*.app' | head -n 1)
+          if [ -z "$APP" ]; then
+            echo "No .app produced by nsh package" >&2
+            find "$RUNNER_TEMP/ios" -maxdepth 3 >&2
+            exit 1
+          fi
+          echo "App: $APP"
+
+          rm -rf "$RUNNER_TEMP/Payload"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          ditto "$APP" "$RUNNER_TEMP/Payload/$(basename "$APP")"
+
+          # IPA = a zip whose root is Payload/<name>.app
+          cd "$RUNNER_TEMP"
+          ditto -c -k --sequesterRsrc --keepParent Payload "$GITHUB_WORKSPACE/quire-nsh-unsigned.ipa"
+
+          unzip -l "$GITHUB_WORKSPACE/quire-nsh-unsigned.ipa" | grep -E 'Payload/.*\.app/Info\.plist' > /dev/null
+          ls -lh "$GITHUB_WORKSPACE/quire-nsh-unsigned.ipa"
+
+      - name: Summary
+        run: |
+          {
+            echo "### Unsigned IPA"
+            echo ""
+            echo "- \`quire-nsh-unsigned.ipa\`"
+            echo "- iOS 15+; install with AltStore, Sideloadly, TrollStore, etc."
+            echo "- It is not signed: re-sign with your own certificate to install on a device."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quire-nsh-unsigned-ipa
+          path: quire-nsh-unsigned.ipa
+          if-no-files-found: error

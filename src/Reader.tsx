@@ -1,0 +1,503 @@
+// One book: the text itself (seamless, chapter after chapter, or a page at a
+// time), the table of contents, the reading settings, and the place the
+// reader left off.
+
+import { cleanup, computed, List, signal, Text, View, type Accessor } from "nsh";
+import { Dialog } from "nsh/base";
+import { PagedReader } from "./Paged";
+import { SeamlessReader } from "./Seamless";
+import {
+  clamp,
+  type ChapterSource,
+  type JumpRequest,
+  type PagedApi,
+  type PositionReport,
+} from "./reading";
+import { loadChapter } from "./store";
+import { PALETTES, THEME_LABELS } from "./theme";
+import type {
+  BookMeta,
+  BookText,
+  ReaderMode,
+  ReaderSettings,
+  ReaderTheme,
+  ReadingProgress,
+} from "./types";
+
+export interface ReaderProps {
+  meta: BookMeta;
+  content: BookText;
+  initial: ReadingProgress;
+  settings: Accessor<ReaderSettings>;
+  onSettings: (settings: ReaderSettings) => void;
+  onProgress: (progress: ReadingProgress) => void;
+  onBack: () => void;
+}
+
+const MODE_LABELS: { mode: ReaderMode; label: string }[] = [
+  { mode: "scroll", label: "无缝滚动" },
+  { mode: "paged", label: "分页" },
+];
+
+export function Reader(props: ReaderProps) {
+  const chapterCount = props.content.chapters.length;
+  const startChapter = clamp(Math.round(props.initial.chapter), 0, chapterCount - 1);
+
+  const chapter = signal(startChapter);
+  const fraction = signal(clamp(props.initial.fraction, 0, 1));
+  const jump = signal<JumpRequest>({ chapter: startChapter, fraction: fraction(), seq: 0 });
+  const pageInfo = signal({ page: 0, pages: 1 });
+  const tocOpen = signal(false);
+  const settingsOpen = signal(false);
+
+  // Chapter text arrives on demand: a row asks for it when the list shows it.
+  const chapterTexts = new Map<number, string>();
+  const chapterPending = new Set<number>();
+  const chapterRevision = signal(0);
+  const source: ChapterSource = {
+    revision: chapterRevision,
+    text: (index) => chapterTexts.get(index),
+    ensure: (index) => {
+      if (chapterTexts.has(index) || chapterPending.has(index)) return;
+      chapterPending.add(index);
+      void loadChapter(props.meta.id, index)
+        .then((html) => {
+          chapterPending.delete(index);
+          chapterTexts.set(index, html);
+          chapterRevision.set(chapterRevision() + 1);
+        })
+        .catch(() => chapterPending.delete(index));
+    },
+  };
+
+  const mode = computed(() => props.settings().mode);
+  const palette = computed(() => PALETTES[props.settings().theme]);
+  const overallPercent = computed(() => {
+    const value = ((chapter() + fraction()) / chapterCount) * 100;
+    return Math.min(100, Math.max(0, Math.round(value)));
+  });
+  const atStart = computed(
+    () => chapter() <= 0 && (mode() !== "paged" || pageInfo().page <= 0),
+  );
+  const atEnd = computed(
+    () =>
+      chapter() >= chapterCount - 1 &&
+      (mode() !== "paged" || pageInfo().page >= pageInfo().pages - 1),
+  );
+  const chapterTitle = computed(() => props.content.chapters[chapter()]?.title ?? "");
+
+  let pagedApi: PagedApi | null = null;
+  let saveTimer: number | undefined;
+
+  function percentOf(index: number, value: number): number {
+    const share = ((index + clamp(value, 0, 1)) / chapterCount) * 100;
+    return Math.min(100, Math.max(0, Math.round(share * 10) / 10));
+  }
+
+  function saveNow(index = chapter(), value = fraction()) {
+    if (saveTimer !== undefined) {
+      clearTimeout(saveTimer);
+      saveTimer = undefined;
+    }
+    props.onProgress({
+      chapter: index,
+      fraction: clamp(value, 0, 1),
+      percent: percentOf(index, value),
+      updatedAt: Date.now(),
+    });
+  }
+
+  function scheduleSave() {
+    if (saveTimer !== undefined) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      saveTimer = undefined;
+      saveNow();
+    }, 400);
+  }
+
+  cleanup(() => {
+    if (saveTimer !== undefined) clearTimeout(saveTimer);
+    saveTimer = undefined;
+  });
+
+  /** A reading view moved the reader (scrolling, a page turn). */
+  function reportPosition(update: PositionReport) {
+    if (update.chapter !== undefined && update.chapter !== chapter()) {
+      chapter.set(update.chapter);
+    }
+    if (update.fraction !== undefined) {
+      const value = clamp(update.fraction, 0, 1);
+      if (Math.abs(value - fraction()) > 0.0005) fraction.set(value);
+    }
+    scheduleSave();
+  }
+
+  function jumpTo(index: number, value: number) {
+    const target = clamp(Math.round(index), 0, chapterCount - 1);
+    const place = clamp(value, 0, 1);
+    jump.set({ chapter: target, fraction: place, seq: jump().seq + 1 });
+    chapter.set(target);
+    fraction.set(place);
+    pageInfo.set({ page: 0, pages: 1 });
+    saveNow(target, place);
+  }
+
+  function handleBack() {
+    saveNow();
+    props.onBack();
+  }
+
+  function stepNext() {
+    if (mode() === "paged" && pagedApi && pagedApi.next()) return;
+    if (chapter() < chapterCount - 1) jumpTo(chapter() + 1, 0);
+  }
+
+  function stepPrev() {
+    if (mode() === "paged" && pagedApi && pagedApi.prev()) return;
+    if (chapter() > 0) jumpTo(chapter() - 1, 1);
+  }
+
+  function changeSettings(patch: Partial<ReaderSettings>) {
+    props.onSettings({ ...props.settings(), ...patch });
+  }
+
+  function stepFontSize(delta: number) {
+    const next = Math.min(28, Math.max(13, props.settings().fontSize + delta));
+    changeSettings({ fontSize: next });
+  }
+
+  function cycleLineHeight() {
+    const steps = [1.5, 1.75, 2.0, 2.3];
+    const current = props.settings().lineHeight;
+    const index = steps.findIndex((value) => Math.abs(value - current) < 0.01);
+    changeSettings({ lineHeight: steps[(index + 1) % steps.length] });
+  }
+
+  return (
+    <View class="flex-1" style={{ backgroundColor: palette().background }} testID="reader">
+      <View
+        class="flex-row items-center gap-1 px-2"
+        style={{
+          height: 52,
+          backgroundColor: palette().bar,
+          borderBottomWidth: 1,
+          borderColor: palette().border,
+        }}
+      >
+        <BarButton label="‹ 书架" color={palette().accent} onPress={handleBack} testID="reader-back" />
+        <View class="flex-1 items-center px-1">
+          <Text class="text-base font-medium" style={{ color: palette().foreground, numberOfLines: 1 }}>
+            {props.meta.title}
+          </Text>
+        </View>
+        <BarButton label="目录" color={palette().foreground} onPress={() => tocOpen.set(true)} testID="reader-toc" />
+        <BarButton label="Aa" color={palette().foreground} onPress={() => settingsOpen.set(true)} testID="reader-settings" />
+      </View>
+
+      <View class="flex-1 overflow-hidden">
+        <If
+          when={mode() === "scroll"}
+          else={
+            <PagedReader
+              chapters={props.content.chapters}
+              source={source}
+              format={props.content.format}
+              start={() => ({ chapter: chapter(), fraction: fraction() })}
+              jump={jump}
+              settings={props.settings}
+              palette={palette}
+              onPosition={reportPosition}
+              onPageInfo={(page, pages) => pageInfo.set({ page, pages })}
+              onLink={(target) => jumpTo(target, 0)}
+              register={(api) => {
+                pagedApi = api;
+              }}
+            />
+          }
+        >
+          <SeamlessReader
+            chapters={props.content.chapters}
+            source={source}
+            format={props.content.format}
+            start={() => ({ chapter: chapter(), fraction: fraction() })}
+            jump={jump}
+            settings={props.settings}
+            palette={palette}
+            onPosition={reportPosition}
+            onLink={(target) => jumpTo(target, 0)}
+          />
+        </If>
+      </View>
+
+      <View
+        class="flex-row items-center gap-1 px-3"
+        style={{
+          height: 44,
+          backgroundColor: palette().bar,
+          borderTopWidth: 1,
+          borderColor: palette().border,
+        }}
+      >
+        <BarButton
+          label="‹"
+          color={atStart() ? palette().muted : palette().foreground}
+          disabled={atStart()}
+          onPress={stepPrev}
+          testID="footer-prev"
+        />
+        <View class="flex-1 items-center px-1">
+          <Text class="text-xs" style={{ color: palette().muted, numberOfLines: 1 }}>
+            {chapterTitle()}
+          </Text>
+        </View>
+        <If when={mode() === "paged"}>
+          <Text testID="reader-page" class="text-xs" style={{ color: palette().muted, marginRight: 10 }}>
+            {`${pageInfo().page + 1} / ${pageInfo().pages}`}
+          </Text>
+        </If>
+        <Text testID="reader-percent" class="text-xs" style={{ color: palette().muted }}>
+          {overallPercent()}%
+        </Text>
+        <BarButton
+          label="›"
+          color={atEnd() ? palette().muted : palette().foreground}
+          disabled={atEnd()}
+          onPress={stepNext}
+          testID="footer-next"
+        />
+      </View>
+
+      <Dialog
+        open={tocOpen()}
+        onOpenChange={(event) => tocOpen.set(event.open)}
+        animation="slide"
+        class="overflow-hidden rounded-2xl"
+        style={{ width: "88%", height: "72%", backgroundColor: palette().bar, marginHorizontal: "auto", marginVertical: "auto" }}
+        backdropStyle={{ backgroundColor: palette().overlay }}
+      >
+        <If when={tocOpen()}>
+          <View
+            class="flex-row items-center justify-between px-4"
+            style={{ height: 48, borderBottomWidth: 1, borderColor: palette().border }}
+          >
+            <Text class="text-base font-semibold" style={{ color: palette().foreground }}>
+              目录
+            </Text>
+            <BarButton
+              label="关闭"
+              color={palette().accent}
+              onPress={() => tocOpen.set(false)}
+              testID="toc-close"
+            />
+          </View>
+          <List
+            each={props.content.toc}
+            keyExtractor={(item, index) => `${index}`}
+            initialScrollIndex={Math.max(
+              0,
+              props.content.toc.findIndex((entry) => entry.chapter === chapter()),
+            )}
+            class="flex-1"
+            testID="toc-list"
+          >
+            {(item, index) => (
+              <View
+                testID={`toc-item-${index()}`}
+                role="button"
+                onPress={() => {
+                  tocOpen.set(false);
+                  jumpTo(item().chapter, 0);
+                }}
+                class="flex-row items-center gap-3 px-4 py-3.5 active:opacity-70"
+                style={{
+                  borderBottomWidth: 1,
+                  borderColor: palette().border,
+                  backgroundColor:
+                    item().chapter === chapter() ? `${palette().accent}14` : "transparent",
+                }}
+              >
+                <Text class="text-xs" style={{ width: 34, textAlign: "right", color: palette().muted }}>
+                  {item().chapter + 1}
+                </Text>
+                <Text
+                  class="flex-1 text-sm"
+                  style={{
+                    color: item().chapter === chapter() ? palette().accent : palette().foreground,
+                    fontWeight: item().chapter === chapter() ? "600" : "normal",
+                    numberOfLines: 2,
+                  }}
+                >
+                  {item().title}
+                </Text>
+              </View>
+            )}
+          </List>
+        </If>
+      </Dialog>
+
+      <Dialog
+        open={settingsOpen()}
+        onOpenChange={(event) => settingsOpen.set(event.open)}
+        animation="slide"
+        class="overflow-hidden rounded-2xl"
+        style={{ width: "86%", backgroundColor: palette().bar, marginHorizontal: "auto", marginVertical: "auto" }}
+        backdropStyle={{ backgroundColor: palette().overlay }}
+      >
+        <If when={settingsOpen()}>
+          <View testID="settings-sheet" class="gap-5 p-5">
+            <View class="flex-row items-center justify-between">
+              <Text class="text-base font-semibold" style={{ color: palette().foreground }}>
+                阅读设置
+              </Text>
+              <BarButton
+                label="完成"
+                color={palette().accent}
+                onPress={() => settingsOpen.set(false)}
+                testID="settings-close"
+              />
+            </View>
+
+            <View class="gap-2">
+              <Text class="text-xs" style={{ color: palette().muted }}>
+                翻页方式
+              </Text>
+              <View
+                class="flex-row"
+                style={{
+                  borderWidth: 1,
+                  borderColor: palette().border,
+                  borderRadius: 9,
+                  overflow: "hidden",
+                }}
+              >
+                <Each of={MODE_LABELS} key={(entry) => entry.mode}>
+                  {(entry) => (
+                    <View
+                      testID={`mode-${entry().mode}`}
+                      role="button"
+                      onPress={() => changeSettings({ mode: entry().mode })}
+                      class="flex-1 items-center py-2.5 active:opacity-75"
+                      style={{
+                        backgroundColor:
+                          props.settings().mode === entry().mode
+                            ? palette().accent
+                            : "transparent",
+                      }}
+                    >
+                      <Text
+                        class="text-sm"
+                        style={{
+                          color:
+                            props.settings().mode === entry().mode
+                              ? palette().accentForeground
+                              : palette().foreground,
+                        }}
+                      >
+                        {entry().label}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </View>
+
+            <View class="gap-2">
+              <Text class="text-xs" style={{ color: palette().muted }}>
+                背景
+              </Text>
+              <View class="flex-row gap-3">
+                <Each of={THEME_LABELS} key={(entry) => entry.theme}>
+                  {(entry) => (
+                    <View
+                      testID={`theme-${entry().theme}`}
+                      role="button"
+                      onPress={() => changeSettings({ theme: entry().theme as ReaderTheme })}
+                      class="items-center gap-1.5 active:opacity-75"
+                    >
+                      <View
+                        style={{
+                          width: 54,
+                          height: 40,
+                          borderRadius: 10,
+                          backgroundColor: PALETTES[entry().theme].background,
+                          borderWidth: 2,
+                          borderColor:
+                            props.settings().theme === entry().theme
+                              ? palette().accent
+                              : palette().border,
+                        }}
+                      />
+                      <Text
+                        class="text-xs"
+                        style={{
+                          color:
+                            props.settings().theme === entry().theme
+                              ? palette().accent
+                              : palette().muted,
+                        }}
+                      >
+                        {entry().label}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </View>
+
+            <View class="flex-row items-center justify-between">
+              <Text class="text-sm" style={{ color: palette().foreground }}>
+                字号
+              </Text>
+              <View class="flex-row items-center gap-3">
+                <BarButton label="A−" color={palette().foreground} onPress={() => stepFontSize(-1)} testID="font-smaller" />
+                <Text class="text-sm" style={{ color: palette().muted, width: 24, textAlign: "center" }}>
+                  {props.settings().fontSize}
+                </Text>
+                <BarButton label="A＋" color={palette().foreground} onPress={() => stepFontSize(1)} testID="font-larger" />
+              </View>
+            </View>
+
+            <View class="flex-row items-center justify-between">
+              <Text class="text-sm" style={{ color: palette().foreground }}>
+                行距
+              </Text>
+              <BarButton
+                label={`${props.settings().lineHeight.toFixed(2).replace(/0$/, "")} 倍`}
+                color={palette().foreground}
+                onPress={cycleLineHeight}
+                testID="line-height"
+              />
+            </View>
+
+            <Text class="text-xs leading-5" style={{ color: palette().muted }}>
+              无缝滚动时各章连在一起；分页时上下翻动，一章读完再点 ‹ › 进入相邻章节。
+              长按正文可以选中并复制。
+            </Text>
+          </View>
+        </If>
+      </Dialog>
+    </View>
+  );
+}
+
+function BarButton(props: {
+  label: string;
+  color: string;
+  onPress: () => void;
+  disabled?: boolean;
+  testID?: string;
+}) {
+  return (
+    <View
+      testID={props.testID}
+      role="button"
+      disabled={props.disabled ?? false}
+      onPress={props.onPress}
+      class="rounded-lg px-2.5 py-1.5 active:bg-black/5"
+    >
+      <Text class="text-sm" style={{ color: props.color }}>
+        {props.label}
+      </Text>
+    </View>
+  );
+}
