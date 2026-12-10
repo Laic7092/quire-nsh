@@ -332,7 +332,7 @@ test("pages start on line boundaries", async () => {
   expect(pageLabel(app)).not.toBeNull();
 });
 
-test("centers its dialogs", async () => {
+test("opens the settings sheet", async () => {
   const app = await open("./App.tsx", {
     storage: seedBook({ title: "居中之书", chapters: 3, chapter: 1 }),
   });
@@ -343,8 +343,53 @@ test("centers its dialogs", async () => {
   await app.waitFor("id:settings-sheet");
   const sheet = app.layout("id:settings-sheet");
   expect(sheet).not.toBeNull();
-  // 86% of the 390-point viewport leaves 27 points on each side.
-  expect(sheet!.x).toBeGreaterThan(10);
-  expect(sheet!.y).toBeGreaterThan(10);
+  expect(sheet!.width).toBeGreaterThan(300);
   await app.press("id:settings-close");
+});
+
+test("taps and swipes turn pages on a phone", async () => {
+  const app = await open("./App.tsx", {
+    storage: seedBook({ title: "手势之书", chapters: 6, chapter: 2, mode: "paged" }),
+  });
+  await app.waitFor("id:library");
+  await app.press("text:手势之书");
+  await app.waitFor("id:reader");
+  await app.wait(400);
+
+  const first = pageLabel(app);
+  expect(first).not.toBeNull();
+
+  // The right edge turns to the next page and hides the chrome.
+  await app.press("id:reader-surface", { position: { x: 360, y: 400 } });
+  expect(app.shows("id:reader-chrome-top")).toBe(false);
+
+  // A tap in the middle brings the chrome back, on the new page.
+  await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
+  const turned = await waitForPage(app, (label) => label !== null && label !== first);
+  expect(turned).not.toBeNull();
+
+  // A horizontal swipe turns the page and hides it again.
+  const beforeSwipe = pageLabel(app);
+  await app.drag("id:reader-surface", { x: -140, y: 0 });
+  expect(app.shows("id:reader-chrome-top")).toBe(false);
+  await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
+  const afterSwipe = await waitForPage(app, (label) => label !== null && label !== beforeSwipe);
+  expect(afterSwipe).not.toBeNull();
+});
+
+test("tapping the text hides the chrome in scroll mode", async () => {
+  const app = await open("./App.tsx", {
+    storage: seedBook({ title: "沉浸之书", chapters: 3, chapter: 1, mode: "scroll" }),
+  });
+  await app.waitFor("id:library");
+  await app.press("text:沉浸之书");
+  await app.waitFor("id:reader");
+  await app.wait(300);
+
+  expect(app.shows("id:reader-chrome-top")).toBe(true);
+  await app.press("id:reader-surface");
+  expect(app.shows("id:reader-chrome-top")).toBe(false);
+  expect(app.shows("id:reader-chrome-bottom")).toBe(false);
+  await app.press("id:reader-surface");
+  expect(app.shows("id:reader-chrome-top")).toBe(true);
 });

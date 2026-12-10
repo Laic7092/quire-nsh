@@ -2,7 +2,17 @@
 // time), the table of contents, the reading settings, and the place the
 // reader left off.
 
-import { cleanup, computed, List, signal, Text, View, type Accessor } from "nsh";
+import {
+  cleanup,
+  computed,
+  List,
+  PanResponder,
+  platform,
+  signal,
+  Text,
+  View,
+  type Accessor,
+} from "nsh";
 import { Dialog } from "nsh/base";
 import { PagedReader } from "./Paged";
 import { SeamlessReader } from "./Seamless";
@@ -49,6 +59,11 @@ export function Reader(props: ReaderProps) {
   const pageInfo = signal({ page: 0, pages: 1 });
   const tocOpen = signal(false);
   const settingsOpen = signal(false);
+  // Immersive reading: one tap on the text brings the chrome back.
+  const chrome = signal(true);
+  const surfaceWidth = signal(0);
+  // A press on a link must not also turn the page or toggle the chrome.
+  let tapSuppressedUntil = 0;
 
   // Chapter text arrives on demand: a row asks for it when the list shows it.
   const chapterTexts = new Map<number, string>();
@@ -71,6 +86,8 @@ export function Reader(props: ReaderProps) {
   };
 
   const mode = computed(() => props.settings().mode);
+  // Liquid Glass is iOS 26's; earlier systems get the plain card pill.
+  const liquidGlass = platform.os === "ios" && parseInt(platform.version, 10) >= 26;
   const palette = computed(() => PALETTES[props.settings().theme]);
   const overallPercent = computed(() => {
     const value = ((chapter() + fraction()) / chapterCount) * 100;
@@ -157,6 +174,47 @@ export function Reader(props: ReaderProps) {
     if (chapter() > 0) jumpTo(chapter() - 1, 1);
   }
 
+  /** An in-text link: jump there, and swallow the press that opened it. */
+  function handleLink(target: number) {
+    tapSuppressedUntil = Date.now() + 350;
+    jumpTo(target, 0);
+  }
+
+  function turn(delta: 1 | -1) {
+    if (delta > 0) stepNext();
+    else stepPrev();
+    chrome.set(false);
+  }
+
+  /**
+   * A tap on the text: the outer quarters turn the page (paged mode), the
+   * middle hides or shows the chrome; scroll mode toggles it anywhere.
+   */
+  function handleTap(x: number) {
+    if (Date.now() < tapSuppressedUntil) return;
+    if (mode() === "paged") {
+      const width = surfaceWidth();
+      if (width > 0) {
+        if (x < width * 0.25) return turn(-1);
+        if (x > width * 0.75) return turn(1);
+      }
+    }
+    chrome.set(!chrome());
+  }
+
+  // A horizontal swipe turns the page; the vertical scroll keeps the rest.
+  const pan = PanResponder.create({
+    onMoveShouldSetPanResponder: (_event, gesture) =>
+      mode() === "paged" &&
+      Math.abs(gesture.dx) > 14 &&
+      Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.3,
+    onPanResponderRelease: (_event, gesture) => {
+      if (mode() !== "paged") return;
+      if (gesture.dx < -50 || gesture.vx < -450) turn(1);
+      else if (gesture.dx > 50 || gesture.vx > 450) turn(-1);
+    },
+  });
+
   function changeSettings(patch: Partial<ReaderSettings>) {
     props.onSettings({ ...props.settings(), ...patch });
   }
@@ -175,26 +233,29 @@ export function Reader(props: ReaderProps) {
 
   return (
     <View class="flex-1" style={{ backgroundColor: palette().background }} testID="reader">
-      <View
-        class="flex-row items-center gap-1 px-2"
-        style={{
-          height: 52,
-          backgroundColor: palette().bar,
-          borderBottomWidth: 1,
-          borderColor: palette().border,
-        }}
-      >
-        <BarButton label="‹ 书架" color={palette().accent} onPress={handleBack} testID="reader-back" />
-        <View class="flex-1 items-center px-1">
-          <Text class="text-base font-medium" style={{ color: palette().foreground, numberOfLines: 1 }}>
-            {props.meta.title}
-          </Text>
+      <If when={chrome()}>
+        <View testID="reader-chrome-top" class="flex-row items-center gap-1 px-2" style={{ height: 40 }}>
+          <BarButton label="‹ 书架" color={palette().accent} onPress={handleBack} testID="reader-back" />
+          <View class="flex-1 items-center px-1">
+            <Text class="text-sm font-medium" style={{ color: palette().foreground, numberOfLines: 1 }}>
+              {props.meta.title}
+            </Text>
+          </View>
+          <BarButton label="目录" color={palette().foreground} onPress={() => tocOpen.set(true)} testID="reader-toc" />
+          <BarButton label="Aa" color={palette().foreground} onPress={() => settingsOpen.set(true)} testID="reader-settings" />
         </View>
-        <BarButton label="目录" color={palette().foreground} onPress={() => tocOpen.set(true)} testID="reader-toc" />
-        <BarButton label="Aa" color={palette().foreground} onPress={() => settingsOpen.set(true)} testID="reader-settings" />
-      </View>
+      </If>
 
-      <View class="flex-1 overflow-hidden">
+      <View
+        class="flex-1 overflow-hidden"
+        testID="reader-surface"
+        onLayout={(event) => {
+          const width = event.bounds.size.width;
+          if (Math.abs(width - surfaceWidth()) > 0.5) surfaceWidth.set(width);
+        }}
+        onPress={(event) => handleTap(event.position.x)}
+        {...pan.panHandlers}
+      >
         <If
           when={mode() === "scroll"}
           else={
@@ -208,7 +269,7 @@ export function Reader(props: ReaderProps) {
               palette={palette}
               onPosition={reportPosition}
               onPageInfo={(page, pages) => pageInfo.set({ page, pages })}
-              onLink={(target) => jumpTo(target, 0)}
+              onLink={handleLink}
               register={(api) => {
                 pagedApi = api;
               }}
@@ -224,56 +285,79 @@ export function Reader(props: ReaderProps) {
             settings={props.settings}
             palette={palette}
             onPosition={reportPosition}
-            onLink={(target) => jumpTo(target, 0)}
+            onLink={handleLink}
           />
         </If>
       </View>
 
-      <View
-        class="flex-row items-center gap-1 px-3"
-        style={{
-          height: 44,
-          backgroundColor: palette().bar,
-          borderTopWidth: 1,
-          borderColor: palette().border,
-        }}
-      >
-        <BarButton
-          label="‹"
-          color={atStart() ? palette().muted : palette().foreground}
-          disabled={atStart()}
-          onPress={stepPrev}
-          testID="footer-prev"
-        />
-        <View class="flex-1 items-center px-1">
-          <Text class="text-xs" style={{ color: palette().muted, numberOfLines: 1 }}>
-            {chapterTitle()}
+      <If when={chrome()}>
+        <View
+          testID="reader-chrome-bottom"
+          class="flex-row items-center gap-1"
+          style={{
+            height: 34,
+            marginHorizontal: 12,
+            marginBottom: 6,
+            paddingHorizontal: 4,
+            borderRadius: 17,
+            borderWidth: 1,
+            borderColor: palette().border,
+            backgroundColor: liquidGlass ? "transparent" : palette().card,
+            ...(liquidGlass
+              ? ({ glassEffect: "regular", backdropFilter: "blur(18px)" } as const)
+              : null),
+          }}
+        >
+          <BarButton
+            label="‹"
+            color={atStart() ? palette().muted : palette().foreground}
+            disabled={atStart()}
+            onPress={stepPrev}
+            testID="footer-prev"
+          />
+          <View class="flex-1 items-center px-1">
+            <Text class="text-xs" style={{ color: palette().muted, numberOfLines: 1 }}>
+              {chapterTitle()}
+            </Text>
+          </View>
+          <If when={mode() === "paged"}>
+            <Text testID="reader-page" class="text-xs" style={{ color: palette().muted, marginRight: 8 }}>
+              {`${pageInfo().page + 1} / ${pageInfo().pages}`}
+            </Text>
+          </If>
+          <Text testID="reader-percent" class="text-xs" style={{ color: palette().muted }}>
+            {overallPercent()}%
           </Text>
+          <BarButton
+            label="›"
+            color={atEnd() ? palette().muted : palette().foreground}
+            disabled={atEnd()}
+            onPress={stepNext}
+            testID="footer-next"
+          />
         </View>
-        <If when={mode() === "paged"}>
-          <Text testID="reader-page" class="text-xs" style={{ color: palette().muted, marginRight: 10 }}>
-            {`${pageInfo().page + 1} / ${pageInfo().pages}`}
-          </Text>
-        </If>
-        <Text testID="reader-percent" class="text-xs" style={{ color: palette().muted }}>
-          {overallPercent()}%
-        </Text>
-        <BarButton
-          label="›"
-          color={atEnd() ? palette().muted : palette().foreground}
-          disabled={atEnd()}
-          onPress={stepNext}
-          testID="footer-next"
-        />
-      </View>
+      </If>
 
       <Dialog
         open={tocOpen()}
         onOpenChange={(event) => tocOpen.set(event.open)}
         animation="slide"
-        class="overflow-hidden rounded-2xl"
-        style={{ width: "88%", height: "72%", backgroundColor: palette().bar, marginHorizontal: "auto", marginVertical: "auto" }}
-        backdropStyle={{ backgroundColor: palette().overlay }}
+        presentation="pageSheet"
+        grabber
+        detents={["large"]}
+        class={platform.os === "ios" ? "overflow-hidden" : "overflow-hidden rounded-2xl"}
+        style={
+          platform.os === "ios"
+            ? { flex: 1, backgroundColor: palette().bar }
+            : {
+                width: "88%",
+                height: "72%",
+                backgroundColor: palette().bar,
+                marginHorizontal: "auto",
+                marginVertical: "auto",
+              }
+        }
+        backdropStyle={platform.os === "ios" ? undefined : { backgroundColor: palette().overlay }}
       >
         <If when={tocOpen()}>
           <View
@@ -339,9 +423,22 @@ export function Reader(props: ReaderProps) {
         open={settingsOpen()}
         onOpenChange={(event) => settingsOpen.set(event.open)}
         animation="slide"
-        class="overflow-hidden rounded-2xl"
-        style={{ width: "86%", backgroundColor: palette().bar, marginHorizontal: "auto", marginVertical: "auto" }}
-        backdropStyle={{ backgroundColor: palette().overlay }}
+        presentation="pageSheet"
+        grabber
+        detents={["medium", "large"]}
+        defaultDetent="large"
+        class={platform.os === "ios" ? "overflow-hidden" : "overflow-hidden rounded-2xl"}
+        style={
+          platform.os === "ios"
+            ? { flex: 1, backgroundColor: palette().bar }
+            : {
+                width: "86%",
+                backgroundColor: palette().bar,
+                marginHorizontal: "auto",
+                marginVertical: "auto",
+              }
+        }
+        backdropStyle={platform.os === "ios" ? undefined : { backgroundColor: palette().overlay }}
       >
         <If when={settingsOpen()}>
           <View testID="settings-sheet" class="gap-5 p-5">
@@ -470,7 +567,7 @@ export function Reader(props: ReaderProps) {
             </View>
 
             <Text class="text-xs leading-5" style={{ color: palette().muted }}>
-              无缝滚动时各章连在一起；分页时上下翻动，一章读完再点 ‹ › 进入相邻章节。
+              分页时左右滑动翻页，点屏幕两侧也可以；点中间隐藏或显示工具栏。无缝滚动时上下滑动。
               长按正文可以选中并复制。
             </Text>
           </View>
