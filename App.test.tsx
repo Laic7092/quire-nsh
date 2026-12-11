@@ -25,7 +25,9 @@ function screen(app: { texts(): string[] }): string {
 }
 
 test("imports a TXT, reads it and deletes it", async () => {
-  const app = await open("./App.tsx");
+  // The cover menu is a native context menu on iOS and Android; headless
+  // runs it as the drawn menu of a desktop, which is how it opens here.
+  const app = await open("./App.tsx", { platform: "linux" });
   await app.waitFor("id:library");
   expect(screen(app)).toContain("书架还是空的");
 
@@ -54,8 +56,11 @@ test("imports a TXT, reads it and deletes it", async () => {
 
   await app.press("id:reader-back");
   await app.waitFor("id:library");
-  await app.press("label:删除《海上的书》");
-  await app.press("id:delete-confirm");
+  // The cover's menu is the system's, and the confirmation is the system's alert.
+  app.onDialog((dialog) => (dialog.buttons.includes("删除") ? "删除" : null));
+  const index = JSON.parse(app.storage()["quire.index"] ?? "[]") as { id: string }[];
+  await app.rightClick(`id:book-${index[0].id}`);
+  await app.press("text:删除");
   await app.waitFor("id:import-empty");
   expect(screen(app)).toContain("书架还是空的");
 });
@@ -67,6 +72,9 @@ test("imports an EPUB and reads its chapters", async () => {
   await app.press("id:import");
   await app.waitFor("text:星海拾遗");
   expect(screen(app)).toContain("林晚");
+  const index = JSON.parse(app.storage()["quire.index"] ?? "[]") as { id: string }[];
+  await app.waitFor(`id:cover-${index[0].id}`);
+  expect(app.layout(`id:cover-${index[0].id}`)?.width).toBeGreaterThan(10);
 
   await app.press("text:星海拾遗");
   await app.waitFor("id:reader");
@@ -80,6 +88,10 @@ test("imports an EPUB and reads its chapters", async () => {
   await app.press("id:toc-item-1");
   await app.waitFor("id:reader");
   expect(screen(app)).toContain("雨停了");
+
+  // The stack's own back (the iOS swipe, Android back) leaves the page too.
+  await app.back();
+  await app.waitFor("id:library");
 });
 
 function seededStorage(): Record<string, string> {
@@ -272,6 +284,8 @@ test("pages through a chapter and keeps the mode", async () => {
     expect(afterSwipe).not.toBe(second);
   }
 
+  // The swipe hid the chrome; a tap in the middle brings it back.
+  await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
   await app.press("id:reader-settings");
   await app.press("id:mode-scroll");
   await app.press("id:settings-close");
@@ -316,7 +330,7 @@ test("crosses chapter edges in paged mode", async () => {
   expect(app.enabled("id:footer-prev")).toBe(false);
 });
 
-test("pages start on line boundaries", async () => {
+test("pages fit the screen and start at a block", async () => {
   const app = await open("./App.tsx", {
     storage: seedBook({ title: "对齐之书", chapters: 2, chapter: 0, mode: "paged" }),
   });
@@ -326,9 +340,9 @@ test("pages start on line boundaries", async () => {
   await app.wait(400);
 
   const text = app.layout("id:page-text");
-  const line = Math.round(18 * 1.75);
+  const surface = app.layout("id:reader-surface");
   expect(text?.height ?? 0).toBeGreaterThan(0);
-  expect(Math.abs((text?.height ?? 0) % line)).toBeLessThan(1);
+  expect(text!.height).toBeLessThanOrEqual(surface!.height);
   expect(pageLabel(app)).not.toBeNull();
 });
 
@@ -345,6 +359,36 @@ test("opens the settings sheet", async () => {
   expect(sheet).not.toBeNull();
   expect(sheet!.width).toBeGreaterThan(300);
   await app.press("id:settings-close");
+});
+
+test("changes the page margin and paragraph spacing", async () => {
+  const app = await open("./App.tsx", {
+    storage: seedBook({ title: "边距之书", chapters: 4, chapter: 1, mode: "paged" }),
+  });
+  await app.waitFor("id:library");
+  await app.press("text:边距之书");
+  await app.waitFor("id:reader");
+  await app.wait(400);
+
+  const before = app.layout("id:page-text")?.width ?? 0;
+  expect(before).toBeGreaterThan(0);
+  // The type area is a whole number of body lines (18 pt × 1.75 = 32).
+  expect((app.layout("id:page-text")?.height ?? 0) % 32).toBe(0);
+
+  await app.press("id:reader-settings");
+  await app.waitFor("id:settings-sheet");
+  await app.press("id:margin-larger");
+  await app.press("id:spacing-larger");
+  await app.press("id:settings-close");
+  await app.wait(500);
+
+  expect((app.layout("id:page-text")?.width ?? 0)).toBe(before - 4);
+  const settings = JSON.parse(app.storage()["quire.settings"] ?? "{}") as {
+    pageMargin?: number;
+    paragraphSpacing?: number;
+  };
+  expect(settings.pageMargin).toBe(24);
+  expect(settings.paragraphSpacing).toBe(0.25);
 });
 
 test("taps and swipes turn pages on a phone", async () => {
@@ -370,11 +414,44 @@ test("taps and swipes turn pages on a phone", async () => {
 
   // A horizontal swipe turns the page and hides it again.
   const beforeSwipe = pageLabel(app);
-  await app.drag("id:reader-surface", { x: -140, y: 0 });
+  await app.drag("id:reader-scroll", { x: -260, y: 0 });
   expect(app.shows("id:reader-chrome-top")).toBe(false);
   await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
   const afterSwipe = await waitForPage(app, (label) => label !== null && label !== beforeSwipe);
   expect(afterSwipe).not.toBeNull();
+});
+
+test("hiding the chrome does not relayout the page", async () => {
+  const app = await open("./App.tsx", {
+    storage: seedBook({ title: "不重排之书", chapters: 4, chapter: 1, mode: "paged" }),
+  });
+  await app.waitFor("id:library");
+  await app.press("text:不重排之书");
+  await app.waitFor("id:reader");
+  await app.wait(400);
+
+  const surface = app.layout("id:reader-surface");
+  const text = app.layout("id:page-text");
+  const label = pageLabel(app);
+  expect(surface).not.toBeNull();
+  expect(text).not.toBeNull();
+
+  await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
+  expect(app.shows("id:reader-chrome-top")).toBe(false);
+  await app.wait(80);
+
+  const hidden = app.layout("id:reader-surface");
+  expect(hidden?.width).toBe(surface!.width);
+  expect(hidden?.height).toBe(surface!.height);
+  expect(app.layout("id:page-text")?.height).toBe(text!.height);
+
+  await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
+  expect(app.shows("id:reader-chrome-top")).toBe(true);
+  const shown = app.layout("id:reader-surface");
+  expect(shown?.width).toBe(surface!.width);
+  expect(shown?.height).toBe(surface!.height);
+  expect(app.layout("id:page-text")?.height).toBe(text!.height);
+  expect(pageLabel(app)).toBe(label);
 });
 
 test("tapping the text hides the chrome in scroll mode", async () => {

@@ -3,8 +3,38 @@
   "id": "com.example.quirensh",
   "version": "1.0.0",
   "build": 1,
+  "fileTypes": [
+    {
+      "name": "EPUB",
+      "extensions": ["epub"],
+      "mimeTypes": ["application/epub+zip"],
+      "contentTypes": ["org.idpf.epub-container"],
+      "role": "viewer"
+    },
+    {
+      "name": "Text",
+      "extensions": ["txt"],
+      "mimeTypes": ["text/plain"],
+      "contentTypes": ["public.plain-text"],
+      "role": "viewer"
+    }
+  ],
+  "statusBar": { "foreground": "auto" },
+  "ios": {
+    "infoPlist": { "ITSAppUsesNonExemptEncryption": false },
+    "launchScreen": {
+      "background": { "light": "#ffffff", "dark": "#131316" }
+    }
+  },
+  "android": {
+    "launchScreen": {
+      "background": { "light": "#ffffff", "dark": "#131316" }
+    }
+  },
   "capabilities": {
     "picker": true,
+    "statusBar": true,
+    "openUrl": { "schemes": ["http", "https", "mailto"] },
     "fs": {
       "read": ["${dataDir}"],
       "write": ["${dataDir}"]

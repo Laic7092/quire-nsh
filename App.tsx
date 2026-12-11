@@ -1,5 +1,8 @@
-import { mount, Picker, resource, signal, Text, View } from "nsh";
-import { Dialog } from "nsh/base";
+import { effect, mount, Picker, resource, signal, Text, View } from "nsh";
+import { AlertDialog, createNavStack, Dialog, NavPage, NavStack } from "nsh/base";
+import { Application } from "nsh/desktop";
+import { Haptics } from "nsh/mobile";
+import { readFile } from "fs/promises";
 import { Library } from "./src/Library";
 import { Reader } from "./src/Reader";
 import { messageOf } from "./src/theme";
@@ -28,19 +31,44 @@ interface ReaderState {
   initial: ReadingProgress;
 }
 
+type Route = { name: "library" } | { name: "reader"; id: string };
+
 function sortBooks(books: BookMeta[]): BookMeta[] {
   return [...books].sort((a, b) => (b.openedAt || b.addedAt) - (a.openedAt || a.addedAt));
 }
 
+/** Errors are the platform's alert: UIAlertController, a Material dialog, a desktop one. */
+function reportError(message: string) {
+  void AlertDialog.show({
+    title: "出了点问题",
+    description: message,
+    actions: [{ id: "ok", label: "好" }],
+  });
+}
+
+/** A dropped local file comes as a `file:` URL. */
+function pathOfFileUri(uri: string): string | null {
+  if (!uri.startsWith("file:")) return null;
+  try {
+    let path = decodeURIComponent(new URL(uri).pathname);
+    if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
+    return path;
+  } catch {
+    return null;
+  }
+}
+
 function App() {
+  const nav = createNavStack<Route>([{ name: "library" }]);
   const books = signal<BookMeta[]>([]);
   const settings = signal<ReaderSettings>({ ...DEFAULT_SETTINGS });
   const readerState = signal<ReaderState | null>(null);
   const busy = signal<string | null>(null);
-  const error = signal<string | null>(null);
-  const pendingDelete = signal<BookMeta | null>(null);
 
   let lastProgress: ReadingProgress | null = null;
+  // Between setting the reader state and pushing its route, the route list is
+  // still the old one; the route check below must not mistake that for a pop.
+  let openingReader = false;
 
   const boot = resource(
     async () => {
@@ -52,6 +80,37 @@ function App() {
     { initialValue: false },
   );
 
+  async function addBooks(entries: { name: string; bytes: Uint8Array }[]) {
+    if (entries.length === 0 || busy() !== null) return;
+    busy.set("正在导入…");
+    const added: BookMeta[] = [];
+    const failures: string[] = [];
+    for (const entry of entries) {
+      try {
+        added.push(await importBook(entry.name, entry.bytes));
+      } catch (e) {
+        failures.push(`${entry.name}：${messageOf(e)}`);
+      }
+    }
+
+    if (added.length > 0) {
+      const list = sortBooks([...added, ...books()]);
+      books.set(list);
+      try {
+        await saveLibrary(list);
+      } catch (e) {
+        reportError(messageOf(e));
+      }
+    }
+    busy.set(null);
+    if (failures.length > 0) {
+      Haptics.notification("error");
+      reportError(failures.join("\n"));
+    } else if (added.length > 0) {
+      Haptics.notification("success");
+    }
+  }
+
   async function handleImport() {
     if (busy() !== null) return;
     let picked;
@@ -62,36 +121,78 @@ function App() {
         maxSize: 256 * 1024 * 1024,
       });
     } catch (e) {
-      error.set(messageOf(e));
+      reportError(messageOf(e));
       return;
     }
     if (picked.length === 0) return;
 
-    busy.set("正在导入…");
-    const added: BookMeta[] = [];
+    const entries: { name: string; bytes: Uint8Array }[] = [];
     const failures: string[] = [];
     for (const file of picked) {
+      if (file.status !== "read" || !file.file) {
+        failures.push(`${file.name}：文件太大，读不进来`);
+        continue;
+      }
       try {
-        if (file.status !== "read" || !file.file) throw new Error("文件太大，读不进来");
-        const bytes = new Uint8Array(await file.file.arrayBuffer());
-        added.push(await importBook(file.name, bytes));
+        entries.push({ name: file.name, bytes: new Uint8Array(await file.file.arrayBuffer()) });
       } catch (e) {
         failures.push(`${file.name}：${messageOf(e)}`);
       }
     }
+    if (failures.length > 0) {
+      Haptics.notification("error");
+      reportError(failures.join("\n"));
+    }
+    await addBooks(entries);
+  }
 
-    if (added.length > 0) {
-      const list = sortBooks([...added, ...books()]);
-      books.set(list);
+  /** Files the system opened with the app (Files, Safari, AirDrop, a desktop double click). */
+  async function handleOpenFiles(paths: string[]) {
+    if (busy() !== null) return;
+    const entries: { name: string; bytes: Uint8Array }[] = [];
+    const failures: string[] = [];
+    for (const path of paths) {
+      const name = path.split("/").pop() || path;
       try {
-        await saveLibrary(list);
+        entries.push({ name, bytes: await readFile(path) });
       } catch (e) {
-        error.set(messageOf(e));
+        failures.push(`${name}：${messageOf(e)}`);
       }
     }
-    busy.set(null);
-    if (failures.length > 0) error.set(failures.join("\n"));
+    if (failures.length > 0) reportError(failures.join("\n"));
+    await addBooks(entries);
   }
+
+  /** Files dragged onto the shelf (an iPad drag from Files, a desktop drop). */
+  async function handleDrop(items: { name: string; file?: File; uri?: string }[]) {
+    if (busy() !== null) return;
+    const entries: { name: string; bytes: Uint8Array }[] = [];
+    const failures: string[] = [];
+    for (const item of items) {
+      try {
+        if (item.file) {
+          entries.push({ name: item.name, bytes: new Uint8Array(await item.file.arrayBuffer()) });
+        } else if (item.uri) {
+          const path = pathOfFileUri(item.uri);
+          if (!path) throw new Error("只支持本地文件");
+          entries.push({ name: item.name, bytes: await readFile(path) });
+        }
+      } catch (e) {
+        failures.push(`${item.name}：${messageOf(e)}`);
+      }
+    }
+    if (failures.length > 0) {
+      Haptics.notification("error");
+      reportError(failures.join("\n"));
+    }
+    await addBooks(entries);
+  }
+
+  effect(() =>
+    Application.on("openFiles", ({ paths }) => {
+      void handleOpenFiles(paths);
+    }),
+  );
 
   async function handleOpen(book: BookMeta) {
     if (busy() !== null) return;
@@ -107,19 +208,28 @@ function App() {
       };
       const meta = { ...book, openedAt: Date.now() };
       lastProgress = progress;
+      openingReader = true;
       readerState.set({ meta, content, initial: progress });
+      nav.push({ name: "reader", id: book.id });
+      openingReader = false;
 
       const list = sortBooks(books().map((item) => (item.id === book.id ? meta : item)));
       books.set(list);
       void saveLibrary(list);
     } catch (e) {
-      error.set(messageOf(e));
+      Haptics.notification("error");
+      reportError(messageOf(e));
     } finally {
       busy.set(null);
     }
   }
 
-  function handleBack() {
+  function handleBackFromReader() {
+    nav.pop();
+    handleDismiss();
+  }
+
+  function handleDismiss() {
     const state = readerState();
     if (state) {
       const percent = lastProgress?.percent ?? state.meta.percent;
@@ -135,6 +245,15 @@ function App() {
     readerState.set(null);
   }
 
+  // A back that the app did not route through `onDismiss` (some hosts and
+  // browser back) still leaves the shelf consistent.
+  effect(() => {
+    const routes = nav.routes();
+    if (!openingReader && readerState() !== null && !routes.some((route) => route.name === "reader")) {
+      handleDismiss();
+    }
+  });
+
   function handleProgress(progress: ReadingProgress) {
     lastProgress = progress;
     const state = readerState();
@@ -146,38 +265,72 @@ function App() {
     void saveSettings(next);
   }
 
-  async function handleDelete() {
-    const book = pendingDelete();
-    pendingDelete.set(null);
-    if (!book) return;
+  async function handleDelete(book: BookMeta) {
     busy.set("正在删除…");
     try {
       await deleteContent(book.id);
       const list = books().filter((item) => item.id !== book.id);
       books.set(list);
       await saveLibrary(list);
+      Haptics.notification("warning");
     } catch (e) {
-      error.set(messageOf(e));
+      Haptics.notification("error");
+      reportError(messageOf(e));
     }
     busy.set(null);
   }
 
+  /** The platform's own confirmation, with the system's destructive button. */
+  async function requestDelete(book: BookMeta) {
+    const result = await AlertDialog.show({
+      title: "删除这本书？",
+      description: `《${book.title}》会从书架上移除，阅读进度也一并删掉。`,
+      actions: [
+        { id: "cancel", label: "取消", role: "cancel" },
+        { id: "delete", label: "删除", role: "destructive" },
+      ],
+    });
+    if (result.action === "delete") await handleDelete(book);
+  }
+
   return (
-    <View class="flex-1 bg-background pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
+    <View class="flex-1 bg-background">
       <If when={boot()} else={<Splash />}>
-        <If when={readerState()} else={<Library books={books} onOpen={handleOpen} onImport={handleImport} onDelete={(book) => pendingDelete.set(book)} />}>
-          {(state) => (
-            <Reader
-              meta={state().meta}
-              content={state().content}
-              initial={state().initial}
-              settings={settings}
-              onSettings={handleSettings}
-              onProgress={handleProgress}
-              onBack={handleBack}
-            />
-          )}
-        </If>
+        <NavStack state={nav} style={{ flex: 1 }} testID="nav">
+          {(route) => {
+            if (route.name === "library") {
+              return (
+                <Library
+                  books={books}
+                  onOpen={handleOpen}
+                  onImport={handleImport}
+                  onDelete={requestDelete}
+                  onDrop={handleDrop}
+                />
+              );
+            }
+            const state = readerState();
+            if (!state) {
+              return (
+                <NavPage title="阅读" style={{ flex: 1 }}>
+                  <View class="flex-1" />
+                </NavPage>
+              );
+            }
+            return (
+              <Reader
+                meta={state.meta}
+                content={state.content}
+                initial={state.initial}
+                settings={settings}
+                onSettings={handleSettings}
+                onProgress={handleProgress}
+                onBack={handleBackFromReader}
+                onDismiss={handleDismiss}
+              />
+            );
+          }}
+        </NavStack>
       </If>
 
       <Dialog
@@ -189,70 +342,6 @@ function App() {
       >
         <View class="items-center gap-1">
           <Text class="text-sm text-muted-foreground">{busy() ?? ""}</Text>
-        </View>
-      </Dialog>
-
-      <Dialog
-        open={pendingDelete() !== null}
-        onOpenChange={(event) => {
-          if (!event.open) pendingDelete.set(null);
-        }}
-        animation="fade"
-        class="rounded-2xl bg-card p-5"
-        style={{ width: 320, marginHorizontal: "auto", marginVertical: "auto" }}
-        backdropStyle={{ backgroundColor: "rgba(0,0,0,0.35)" }}
-      >
-        <View class="gap-4">
-          <Text class="text-base font-semibold text-foreground">删除这本书？</Text>
-          <Text class="text-sm text-muted-foreground">
-            《{pendingDelete()?.title ?? ""}》会从书架上移除，阅读进度也一并删掉。
-          </Text>
-          <View class="flex-row justify-end gap-2">
-            <View
-              role="button"
-              onPress={() => pendingDelete.set(null)}
-              class="rounded-lg px-4 py-2 active:bg-muted"
-              testID="delete-cancel"
-            >
-              <Text class="text-sm text-foreground">取消</Text>
-            </View>
-            <View
-              role="button"
-              onPress={handleDelete}
-              class="rounded-lg bg-destructive px-4 py-2 active:opacity-85"
-              testID="delete-confirm"
-            >
-              <Text class="text-sm text-white">删除</Text>
-            </View>
-          </View>
-        </View>
-      </Dialog>
-
-      <Dialog
-        open={error() !== null}
-        onOpenChange={(event) => {
-          if (!event.open) error.set(null);
-        }}
-        animation="fade"
-        class="rounded-2xl bg-card p-5"
-        style={{ width: 340, marginHorizontal: "auto", marginVertical: "auto" }}
-        backdropStyle={{ backgroundColor: "rgba(0,0,0,0.35)" }}
-      >
-        <View class="gap-4">
-          <Text class="text-base font-semibold text-foreground">出了点问题</Text>
-          <Text class="text-sm text-muted-foreground" style={{ lineHeight: 20 }}>
-            {error() ?? ""}
-          </Text>
-          <View class="flex-row justify-end">
-            <View
-              role="button"
-              onPress={() => error.set(null)}
-              class="rounded-lg bg-primary px-5 py-2 active:opacity-85"
-              testID="error-close"
-            >
-              <Text class="text-sm text-primary-foreground">好</Text>
-            </View>
-          </View>
         </View>
       </Dialog>
     </View>

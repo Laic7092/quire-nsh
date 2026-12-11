@@ -37,9 +37,14 @@ export interface SeamlessProps {
   palette: Accessor<Palette>;
   onPosition: (position: PositionReport) => void;
   onLink: (chapter: number) => void;
+  onImage: (image: { src: string; alt?: string }) => void;
 }
 
 const MEASURE_DELAY = 120;
+
+function metricsOf(settings: ReaderSettings): string {
+  return `${settings.fontSize}/${settings.lineHeight}/${settings.pageMargin}/${settings.paragraphSpacing}`;
+}
 
 export function SeamlessReader(props: SeamlessProps) {
   const heights = new Map<number, number>();
@@ -47,7 +52,7 @@ export function SeamlessReader(props: SeamlessProps) {
   const start = props.start();
   let lastSeq = props.jump().seq;
   let lastPlace = { chapter: start.chapter, fraction: clamp(start.fraction, 0, 1) };
-  let lastMetrics = `${props.settings().fontSize}/${props.settings().lineHeight}`;
+  let lastMetrics = metricsOf(props.settings());
   let lastWidth = 0;
   let viewportHeight = 0;
   let measureTimer: number | undefined;
@@ -101,7 +106,7 @@ export function SeamlessReader(props: SeamlessProps) {
   // measured for the old one would put a jump at the wrong place.
   effect(() => {
     const settings = props.settings();
-    const metrics = `${settings.fontSize}/${settings.lineHeight}`;
+    const metrics = metricsOf(settings);
     if (metrics === lastMetrics || disposed) return;
     lastMetrics = metrics;
     heights.clear();
@@ -195,6 +200,7 @@ export function SeamlessReader(props: SeamlessProps) {
             heights.set(index(), height);
             if (pending?.chapter === index()) settle();
           }}
+          onImage={props.onImage}
           onLink={(url) => {
             const target = linkTarget(props.chapters, chapter(), url, resolvePath);
             if (target >= 0) props.onLink(target);
@@ -215,6 +221,7 @@ function ChapterRow(props: {
   palette: Accessor<Palette>;
   onHeight: (height: number) => void;
   onLink: (url: string) => void;
+  onImage: (image: { src: string; alt?: string }) => void;
 }) {
   const html = computed(() => {
     props.source.revision();
@@ -228,7 +235,11 @@ function ChapterRow(props: {
   return (
     <View
       testID={`chapter-row-${props.index}`}
-      class="px-6 pt-6 pb-10"
+      style={{
+        paddingHorizontal: clamp(props.settings().pageMargin, 8, 48),
+        paddingTop: 24,
+        paddingBottom: 40,
+      }}
       onLayout={(event) => {
         // A placeholder row must not pass for the chapter's real height.
         if (html() === undefined) return;
@@ -242,8 +253,10 @@ function ChapterRow(props: {
           class="w-full"
           html={chapterHtml(props.format, props.chapter.title, html() ?? "")}
           selectable
+          links="open"
           styles={readingStyles(props.settings(), props.palette())}
           onLinkPress={(event) => props.onLink(event.url)}
+          onImagePress={(event) => props.onImage(event.image)}
         />
       )}
     </View>

@@ -1,7 +1,9 @@
 // The shelf: a grid of covers with what is known of each book, and a way to
 // bring more in.
 
-import { computed, Scroll, Text, View, windowSize, type Accessor } from "nsh";
+import { computed, effect, Image, List, platform, signal, Text, View, windowSize, type Accessor } from "nsh";
+import { ContextMenu, MenuItem, NavPage } from "nsh/base";
+import { loadCover } from "./store";
 import { coverColor, formatPercent } from "./theme";
 import type { BookMeta } from "./types";
 
@@ -10,9 +12,55 @@ export interface LibraryProps {
   onOpen: (book: BookMeta) => void;
   onImport: () => void;
   onDelete: (book: BookMeta) => void;
+  /** Files dropped on the shelf (a desktop drag, an iPad drag from Files). */
+  onDrop: (items: { name: string; file?: File; uri?: string }[]) => void;
+}
+
+function fileName(uri: string): string {
+  try {
+    return decodeURIComponent(new URL(uri).pathname).split("/").pop() || "书";
+  } catch {
+    return "书";
+  }
+}
+
+function ImportAction(props: { onPress: () => void; compact?: boolean; testID?: string }) {
+  return (
+    <View
+      testID={props.testID}
+      role="button"
+      accessibilityLabel="导入书籍"
+      onPress={props.onPress}
+      hitSlop={8}
+      class="px-2 py-1 active:opacity-60"
+    >
+      <Text class="text-base font-medium text-primary">
+        {props.compact ? "＋" : "＋ 导入"}
+      </Text>
+    </View>
+  );
 }
 
 export function Library(props: LibraryProps) {
+  const covers = signal<Record<string, string>>({});
+  const loading = new Set<string>();
+
+  function ensureCover(book: BookMeta) {
+    if (!book.cover || covers()[book.id] !== undefined || loading.has(book.id)) return;
+    loading.add(book.id);
+    void loadCover(book.id)
+      .then((url) => {
+        if (url) covers.set({ ...covers(), [book.id]: url });
+      })
+      .finally(() => loading.delete(book.id));
+  }
+
+  // The first screenful is what a reader sees: warm those covers now, the
+  // rest as their cells come into view.
+  effect(() => {
+    for (const book of props.books().slice(0, 12)) ensureCover(book);
+  });
+
   const columns = computed(() => {
     const width = windowSize().width;
     if (width >= 1100) return 6;
@@ -25,33 +73,78 @@ export function Library(props: LibraryProps) {
   const readCount = computed(() => props.books().filter((book) => book.percent > 0).length);
 
   return (
-    <View class="flex-1" testID="library">
-      <View class="flex-row items-center gap-3 px-5 pt-3 pb-4">
-        <View class="flex-1">
-          <Text class="text-2xl font-semibold text-foreground">书架</Text>
+    <NavPage
+      title="书架"
+      headerLargeTitle
+      headerRight={
+        platform.os === "ios" || platform.os === "android" ? (
+          <ImportAction compact testID="import" onPress={props.onImport} />
+        ) : undefined
+      }
+      header={
+        platform.os === "ios" || platform.os === "android" ? undefined : (
+          <View class="flex-row items-center gap-3 border-b border-border px-5 py-3">
+            <View class="flex-1">
+              <Text class="text-xl font-semibold text-foreground">书架</Text>
+              <Text class="text-xs text-muted-foreground">
+                {count() === 0 ? "还没有书" : `${count()} 本 · ${readCount()} 本在读或读完`}
+              </Text>
+            </View>
+            <ImportAction testID="import" onPress={props.onImport} />
+          </View>
+        )
+      }
+      style={{ flex: 1 }}
+    >
+    <View
+      class="flex-1 pb-[env(safe-area-inset-bottom)]"
+      testID="library"
+      onFileDrop={(event) => {
+        const items = [
+          ...event.files
+            .filter((file) => file.status === "read" && file.file)
+            .map((file) => ({ name: file.name, file: file.file! })),
+          ...event.uris.map((uri) => ({ name: fileName(uri), uri })),
+        ];
+        if (items.length > 0) props.onDrop(items);
+      }}
+    >
+      <If when={platform.os === "ios" || platform.os === "android"}>
+        <View class="px-5 pt-2 pb-3">
           <Text class="text-xs text-muted-foreground">
             {count() === 0 ? "还没有书" : `${count()} 本 · ${readCount()} 本在读或读完`}
           </Text>
         </View>
-        <View
-          testID="import"
-          role="button"
-          onPress={props.onImport}
-          class="rounded-(--radius) bg-primary px-3.5 py-2 active:bg-primary/85"
-        >
-          <Text class="text-sm font-medium text-primary-foreground">＋ 导入</Text>
-        </View>
-      </View>
+      </If>
 
       <If when={count() > 0}>
-        <Scroll class="flex-1" contentClass="px-3 pb-10">
-          <View class="flex-row flex-wrap">
-            <Each of={props.books()} key={(book) => book.id}>
-              {(book) => (
-                <View class="relative p-2" style={{ width: `${100 / columns()}%` }}>
+        <List
+          class="flex-1"
+          testID="library-grid"
+          each={props.books()}
+          keyExtractor={(book) => book.id}
+          numColumns={columns()}
+          estimatedItemSize={220}
+          contentStyle={{ paddingHorizontal: 12, paddingBottom: 40 }}
+          onViewableItemsChange={(info) => {
+            for (const token of info.viewableItems) ensureCover(token.item);
+          }}
+        >
+          {(book) => (
+            <View class="relative p-2">
+              <ContextMenu
+                items={[
+                  { id: "delete", label: "删除", icon: "trash", destructive: true },
+                ]}
+                onSelect={(event) => {
+                  if (event.id === "delete") props.onDelete(book());
+                }}
+                popupClass="min-w-40 rounded-xl border border-border bg-card p-1 shadow-lg"
+                trigger={
                   <View
                     testID={`book-${book().id}`}
                     role="button"
+                    accessibilityLabel={`打开《${book().title}》`}
                     onPress={() => props.onOpen(book())}
                     class="gap-2 active:opacity-75"
                   >
@@ -63,41 +156,53 @@ export function Library(props: LibraryProps) {
                         borderRadius: 10,
                       }}
                     >
-                      <Text class="text-4xl font-semibold text-white/85">
-                        {book().title.trim().slice(0, 1) || "书"}
-                      </Text>
+                      <If
+                        when={covers()[book().id]}
+                        else={
+                          <Text class="text-4xl font-semibold text-white/85">
+                            {book().title.trim().slice(0, 1) || "书"}
+                          </Text>
+                        }
+                      >
+                        {(src) => (
+                          <Image
+                            testID={`cover-${book().id}`}
+                            src={src()}
+                            style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                          />
+                        )}
+                      </If>
                       <View
                         class="absolute bottom-0 left-0 h-1"
-                        style={{ width: `${Math.min(100, book().percent)}%`, backgroundColor: "#ffffffcc" }}
+                        style={{
+                          width: `${Math.min(100, book().percent)}%`,
+                          backgroundColor: "#ffffffcc",
+                        }}
                       />
                     </View>
                     <View class="px-0.5">
                       <Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 2 }}>
                         {book().title}
                       </Text>
-                      <Text
-                        class="text-xs text-muted-foreground"
-                        style={{ numberOfLines: 1 }}
-                      >
-                        {book().author || (book().format === "epub" ? "EPUB" : "TXT")} · {formatPercent(book().percent)}
+                      <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+                        {book().author || (book().format === "epub" ? "EPUB" : "TXT")} ·{" "}
+                        {formatPercent(book().percent)}
                       </Text>
                     </View>
                   </View>
-                  <View
-                    testID={`delete-${book().id}`}
-                    role="button"
-                    accessibilityLabel={`删除《${book().title}》`}
-                    onPress={() => props.onDelete(book())}
-                    class="absolute items-center justify-center rounded-full bg-black/45"
-                    style={{ top: 14, right: 14, width: 26, height: 26 }}
-                  >
-                    <Text class="text-xs text-white">✕</Text>
-                  </View>
-                </View>
-              )}
-            </Each>
-          </View>
-        </Scroll>
+                }
+              >
+                <MenuItem
+                  destructive
+                  onSelect={() => props.onDelete(book())}
+                  class="rounded-lg px-3 py-2 data-destructive:text-destructive active:bg-muted"
+                >
+                  <Text class="text-sm">删除</Text>
+                </MenuItem>
+              </ContextMenu>
+            </View>
+          )}
+        </List>
       </If>
 
       <If when={count() === 0}>
@@ -112,6 +217,7 @@ export function Library(props: LibraryProps) {
           <View
             testID="import-empty"
             role="button"
+            accessibilityLabel="导入书籍"
             onPress={props.onImport}
             class="rounded-(--radius) bg-primary px-6 py-3 active:bg-primary/85"
           >
@@ -123,5 +229,6 @@ export function Library(props: LibraryProps) {
         </View>
       </If>
     </View>
+    </NavPage>
   );
 }

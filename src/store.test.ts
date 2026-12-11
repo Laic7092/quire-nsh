@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import { Storage } from "nsh";
-import { deleteContent, loadBook, loadChapter, saveBook } from "./store";
+import { deleteContent, loadBook, loadChapter, loadCover, saveBook } from "./store";
 import type { BookContent } from "./types";
 
 const BOOK: BookContent = {
@@ -13,6 +13,7 @@ const BOOK: BookContent = {
   ],
   toc: [{ title: "一", chapter: 0 }],
   images: [{ key: "k1", mime: "image/png", data: new Uint8Array([1, 2, 3, 4]) }],
+  cover: { key: "k1", mime: "image/png", data: new Uint8Array([1, 2, 3, 4]) },
 };
 
 test("splits a book into meta, chapters and one copy of each image", async () => {
@@ -30,6 +31,7 @@ test("splits a book into meta, chapters and one copy of each image", async () =>
   // The image is written once, shared by both chapters.
   const image = await Storage.getItem("quire.book.split1.img.k1");
   expect(image?.startsWith("data:image/png;base64,")).toBe(true);
+  expect(await loadCover("split1")).toBe("data:image/png;base64,AQIDBA==");
 
   // Opening needs only the meta: removing a chapter keeps the book openable.
   await Storage.removeItem("quire.book.split1.ch.1");

@@ -5,15 +5,21 @@
 import {
   cleanup,
   computed,
+  effect,
+  Image,
+  lifecycle,
   List,
-  PanResponder,
   platform,
+  Scroll,
+  setColorScheme,
   signal,
   Text,
+  untracked,
   View,
   type Accessor,
 } from "nsh";
-import { Dialog } from "nsh/base";
+import { Dialog, NavPage } from "nsh/base";
+import { Haptics } from "nsh/mobile";
 import { PagedReader } from "./Paged";
 import { SeamlessReader } from "./Seamless";
 import {
@@ -42,6 +48,8 @@ export interface ReaderProps {
   onSettings: (settings: ReaderSettings) => void;
   onProgress: (progress: ReadingProgress) => void;
   onBack: () => void;
+  /** The system popped the page (a swipe back or the back key), already handled by the stack. */
+  onDismiss: () => void;
 }
 
 const MODE_LABELS: { mode: ReaderMode; label: string }[] = [
@@ -59,6 +67,8 @@ export function Reader(props: ReaderProps) {
   const pageInfo = signal({ page: 0, pages: 1 });
   const tocOpen = signal(false);
   const settingsOpen = signal(false);
+  const preview = signal<{ src: string; alt?: string } | null>(null);
+  const viewerHeight = signal(0);
   // Immersive reading: one tap on the text brings the chrome back.
   const chrome = signal(true);
   const surfaceWidth = signal(0);
@@ -137,6 +147,22 @@ export function Reader(props: ReaderProps) {
     saveTimer = undefined;
   });
 
+  // iOS and Android draw their controls, alerts and status bar for the
+  // appearance in place: follow the reading theme, not just the palette.
+  const mobile = platform.os === "ios" || platform.os === "android";
+  effect(() => {
+    if (mobile) setColorScheme(props.settings().theme === "dark" ? "dark" : "light");
+  });
+  cleanup(() => {
+    if (mobile) setColorScheme("system");
+  });
+
+  // A phone can end the app while it sits in the background: keep the last
+  // place before it may never come back.
+  effect(() => {
+    if (lifecycle() === "background") untracked(() => saveNow());
+  });
+
   /** A reading view moved the reader (scrolling, a page turn). */
   function reportPosition(update: PositionReport) {
     if (update.chapter !== undefined && update.chapter !== chapter()) {
@@ -176,11 +202,13 @@ export function Reader(props: ReaderProps) {
 
   /** An in-text link: jump there, and swallow the press that opened it. */
   function handleLink(target: number) {
+    Haptics.selection();
     tapSuppressedUntil = Date.now() + 350;
     jumpTo(target, 0);
   }
 
   function turn(delta: 1 | -1) {
+    Haptics.impact("light");
     if (delta > 0) stepNext();
     else stepPrev();
     chrome.set(false);
@@ -202,20 +230,8 @@ export function Reader(props: ReaderProps) {
     chrome.set(!chrome());
   }
 
-  // A horizontal swipe turns the page; the vertical scroll keeps the rest.
-  const pan = PanResponder.create({
-    onMoveShouldSetPanResponder: (_event, gesture) =>
-      mode() === "paged" &&
-      Math.abs(gesture.dx) > 14 &&
-      Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.3,
-    onPanResponderRelease: (_event, gesture) => {
-      if (mode() !== "paged") return;
-      if (gesture.dx < -50 || gesture.vx < -450) turn(1);
-      else if (gesture.dx > 50 || gesture.vx > 450) turn(-1);
-    },
-  });
-
   function changeSettings(patch: Partial<ReaderSettings>) {
+    Haptics.selection();
     props.onSettings({ ...props.settings(), ...patch });
   }
 
@@ -231,30 +247,44 @@ export function Reader(props: ReaderProps) {
     changeSettings({ lineHeight: steps[(index + 1) % steps.length] });
   }
 
-  return (
-    <View class="flex-1" style={{ backgroundColor: palette().background }} testID="reader">
-      <If when={chrome()}>
-        <View testID="reader-chrome-top" class="flex-row items-center gap-1 px-2" style={{ height: 40 }}>
-          <BarButton label="‹ 书架" color={palette().accent} onPress={handleBack} testID="reader-back" />
-          <View class="flex-1 items-center px-1">
-            <Text class="text-sm font-medium" style={{ color: palette().foreground, numberOfLines: 1 }}>
-              {props.meta.title}
-            </Text>
-          </View>
-          <BarButton label="目录" color={palette().foreground} onPress={() => tocOpen.set(true)} testID="reader-toc" />
-          <BarButton label="Aa" color={palette().foreground} onPress={() => settingsOpen.set(true)} testID="reader-settings" />
-        </View>
-      </If>
+  function stepPageMargin(delta: number) {
+    changeSettings({ pageMargin: clamp(props.settings().pageMargin + delta, 8, 48) });
+  }
 
+  function stepParagraphSpacing(delta: number) {
+    const next = Math.round((props.settings().paragraphSpacing + delta) * 100) / 100;
+    changeSettings({ paragraphSpacing: clamp(next, 0, 2) });
+  }
+
+  return (
+    <NavPage
+      title={props.meta.title}
+      headerVisible={false}
+      onDismiss={() => {
+        saveNow();
+        props.onDismiss();
+      }}
+      statusBar={{
+        foreground: props.settings().theme === "dark" ? "light" : "dark",
+        animated: true,
+      }}
+      style={{ flex: 1, backgroundColor: palette().background }}
+      testID="reader-nav"
+    >
+    <View
+      class="flex-1"
+      style={{ backgroundColor: palette().background }}
+      testID="reader"
+    >
+      <View class="flex-1 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
       <View
-        class="flex-1 overflow-hidden"
+        class="flex-1 overflow-hidden pt-[44px] pb-[50px]"
         testID="reader-surface"
         onLayout={(event) => {
           const width = event.bounds.size.width;
           if (Math.abs(width - surfaceWidth()) > 0.5) surfaceWidth.set(width);
         }}
         onPress={(event) => handleTap(event.position.x)}
-        {...pan.panHandlers}
       >
         <If
           when={mode() === "scroll"}
@@ -270,6 +300,8 @@ export function Reader(props: ReaderProps) {
               onPosition={reportPosition}
               onPageInfo={(page, pages) => pageInfo.set({ page, pages })}
               onLink={handleLink}
+              onImage={(image) => preview.set(image)}
+              onTurn={() => chrome.set(false)}
               register={(api) => {
                 pagedApi = api;
               }}
@@ -286,20 +318,66 @@ export function Reader(props: ReaderProps) {
             palette={palette}
             onPosition={reportPosition}
             onLink={handleLink}
+            onImage={(image) => preview.set(image)}
           />
         </If>
+      </View>
       </View>
 
       <If when={chrome()}>
         <View
+          testID="reader-chrome-top"
+          class="absolute top-0 left-0 right-0 z-10 pt-[env(safe-area-inset-top)]"
+          style={{ backgroundColor: palette().background }}
+        >
+          <View class="flex-row items-center gap-1 px-2" style={{ height: 44 }}>
+            <BarButton
+              label="‹ 书架"
+              accessibilityLabel="返回书架"
+              color={palette().accent}
+              onPress={handleBack}
+              testID="reader-back"
+            />
+            <View class="flex-1 items-center px-1">
+              <Text
+                class="text-sm font-medium"
+                allowFontScaling={false}
+                style={{ color: palette().foreground, numberOfLines: 1 }}
+              >
+                {props.meta.title}
+              </Text>
+            </View>
+            <BarButton
+              label="目录"
+              accessibilityLabel="目录"
+              color={palette().foreground}
+              onPress={() => tocOpen.set(true)}
+              testID="reader-toc"
+            />
+            <BarButton
+              label="Aa"
+              accessibilityLabel="阅读设置"
+              color={palette().foreground}
+              onPress={() => settingsOpen.set(true)}
+              testID="reader-settings"
+            />
+          </View>
+        </View>
+      </If>
+
+      <If when={chrome()}>
+        <View
+          class="absolute bottom-0 left-0 right-0 z-10 pb-[env(safe-area-inset-bottom)]"
+        >
+        <View
           testID="reader-chrome-bottom"
           class="flex-row items-center gap-1"
           style={{
-            height: 34,
+            height: 44,
             marginHorizontal: 12,
             marginBottom: 6,
             paddingHorizontal: 4,
-            borderRadius: 17,
+            borderRadius: 22,
             borderWidth: 1,
             borderColor: palette().border,
             backgroundColor: liquidGlass ? "transparent" : palette().card,
@@ -310,31 +388,54 @@ export function Reader(props: ReaderProps) {
         >
           <BarButton
             label="‹"
+            accessibilityLabel="上一页"
             color={atStart() ? palette().muted : palette().foreground}
             disabled={atStart()}
-            onPress={stepPrev}
+            onPress={() => {
+              Haptics.impact("light");
+              stepPrev();
+            }}
             testID="footer-prev"
           />
           <View class="flex-1 items-center px-1">
-            <Text class="text-xs" style={{ color: palette().muted, numberOfLines: 1 }}>
+            <Text
+              class="text-xs"
+              allowFontScaling={false}
+              style={{ color: palette().muted, numberOfLines: 1 }}
+            >
               {chapterTitle()}
             </Text>
           </View>
           <If when={mode() === "paged"}>
-            <Text testID="reader-page" class="text-xs" style={{ color: palette().muted, marginRight: 8 }}>
+            <Text
+              testID="reader-page"
+              class="text-xs"
+              allowFontScaling={false}
+              style={{ color: palette().muted, marginRight: 8 }}
+            >
               {`${pageInfo().page + 1} / ${pageInfo().pages}`}
             </Text>
           </If>
-          <Text testID="reader-percent" class="text-xs" style={{ color: palette().muted }}>
+          <Text
+            testID="reader-percent"
+            class="text-xs"
+            allowFontScaling={false}
+            style={{ color: palette().muted }}
+          >
             {overallPercent()}%
           </Text>
           <BarButton
             label="›"
+            accessibilityLabel="下一页"
             color={atEnd() ? palette().muted : palette().foreground}
             disabled={atEnd()}
-            onPress={stepNext}
+            onPress={() => {
+              Haptics.impact("light");
+              stepNext();
+            }}
             testID="footer-next"
           />
+        </View>
         </View>
       </If>
 
@@ -389,6 +490,7 @@ export function Reader(props: ReaderProps) {
                 testID={`toc-item-${index()}`}
                 role="button"
                 onPress={() => {
+                  Haptics.selection();
                   tocOpen.set(false);
                   jumpTo(item().chapter, 0);
                 }}
@@ -546,11 +648,23 @@ export function Reader(props: ReaderProps) {
                 字号
               </Text>
               <View class="flex-row items-center gap-3">
-                <BarButton label="A−" color={palette().foreground} onPress={() => stepFontSize(-1)} testID="font-smaller" />
+                <BarButton
+                  label="A−"
+                  accessibilityLabel="缩小字号"
+                  color={palette().foreground}
+                  onPress={() => stepFontSize(-1)}
+                  testID="font-smaller"
+                />
                 <Text class="text-sm" style={{ color: palette().muted, width: 24, textAlign: "center" }}>
                   {props.settings().fontSize}
                 </Text>
-                <BarButton label="A＋" color={palette().foreground} onPress={() => stepFontSize(1)} testID="font-larger" />
+                <BarButton
+                  label="A＋"
+                  accessibilityLabel="放大字号"
+                  color={palette().foreground}
+                  onPress={() => stepFontSize(1)}
+                  testID="font-larger"
+                />
               </View>
             </View>
 
@@ -560,10 +674,67 @@ export function Reader(props: ReaderProps) {
               </Text>
               <BarButton
                 label={`${props.settings().lineHeight.toFixed(2).replace(/0$/, "")} 倍`}
+                accessibilityLabel="行距"
                 color={palette().foreground}
                 onPress={cycleLineHeight}
                 testID="line-height"
               />
+            </View>
+
+            <View class="flex-row items-center justify-between">
+              <Text class="text-sm" style={{ color: palette().foreground }}>
+                页边距
+              </Text>
+              <View class="flex-row items-center gap-3">
+                <BarButton
+                  label="−"
+                  accessibilityLabel="减小页边距"
+                  color={palette().foreground}
+                  onPress={() => stepPageMargin(-2)}
+                  testID="margin-smaller"
+                />
+                <Text
+                  class="text-sm"
+                  style={{ color: palette().muted, width: 38, textAlign: "center" }}
+                >
+                  {props.settings().pageMargin}
+                </Text>
+                <BarButton
+                  label="＋"
+                  accessibilityLabel="增大页边距"
+                  color={palette().foreground}
+                  onPress={() => stepPageMargin(2)}
+                  testID="margin-larger"
+                />
+              </View>
+            </View>
+
+            <View class="flex-row items-center justify-between">
+              <Text class="text-sm" style={{ color: palette().foreground }}>
+                段间距
+              </Text>
+              <View class="flex-row items-center gap-3">
+                <BarButton
+                  label="−"
+                  accessibilityLabel="减小段间距"
+                  color={palette().foreground}
+                  onPress={() => stepParagraphSpacing(-0.25)}
+                  testID="spacing-smaller"
+                />
+                <Text
+                  class="text-sm"
+                  style={{ color: palette().muted, width: 46, textAlign: "center" }}
+                >
+                  {props.settings().paragraphSpacing.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")} 行
+                </Text>
+                <BarButton
+                  label="＋"
+                  accessibilityLabel="增大段间距"
+                  color={palette().foreground}
+                  onPress={() => stepParagraphSpacing(0.25)}
+                  testID="spacing-larger"
+                />
+              </View>
             </View>
 
             <Text class="text-xs leading-5" style={{ color: palette().muted }}>
@@ -573,12 +744,62 @@ export function Reader(props: ReaderProps) {
           </View>
         </If>
       </Dialog>
+
+      <Dialog
+        open={preview() !== null}
+        onOpenChange={(event) => {
+          if (!event.open) preview.set(null);
+        }}
+        presentation="fullScreen"
+        statusBar={{ hidden: true }}
+        class="bg-black"
+      >
+        <If when={preview() !== null}>
+          <View
+            class="flex-1 bg-black"
+            onLayout={(event) => viewerHeight.set(event.bounds.size.height)}
+          >
+            <Scroll
+              class="flex-1"
+              contentStyle={{ flexGrow: 1, justifyContent: "center" }}
+              maximumZoomScale={4}
+              centerContent
+              bouncesZoom
+              scrollbar={false}
+            >
+              <Image
+                src={preview()?.src ?? ""}
+                style={{
+                  width: "100%",
+                  height: Math.max(1, viewerHeight()),
+                  objectFit: "contain",
+                }}
+              />
+            </Scroll>
+            <View class="absolute top-0 right-0 p-3 pt-[env(safe-area-inset-top)]">
+              <View
+                role="button"
+                accessibilityLabel="关闭图片"
+                onPress={() => preview.set(null)}
+                hitSlop={8}
+                class="rounded-full bg-white/15 px-4 py-2 active:bg-white/25"
+              >
+                <Text class="text-sm text-white" allowFontScaling={false}>
+                  完成
+                </Text>
+              </View>
+            </View>
+          </View>
+        </If>
+      </Dialog>
     </View>
+    </NavPage>
   );
 }
 
 function BarButton(props: {
   label: string;
+  accessibilityLabel?: string;
   color: string;
   onPress: () => void;
   disabled?: boolean;
@@ -588,11 +809,13 @@ function BarButton(props: {
     <View
       testID={props.testID}
       role="button"
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
       disabled={props.disabled ?? false}
       onPress={props.onPress}
+      hitSlop={8}
       class="rounded-lg px-2.5 py-1.5 active:bg-black/5"
     >
-      <Text class="text-sm" style={{ color: props.color }}>
+      <Text class="text-sm" allowFontScaling={false} style={{ color: props.color }}>
         {props.label}
       </Text>
     </View>

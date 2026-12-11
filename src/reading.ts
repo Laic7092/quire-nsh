@@ -55,18 +55,26 @@ export function chapterHtml(format: BookFormat, title: string, html: string): st
  * and every margin is a whole line: in paged mode a page starts at a multiple
  * of the line height, so no page boundary cuts a line in half.
  */
-export function readingStyles(settings: ReaderSettings, palette: Palette): TextViewStyles {
+export function readingStyles(
+  settings: ReaderSettings,
+  palette: Palette,
+  paragraphGap = 0,
+): TextViewStyles {
   const line = lineHeightOf(settings);
   return {
     root: {
       fontSize: settings.fontSize,
       lineHeight: line,
       color: palette.foreground,
-      // No gap between blocks: with margins that are whole lines, every page
-      // boundary stays on a line boundary.
       gap: 0,
     },
-    paragraph: { marginTop: 0, marginBottom: 0, textIndent: "2em" },
+    paragraph: {
+      marginTop: 0,
+      marginBottom: Math.round(line * settings.paragraphSpacing) + paragraphGap,
+      textIndent: "2em",
+      // Chinese books justify their body text (ebook-engine's ZH profile).
+      textAlign: "justify",
+    },
     heading: {
       fontSize: settings.fontSize + 2,
       lineHeight: line,

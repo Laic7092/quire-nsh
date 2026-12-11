@@ -3,7 +3,7 @@
 // file per chapter, and each image once. Opening a book reads its meta and
 // the chapters the reader shows, never all of it.
 
-import { Storage } from "nsh";
+import { colorScheme, Storage } from "nsh";
 import { mkdir, readFile, readdir, rmdir, unlink, writeFile } from "fs/promises";
 import { parseEpub } from "./epub";
 import { decodeBytes, toBase64 } from "./text";
@@ -11,6 +11,7 @@ import { parseTxt } from "./txt";
 import {
   DEFAULT_SETTINGS,
   type BookContent,
+  type BookCover,
   type BookFormat,
   type BookMeta,
   type BookText,
@@ -37,6 +38,7 @@ interface StoredMeta {
   toc: BookText["toc"];
   chapters: { title: string; src?: string }[];
   images?: StoredImage[];
+  cover?: StoredImage;
 }
 
 /** The books opened this session, by id, and the old ones still in one JSON. */
@@ -114,6 +116,7 @@ export async function saveBook(id: string, content: BookContent): Promise<void> 
     chapters: content.chapters.map((chapter) => ({ title: chapter.title, src: chapter.src })),
     images: (content.images ?? []).map((image) => ({ key: image.key, mime: image.mime })),
   };
+  if (content.cover) meta.cover = { key: content.cover.key, mime: content.cover.mime };
   const metaJson = JSON.stringify(meta);
   const dir = bookDir(id);
 
@@ -186,6 +189,19 @@ export async function loadBook(id: string): Promise<BookText | null> {
   return book;
 }
 
+/** A book's cover as a data URL, or null when it has none. */
+export async function loadCover(id: string): Promise<string | null> {
+  const book = open.get(id) ?? (await loadBook(id));
+  if (!book?.cover) return null;
+  const cacheKey = `${id}:${book.cover.key}`;
+  let url = images.get(cacheKey);
+  if (url === undefined) {
+    url = await readImage(id, book.cover.key, book.cover.mime);
+    images.set(cacheKey, url);
+  }
+  return url || null;
+}
+
 /** One chapter's HTML, with its images as data URLs. */
 export async function loadChapter(id: string, index: number): Promise<string> {
   const old = legacy.get(id);
@@ -236,6 +252,7 @@ function parseBookText(raw: string): BookText | null {
     for (const image of parsed.images ?? []) {
       if (image && typeof image.key === "string") imageTypes[image.key] = image.mime ?? "image/jpeg";
     }
+    const cover = coverOf(parsed.cover);
     return {
       title: String(parsed.title ?? ""),
       author: String(parsed.author ?? ""),
@@ -246,10 +263,16 @@ function parseBookText(raw: string): BookText | null {
       })),
       toc: Array.isArray(parsed.toc) ? parsed.toc : [],
       imageTypes,
+      ...(cover ? { cover } : {}),
     };
   } catch {
     return null;
   }
+}
+
+function coverOf(value: StoredImage | undefined): BookCover | null {
+  if (!value || typeof value.key !== "string" || typeof value.mime !== "string") return null;
+  return { key: value.key, mime: value.mime };
 }
 
 /** The old layout: one JSON with every chapter and every image inlined. */
@@ -300,7 +323,11 @@ async function readImage(id: string, key: string, mime: string): Promise<string>
 
 export async function loadSettings(): Promise<ReaderSettings> {
   const raw = await Storage.getItem(SETTINGS_KEY);
-  if (!raw) return { ...DEFAULT_SETTINGS };
+  // A phone in dark mode should open a book that belongs to it, not a white
+  // page; the reader keeps the choice from then on.
+  if (!raw) {
+    return { ...DEFAULT_SETTINGS, theme: colorScheme() === "dark" ? "dark" : "light" };
+  }
   try {
     const parsed = JSON.parse(raw) as Partial<ReaderSettings>;
     const theme: ReaderTheme =
@@ -315,9 +342,17 @@ export async function loadSettings(): Promise<ReaderSettings> {
       typeof parsed.lineHeight === "number"
         ? Math.min(2.4, Math.max(1.2, parsed.lineHeight))
         : DEFAULT_SETTINGS.lineHeight;
+    const pageMargin =
+      typeof parsed.pageMargin === "number" && Number.isFinite(parsed.pageMargin)
+        ? Math.min(48, Math.max(8, Math.round(parsed.pageMargin)))
+        : DEFAULT_SETTINGS.pageMargin;
+    const paragraphSpacing =
+      typeof parsed.paragraphSpacing === "number" && Number.isFinite(parsed.paragraphSpacing)
+        ? Math.min(3, Math.max(0, parsed.paragraphSpacing))
+        : DEFAULT_SETTINGS.paragraphSpacing;
     const mode: ReaderMode =
       parsed.mode === "paged" || parsed.mode === "scroll" ? parsed.mode : DEFAULT_SETTINGS.mode;
-    return { fontSize, lineHeight, theme, mode };
+    return { fontSize, lineHeight, pageMargin, paragraphSpacing, theme, mode };
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
@@ -394,5 +429,6 @@ export async function importBook(name: string, bytes: Uint8Array): Promise<BookM
     addedAt: Date.now(),
     openedAt: 0,
     percent: 0,
+    ...(content.cover ? { cover: { key: content.cover.key, mime: content.cover.mime } } : {}),
   };
 }

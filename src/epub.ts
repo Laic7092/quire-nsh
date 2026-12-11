@@ -29,6 +29,7 @@ const IMAGE_MIME: Record<string, string> = {
 };
 
 const MAX_IMAGE_BYTES = 1_500_000;
+const MAX_COVER_BYTES = 900_000;
 
 export async function parseEpub(bytes: Uint8Array, fallbackTitle: string): Promise<BookContent> {
   const zip = new ZipFile(bytes, await loadInflate());
@@ -83,6 +84,7 @@ export async function parseEpub(bytes: Uint8Array, fallbackTitle: string): Promi
   const imageKeys = new Map<string, string>();
   const images: BookImage[] = [];
   const budget = { left: 6_000_000 };
+  const cover = await readCover(opf, manifest, zip, imageKeys, images, budget);
   for (const item of spine) {
     const raw = await zip.readText(item.path);
     if (raw === null) continue;
@@ -109,7 +111,39 @@ export async function parseEpub(bytes: Uint8Array, fallbackTitle: string): Promi
     chapters.forEach((chapter, index) => toc.push({ title: chapter.title, chapter: index }));
   }
 
-  return { title, author, format: "epub", chapters, toc, images };
+  return { title, author, format: "epub", chapters, toc, images, ...(cover ? { cover } : {}) };
+}
+
+/** The cover the package names (EPUB 3's `cover-image`, EPUB 2's meta), or one named like one. */
+async function readCover(
+  opf: string,
+  manifest: Map<string, ManifestItem>,
+  zip: ZipFile,
+  keys: Map<string, string>,
+  images: BookImage[],
+  budget: { left: number },
+): Promise<BookImage | undefined> {
+  const metaTag = opf.match(/<meta\b[^>]*\bname\s*=\s*["']cover["'][^>]*>/i);
+  const metaId = metaTag ? attr(metaTag[0], "content") : null;
+  const byMeta = metaId ? manifest.get(metaId) : undefined;
+  const candidates = Array.from(manifest.values()).filter((item) => isImage(item.mediaType, item.path));
+  const item =
+    (byMeta && isImage(byMeta.mediaType, byMeta.path) ? byMeta : undefined) ??
+    candidates.find((candidate) => candidate.properties.split(/\s+/).includes("cover-image")) ??
+    candidates.find((candidate) => /^cover(-image)?$/i.test(candidate.id)) ??
+    candidates.find((candidate) => /(^|\/)cover\.(jpe?g|png|gif|webp|bmp)$/i.test(candidate.path));
+  if (!item || budget.left <= 0) return undefined;
+  const mime = mimeOf(item.path) ?? item.mediaType;
+  if (!mime.startsWith("image/")) return undefined;
+  const bytes = await zip.read(item.path);
+  if (!bytes || bytes.length === 0 || bytes.length > MAX_COVER_BYTES || bytes.length > budget.left) {
+    return undefined;
+  }
+  const cover: BookImage = { key: imageKey(item.path), mime, data: bytes };
+  keys.set(item.path, cover.key);
+  images.push(cover);
+  budget.left -= bytes.length;
+  return cover;
 }
 
 async function findOpfPath(zip: ZipFile): Promise<string> {
@@ -262,6 +296,10 @@ async function rewriteImages(
   }
 
   return html.replace(/<img\b[^>]*>/gi, (tag) => replacements.get(tag) ?? "");
+}
+
+function isImage(mediaType: string, path: string): boolean {
+  return mediaType.toLowerCase().startsWith("image/") || mimeOf(path) !== null;
 }
 
 function mimeOf(path: string): string | null {

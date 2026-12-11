@@ -27,6 +27,12 @@ export interface TocEntry {
   chapter: number;
 }
 
+/** Where a book's cover is kept. */
+export interface BookCover {
+  key: string;
+  mime: string;
+}
+
 /** A parsed book, with every chapter's HTML, before the store splits it. */
 export interface BookContent {
   title: string;
@@ -36,6 +42,8 @@ export interface BookContent {
   toc: TocEntry[];
   /** Images the chapters refer to as `quire-img:<key>`, only at import. */
   images?: BookImage[];
+  /** The cover, also one of `images`. */
+  cover?: BookImage;
 }
 
 /** A book open for reading: chapter text comes from the store on demand. */
@@ -47,6 +55,8 @@ export interface BookText {
   toc: TocEntry[];
   /** The MIME type of each image key, for the data URLs the store builds. */
   imageTypes: Record<string, string>;
+  /** The cover, when the book has one. */
+  cover?: BookCover;
 }
 
 /** A book on the shelf, as the store keeps it. */
@@ -62,6 +72,8 @@ export interface BookMeta {
   openedAt: number;
   /** How much of it was read, 0 to 100. */
   percent: number;
+  /** The cover on the shelf, when the book has one. */
+  cover?: BookCover;
 }
 
 export interface ReadingProgress {
@@ -81,6 +93,10 @@ export type ReaderMode = "scroll" | "paged";
 export interface ReaderSettings {
   fontSize: number;
   lineHeight: number;
+  /** Left and right room beside the text, in points. */
+  pageMargin: number;
+  /** Room below each paragraph, in lines. */
+  paragraphSpacing: number;
   theme: ReaderTheme;
   mode: ReaderMode;
 }
@@ -88,6 +104,8 @@ export interface ReaderSettings {
 export const DEFAULT_SETTINGS: ReaderSettings = {
   fontSize: 17,
   lineHeight: 1.75,
+  pageMargin: 22,
+  paragraphSpacing: 0,
   theme: "light",
   mode: "scroll",
 };

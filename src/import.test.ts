@@ -101,6 +101,8 @@ test("parses an EPUB 3 book", async () => {
   expect(book.chapters[0].html).toContain("风");
   expect(book.chapters[0].html).toContain("quire-img:");
   expect(book.images?.length).toBeGreaterThan(0);
+  expect(book.cover?.mime).toBe("image/png");
+  expect(book.images?.some((image) => image.key === book.cover?.key)).toBe(true);
   expect(book.chapters[0].html).not.toContain("<script");
   expect(book.chapters[0].html).not.toContain("<style");
   expect(book.chapters[0].html).not.toContain("missing.png");
