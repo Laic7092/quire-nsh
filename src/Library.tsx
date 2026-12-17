@@ -1,8 +1,9 @@
 // The shelf: a grid of covers with what is known of each book, and a way to
 // bring more in.
 
-import { computed, effect, Image, List, platform, signal, Text, View, windowSize, type Accessor } from "nsh";
+import { computed, effect, Image, List, platform, signal, Text, token, View, windowSize, type Accessor } from "nsh";
 import { ContextMenu, MenuItem, NavPage } from "nsh/base";
+import plusIcon from "./icons/plus.svg";
 import { loadCover } from "./store";
 import { coverColor, formatPercent } from "./theme";
 import type { BookMeta } from "./types";
@@ -24,7 +25,7 @@ function fileName(uri: string): string {
   }
 }
 
-function ImportAction(props: { onPress: () => void; compact?: boolean; testID?: string }) {
+function ImportAction(props: { onPress: () => void; testID?: string }) {
   return (
     <View
       testID={props.testID}
@@ -32,11 +33,15 @@ function ImportAction(props: { onPress: () => void; compact?: boolean; testID?: 
       accessibilityLabel="导入书籍"
       onPress={props.onPress}
       hitSlop={8}
-      class="px-2 py-1 active:opacity-60"
+      class="items-center justify-center active:opacity-55"
+      style={{ width: 36, height: 36, borderRadius: 18 }}
     >
-      <Text class="text-base font-medium text-primary">
-        {props.compact ? "＋" : "＋ 导入"}
-      </Text>
+      <Image
+        src={plusIcon}
+        accessibilityElementsHidden
+        style={{ width: 22, height: 22, tintColor: token("primary") }}
+        fadeDuration={0}
+      />
     </View>
   );
 }
@@ -78,7 +83,7 @@ export function Library(props: LibraryProps) {
       headerLargeTitle
       headerRight={
         platform.os === "ios" || platform.os === "android" ? (
-          <ImportAction compact testID="import" onPress={props.onImport} />
+          <ImportAction testID="import" onPress={props.onImport} />
         ) : undefined
       }
       header={
@@ -219,9 +224,15 @@ export function Library(props: LibraryProps) {
             role="button"
             accessibilityLabel="导入书籍"
             onPress={props.onImport}
-            class="rounded-(--radius) bg-primary px-6 py-3 active:bg-primary/85"
+            class="items-center justify-center active:opacity-80"
+            style={{ width: 56, height: 56, borderRadius: 28, backgroundColor: token("primary") }}
           >
-            <Text class="text-base font-medium text-primary-foreground">导入书籍</Text>
+            <Image
+              src={plusIcon}
+              accessibilityElementsHidden
+              style={{ width: 24, height: 24, tintColor: token("primary-foreground") }}
+              fadeDuration={0}
+            />
           </View>
           <Text class="text-center text-xs text-muted-foreground">
             支持中文 TXT 的 UTF-8 / GBK 编码，EPUB 2 与 EPUB 3

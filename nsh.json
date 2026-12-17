@@ -20,6 +20,9 @@
     }
   ],
   "statusBar": { "foreground": "auto" },
+  "window": {
+    "defaultSize": { "width": 800, "height": 600 }
+  },
   "ios": {
     "infoPlist": { "ITSAppUsesNonExemptEncryption": false },
     "launchScreen": {

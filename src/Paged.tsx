@@ -1,7 +1,9 @@
-// Paged reading: the chapter split into native pages, one screen wide, in a
-// horizontal scroll view that stops at each page. `TextView` has no
-// multi-column layout, so `paginate.ts` measures blocks and inline runs into
-// pages once per chapter, size and type settings.
+// Paged reading: the chapter is measured once by native `<Text>` layout,
+// turned into line boxes, paginated by our own rules, and drawn as native
+// `<Text>` page fragments. Blocks that need `TextView`'s richer renderer
+// (tables, formulas, images, details) stay atomic. The list around the
+// current chapter also holds its neighbours' pages, so a swipe or a tap at
+// a chapter edge turns the page without rebuilding or waiting.
 
 import {
   cleanup,
@@ -10,13 +12,21 @@ import {
   List,
   signal,
   Text,
+  untracked,
   View,
   type Accessor,
   type ListRef,
   type ScrollEvent,
 } from "nsh";
 import { TextView, type TextViewDocument } from "nsh/base";
-import { paginateDocument, type PaginatedDocument } from "./paginate";
+import { FlowFragmentView, MeasureFlowBlock } from "./FlowText";
+import {
+  flattenDocument,
+  lineRanges,
+  type FlowBlock,
+  type MeasuredBlock,
+} from "./flow";
+import { paginateLines, type LayoutPage } from "./layout";
 import { resolvePath } from "./text";
 import {
   chapterHtml,
@@ -52,173 +62,560 @@ export interface PagedProps {
 
 /** Room around the page's text, inside one screen-wide page. */
 const PAGE_INSET = 10;
+/** Pages from the chapters around the current one stay in the list. */
+const KEEP_BEHIND = 6;
+
+interface ChapterLayout {
+  key: string;
+  blocks: FlowBlock[];
+  byId: Map<string, FlowBlock>;
+  measured: Map<string, MeasuredBlock>;
+  pages: LayoutPage[];
+}
 
 interface PageEntry {
   id: number;
-  document: PaginatedDocument;
+  chapter: number;
+  layout: ChapterLayout;
+  pageIndex: number;
+  page: LayoutPage;
 }
 
-/** The page's document without the app-only `paragraphGap` field. */
-function textDocument(document: PaginatedDocument): TextViewDocument {
-  if (document.paragraphGap === undefined) return document;
-  const { paragraphGap: _gap, ...rest } = document;
-  return rest;
+interface MeasureRequest {
+  version: number;
+  blocks: FlowBlock[];
+}
+
+interface MeasureJob {
+  generation: number;
+  version: number;
+  blocks: FlowBlock[];
+  width: number;
+  settings: ReaderSettings;
+  resolve: (results: Map<string, MeasuredBlock> | null) => void;
+}
+
+interface ActiveMeasure extends MeasureJob {
+  byId: Map<string, FlowBlock>;
+  results: Map<string, MeasuredBlock>;
+  expected: Set<string>;
+  timer: number;
 }
 
 export function PagedReader(props: PagedProps) {
   const start = props.start();
-  const chapter = signal(
-    clamp(Math.round(start.chapter), 0, Math.max(0, props.chapters.length - 1)),
+  const startChapter = clamp(
+    Math.round(start.chapter),
+    0,
+    Math.max(0, props.chapters.length - 1),
   );
+  const chapter = signal(startChapter);
   const areaWidth = signal(0);
   const areaHeight = signal(0);
-  const page = signal(0);
+  const entryIndex = signal(0);
   const entries = signal<PageEntry[]>([]);
-  const building = signal(false);
-  const measureEntry = signal<{ version: number; document: TextViewDocument } | null>(null);
-  let measureVersion = 0;
-  const rebuild = signal(0);
+  const building = signal(true);
+  const measureRequest = signal<MeasureRequest | null>(null);
 
   const sideMargin = computed(() => clamp(props.settings().pageMargin, 8, 48));
   const textWidth = computed(() => Math.max(1, areaWidth() - sideMargin() * 2));
   const pageHeight = computed(() => Math.max(1, areaHeight()));
   const bodyLine = computed(() => lineHeightOf(props.settings()));
-  // The page's type area is a whole number of body lines (ebook-engine's
-  // `grid_height`): the bottom line never lands in the line grid's remainder.
+  // The page's type area is a whole number of body lines: the bottom line
+  // never lands in the line grid's remainder.
   const textHeight = computed(() => {
     const available = Math.max(1, pageHeight() - PAGE_INSET * 2);
     const line = bodyLine();
     const rows = Math.floor(available / line);
     return rows > 0 ? rows * line : available;
   });
-  const title = computed(() => props.chapters[chapter()]?.title ?? "");
   const styles = computed(() => readingStyles(props.settings(), props.palette()));
-
-  effect(() => {
-    const index = chapter();
-    props.source.ensure(index);
-    props.source.ensure(index + 1);
-    if (index > 0) props.source.ensure(index - 1);
-  });
 
   let scrollRef: ListRef | null = null;
   let lastSeq = props.jump().seq;
-  let restoreFraction: number | null = clamp(start.fraction, 0, 1);
-  let lastFraction = clamp(start.fraction, 0, 1);
-  let lastSent = -1;
-  let pendingScroll = false;
   let disposed = false;
-  let buildToken = 0;
-  let paginationKey = "";
+  let generation = 0;
   let nextPageId = 1;
-  let pendingMeasure: {
-    version: number;
-    resolve: (height: number) => void;
-    timer: number;
-  } | null = null;
-  const cache = new Map<string, PaginatedDocument[]>();
+  let nextMeasureVersion = 1;
+  let activeMeasure: ActiveMeasure | null = null;
+  let measureJobs: MeasureJob[] = [];
+  const cache = new Map<string, ChapterLayout>();
+  const activeLayouts = new Map<number, ChapterLayout>();
+  const pendingLayouts = new Map<number, string>();
+  const entryCache = new WeakMap<ChapterLayout, PageEntry[]>();
+  let rangeLo = -1;
+  let rangeHi = -1;
+  let restore: { chapter: number; fraction: number } | null = {
+    chapter: startChapter,
+    fraction: clamp(start.fraction, 0, 1),
+  };
+  let activeEntryId: number | null = null;
+  let pendingScroll: { index: number; animated: boolean } | null = null;
+  let lastSentChapter = -1;
+  let lastSentFraction = -1;
+  let lastMetrics = "";
+  let interacting = false;
+  let deferredSync = false;
+  let advance: 1 | -1 | 0 = 0;
+  let interactionTimer: number | undefined;
 
-  function reportPage(index: number, total = entries().length) {
-    props.onPageInfo(index, Math.max(1, total));
+  function fallbackMeasure(
+    block: FlowBlock,
+    width: number,
+    settings: ReaderSettings,
+  ): MeasuredBlock {
+    if (block.role === "atomic") {
+      return { kind: "atomic", height: Math.max(block.lineHeight, 1) };
+    }
+    const contentWidth = Math.max(1, width - block.indent);
+    const fontSize =
+      typeof block.style.fontSize === "number" ? block.style.fontSize : settings.fontSize;
+    const perLine = Math.max(1, Math.floor(contentWidth / Math.max(1, fontSize)));
+    const count = Math.max(1, Math.ceil(block.plain.length / perLine));
+    const chunk = Math.max(1, Math.ceil(block.plain.length / count));
+    const lines: string[] = [];
+    for (let i = 0; i < count; i += 1) {
+      lines.push(block.plain.slice(i * chunk, (i + 1) * chunk));
+    }
+    if (lines.length === 0) lines.push("");
+    return { kind: "text", lines, ranges: null };
   }
 
-  /** The measuring view: one text view offscreen, its height read after each document. */
-  function measure(document: TextViewDocument): Promise<number> {
-    return new Promise((resolve) => {
-      if (pendingMeasure) {
-        clearTimeout(pendingMeasure.timer);
-        pendingMeasure.resolve(0);
+  function finishMeasure(results: Map<string, MeasuredBlock> | null) {
+    const active = activeMeasure;
+    if (!active) return;
+    clearTimeout(active.timer);
+    activeMeasure = null;
+    measureRequest.set(null);
+    active.resolve(results);
+  }
+
+  function cancelMeasurements() {
+    const jobs = measureJobs;
+    measureJobs = [];
+    for (const job of jobs) job.resolve(null);
+    if (activeMeasure) finishMeasure(null);
+  }
+
+  function pumpMeasure() {
+    if (activeMeasure || disposed) return;
+    while (measureJobs.length > 0) {
+      const job = measureJobs.shift()!;
+      if (job.generation !== generation) {
+        job.resolve(null);
+        continue;
       }
-      const version = ++measureVersion;
-      const timer = setTimeout(() => {
-        if (pendingMeasure?.timer === timer) {
-          pendingMeasure = null;
-          resolve(0);
+      const expected = new Set(job.blocks.map((block) => block.id));
+      if (expected.size === 0) {
+        job.resolve(new Map());
+        continue;
+      }
+      const byId = new Map(job.blocks.map((block) => [block.id, block]));
+      const results = new Map<string, MeasuredBlock>();
+      const active: ActiveMeasure = {
+        ...job,
+        byId,
+        results,
+        expected,
+        timer: 0,
+      };
+      active.timer = setTimeout(() => {
+        if (activeMeasure !== active) return;
+        for (const block of active.blocks) {
+          if (!active.results.has(block.id)) {
+            active.results.set(
+              block.id,
+              fallbackMeasure(block, active.width, active.settings),
+            );
+          }
         }
+        const done = active.results;
+        finishMeasure(done);
+        pumpMeasure();
       }, 3000);
-      pendingMeasure = { version, resolve, timer };
-      measureEntry.set({ version, document });
+      activeMeasure = active;
+      measureRequest.set({ version: active.version, blocks: active.blocks });
+      return;
+    }
+  }
+
+  function measureBlocks(
+    blocks: FlowBlock[],
+    width: number,
+    settings: ReaderSettings,
+    gen: number,
+  ): Promise<Map<string, MeasuredBlock> | null> {
+    return new Promise((resolve) => {
+      if (gen !== generation || disposed) {
+        resolve(null);
+        return;
+      }
+      measureJobs.push({
+        generation: gen,
+        version: nextMeasureVersion++,
+        blocks,
+        width,
+        settings,
+        resolve,
+      });
+      pumpMeasure();
     });
   }
 
-  function onMeasureLayout(version: number, event: { bounds: { size: { height: number } } }) {
-    const pending = pendingMeasure;
-    if (!pending || pending.version !== version) return;
-    pendingMeasure = null;
-    clearTimeout(pending.timer);
-    pending.resolve(event.bounds.size.height);
-  }
-
-  function applyPages(list: PaginatedDocument[]) {
-    if (disposed) return;
-    const previous = entries().length;
-    const previousPage = page();
-    const wanted = restoreFraction ?? (previous > 1 ? previousPage / (previous - 1) : lastFraction);
-    const base = nextPageId;
-    nextPageId += list.length;
-    entries.set(list.map((document, index) => ({ id: base + index, document })));
-    building.set(false);
-    const total = list.length;
-    const target =
-      total <= 1 ? 0 : clamp(Math.round(wanted * (total - 1)), 0, total - 1);
-    page.set(target);
-    restoreFraction = null;
-    lastFraction = total > 1 ? target / (total - 1) : 0;
-    reportPage(target, total);
-    pendingScroll = true;
-    if (Math.abs(lastFraction - lastSent) > 0.002) {
-      lastSent = lastFraction;
-      props.onPosition({ chapter: chapter(), fraction: lastFraction });
+  function reportMeasure(
+    version: number,
+    id: string,
+    result: {
+      kind: "text";
+      lines: string[];
+    } | { kind: "atomic"; height: number },
+  ) {
+    const active = activeMeasure;
+    if (!active || active.version !== version) return;
+    const block = active.byId.get(id);
+    if (!block || !active.expected.has(id)) return;
+    let measured: MeasuredBlock;
+    if (result.kind === "text") {
+      measured = {
+        kind: "text",
+        lines: result.lines,
+        ranges: lineRanges(block.plain, result.lines),
+      };
+    } else {
+      measured = { kind: "atomic", height: Math.max(1, result.height) };
+    }
+    active.results.set(id, measured);
+    if (active.results.size >= active.expected.size) {
+      const done = active.results;
+      finishMeasure(done);
+      pumpMeasure();
     }
   }
 
-  // The chapter's text, its size, or the type settings changed: paginate.
-  effect(() => {
-    rebuild();
-    props.source.revision();
-    const index = chapter();
-    const raw = props.source.text(index);
-    const width = textWidth();
-    const height = textHeight();
-    const settings = props.settings();
-    if (!raw || width < 40 || height < 40) return;
+  function entriesFor(layout: ChapterLayout, index: number): PageEntry[] {
+    let list = entryCache.get(layout);
+    if (!list) {
+      list = layout.pages.map((page, pageIndex) => ({
+        id: nextPageId++,
+        chapter: index,
+        layout,
+        pageIndex,
+        page,
+      }));
+      entryCache.set(layout, list);
+    }
+    return list;
+  }
 
-    const key = `${index}|${raw.length}|${Math.round(width)}|${Math.round(height)}|${settings.fontSize}|${settings.lineHeight}|${settings.pageMargin}|${settings.paragraphSpacing}`;
-    if (key === paginationKey) return;
-    paginationKey = key;
-    props.onPageInfo(page(), Math.max(1, entries().length));
+  function layoutKey(
+    index: number,
+    raw: string,
+    width: number,
+    height: number,
+    settings: ReaderSettings,
+  ): string {
+    return `${index}|${raw.length}|${width}|${height}|${settings.fontSize}|${settings.lineHeight}|${settings.pageMargin}|${settings.paragraphSpacing}`;
+  }
 
-    const cached = cache.get(key);
-    if (cached) {
-      applyPages(cached);
+  function resetWindow() {
+    generation += 1;
+    cancelMeasurements();
+    activeLayouts.clear();
+    pendingLayouts.clear();
+    rangeLo = -1;
+    rangeHi = -1;
+    activeEntryId = null;
+    pendingScroll = null;
+    advance = 0;
+    deferredSync = false;
+    entries.set([]);
+    entryIndex.set(0);
+    building.set(true);
+  }
+
+  function reportEntry(index: number, sendPosition = true) {
+    const list = entries();
+    if (list.length === 0) return;
+    const entry = list[clamp(index, 0, list.length - 1)];
+    if (!entry) return;
+    if (entry.chapter !== chapter()) chapter.set(entry.chapter);
+    const total = Math.max(1, entry.layout.pages.length);
+    props.onPageInfo(entry.pageIndex, total);
+    if (!sendPosition) return;
+    const fraction = total > 1 ? entry.pageIndex / (total - 1) : 0;
+    if (
+      entry.chapter !== lastSentChapter ||
+      Math.abs(fraction - lastSentFraction) > 0.002
+    ) {
+      lastSentChapter = entry.chapter;
+      lastSentFraction = fraction;
+      props.onPosition({ chapter: entry.chapter, fraction });
+    }
+  }
+
+  function collectEntries(): PageEntry[] {
+    const list: PageEntry[] = [];
+    for (let index = rangeLo; index <= rangeHi; index += 1) {
+      const layout = activeLayouts.get(index);
+      if (!layout) continue;
+      list.push(...entriesFor(layout, index));
+    }
+    return list;
+  }
+
+  function requestSync() {
+    if (disposed) return;
+    if (interacting) {
+      deferredSync = true;
+      return;
+    }
+    syncEntries();
+  }
+
+  function syncEntries() {
+    if (disposed) return;
+    deferredSync = false;
+
+    if (restore) {
+      if (!activeLayouts.has(restore.chapter)) return;
+      rangeLo = restore.chapter;
+      rangeHi = restore.chapter;
+    } else if (rangeLo < 0) {
+      const current = untracked(() => chapter());
+      if (!activeLayouts.has(current)) return;
+      rangeLo = current;
+      rangeHi = current;
+    }
+    while (rangeLo > 0 && activeLayouts.has(rangeLo - 1)) rangeLo -= 1;
+    while (
+      rangeHi < props.chapters.length - 1 &&
+      activeLayouts.has(rangeHi + 1)
+    ) {
+      rangeHi += 1;
+    }
+
+    const list = collectEntries();
+    if (list.length === 0) return;
+
+    if (restore) {
+      const target = restore;
+      const layout = activeLayouts.get(target.chapter);
+      if (!layout) return;
+      const total = Math.max(1, layout.pages.length);
+      const local =
+        total <= 1
+          ? 0
+          : clamp(Math.round(target.fraction * (total - 1)), 0, total - 1);
+      const first = list.findIndex((entry) => entry.chapter === target.chapter);
+      const index = first < 0 ? 0 : first + local;
+      entries.set(list);
+      entryIndex.set(index);
+      activeEntryId = list[index]?.id ?? null;
+      pendingScroll = { index, animated: false };
+      restore = null;
+      building.set(false);
+      reportEntry(index, true);
       return;
     }
 
-    const token = ++buildToken;
-    building.set(true);
+    const previousIndex = entryIndex();
+    let targetIndex = previousIndex;
+    let changed = false;
+    if (activeEntryId !== null) {
+      const found = list.findIndex((entry) => entry.id === activeEntryId);
+      if (found >= 0) {
+        targetIndex = found;
+        changed = found !== previousIndex;
+      } else {
+        targetIndex = clamp(previousIndex, 0, list.length - 1);
+        changed = true;
+      }
+    } else {
+      targetIndex = clamp(previousIndex, 0, list.length - 1);
+      changed = targetIndex !== previousIndex;
+    }
+
+    // Moving the view back by whole neighbour chapters shifts every index;
+    // wait for the current gesture to settle so it is never interrupted.
+    if (changed && interacting && targetIndex !== previousIndex) {
+      if (pendingScroll) {
+        // A programmatic scroll already underway: adjust after it stops.
+      } else {
+        deferredSync = true;
+        return;
+      }
+    }
+
+    entries.set(list);
+    entryIndex.set(targetIndex);
+    activeEntryId = list[targetIndex]?.id ?? null;
+    if (changed) pendingScroll = { index: targetIndex, animated: false };
+
+    if (advance !== 0) {
+      const current = list[targetIndex];
+      if (current) {
+        const wantedChapter = current.chapter + advance;
+        if (activeLayouts.has(wantedChapter)) {
+          const dir = advance;
+          let target = -1;
+          for (let i = 0; i < list.length; i += 1) {
+            if (list[i].chapter !== wantedChapter) continue;
+            target = i;
+            if (dir > 0) break;
+          }
+          advance = 0;
+          if (target >= 0) {
+            pendingScroll = null;
+            moveTo(target, true);
+          }
+        }
+      }
+    }
+  }
+
+  function ensureNeighbors(gen = generation) {
+    const current = untracked(() => chapter());
+    ensureLayout(current, gen);
+    ensureLayout(current - 1, gen);
+    ensureLayout(current + 1, gen);
+  }
+
+  function ensureLayout(index: number, gen = generation) {
+    if (disposed || gen !== generation) return;
+    if (index < 0 || index >= props.chapters.length) return;
+    const raw = props.source.text(index);
+    if (raw === undefined) {
+      props.source.ensure(index);
+      return;
+    }
+    const width = Math.round(textWidth());
+    const height = Math.round(textHeight());
+    if (width < 40 || height < 40) return;
+    const settings = props.settings();
+    const key = layoutKey(index, raw, width, height, settings);
+    const existing = activeLayouts.get(index);
+    if (existing && existing.key === key) return;
+
+    const cached = cache.get(key);
+    if (cached) {
+      pendingLayouts.delete(index);
+      activeLayouts.set(index, cached);
+      requestSync();
+      return;
+    }
+    if (pendingLayouts.get(index) === key) return;
+    pendingLayouts.set(index, key);
+
     let document: TextViewDocument;
     try {
-      document = TextView.parseHtml(chapterHtml(props.format, title(), raw));
+      document = TextView.parseHtml(
+        chapterHtml(props.format, props.chapters[index]?.title ?? "", raw),
+      );
     } catch {
       document = { blocks: [] };
     }
-    void paginateDocument(document, height, measure, {
-      lineHeight: bodyLine(),
-      orphans: 2,
-      widows: 2,
-      flushBottom: true,
-    })
-      .then((list) => {
-        if (token !== buildToken || disposed) return;
-        if (cache.size > 24) cache.clear();
-        cache.set(key, list);
-        applyPages(list);
-      })
-      .catch(() => {
-        if (token !== buildToken || disposed) return;
-        building.set(false);
-        entries.set([]);
+    const blocks = flattenDocument(document, settings, width);
+    void measureBlocks(blocks, width, settings, gen).then((measured) => {
+      if (disposed || gen !== generation) return;
+      if (pendingLayouts.get(index) !== key) return;
+      pendingLayouts.delete(index);
+      if (!measured) return;
+      const layoutBlocks = blocks.map((block) => {
+        const result = measured.get(block.id);
+        if (block.role === "atomic") {
+          return {
+            id: block.id,
+            lines: 0,
+            lineHeight: block.lineHeight,
+            height:
+              result && result.kind === "atomic"
+                ? result.height
+                : Math.max(block.lineHeight, 1),
+            marginBefore: block.marginBefore,
+            marginAfter: block.marginAfter,
+            keepWithNext: block.keepWithNext,
+            flushable: block.flushable,
+          };
+        }
+        const lines = result && result.kind === "text" ? result.lines.length : 1;
+        return {
+          id: block.id,
+          lines: Math.max(1, lines),
+          lineHeight: block.lineHeight,
+          marginBefore: block.marginBefore,
+          marginAfter: block.marginAfter,
+          keepWithNext: block.keepWithNext,
+          flushable: block.flushable,
+        };
       });
+      const pages = paginateLines(layoutBlocks, height, {
+        orphans: 2,
+        widows: 2,
+        flushBottom: true,
+      });
+      const layout: ChapterLayout = {
+        key,
+        blocks,
+        byId: new Map(blocks.map((block) => [block.id, block])),
+        measured,
+        pages,
+      };
+      if (cache.size > 24) cache.clear();
+      cache.set(key, layout);
+      activeLayouts.set(index, layout);
+      requestSync();
+    });
+  }
+
+  // Viewport or type settings changed: every layout is stale. Keep the
+  // current chapter and spot, then paginate again around it.
+  effect(() => {
+    const settings = props.settings();
+    const width = Math.round(textWidth());
+    const height = Math.round(textHeight());
+    if (width < 40 || height < 40) return;
+    const metrics = `${width}|${height}|${settings.fontSize}|${settings.lineHeight}|${settings.pageMargin}|${settings.paragraphSpacing}`;
+    if (metrics === lastMetrics) return;
+    lastMetrics = metrics;
+    untracked(() => {
+      const oldEntries = entries();
+      const old = oldEntries[entryIndex()];
+      if (old) {
+        const total = Math.max(1, old.layout.pages.length);
+        restore = {
+          chapter: old.chapter,
+          fraction: total > 1 ? old.pageIndex / (total - 1) : 0,
+        };
+      } else if (!restore) {
+        restore = {
+          chapter: chapter(),
+          fraction: lastSentFraction >= 0 ? lastSentFraction : 0,
+        };
+      }
+      resetWindow();
+      ensureNeighbors();
+    });
+  });
+
+  // A chapter's text arrived (now or while loading): lay out whatever the
+  // current chapter and its neighbours still need.
+  effect(() => {
+    props.source.revision();
+    untracked(() => {
+      if (Math.round(textWidth()) < 40 || Math.round(textHeight()) < 40) return;
+      ensureNeighbors();
+    });
+  });
+
+  // The reader crossed into another chapter: preload its neighbours too.
+  effect(() => {
+    const current = chapter();
+    untracked(() => {
+      if (Math.round(textWidth()) < 40 || Math.round(textHeight()) < 40) return;
+      ensureLayout(current, generation);
+      ensureLayout(current - 1, generation);
+      ensureLayout(current + 1, generation);
+    });
   });
 
   // A position asked for from outside (a TOC pick, a chapter edge).
@@ -226,62 +623,136 @@ export function PagedReader(props: PagedProps) {
     const request = props.jump();
     if (request.seq === lastSeq || disposed) return;
     lastSeq = request.seq;
-    chapter.set(clamp(Math.round(request.chapter), 0, Math.max(0, props.chapters.length - 1)));
-    restoreFraction = clamp(request.fraction, 0, 1);
-    lastFraction = restoreFraction;
-    lastSent = -1;
-    page.set(0);
-    paginationKey = "";
-    rebuild.set(rebuild() + 1);
+    untracked(() => {
+      const target = clamp(
+        Math.round(request.chapter),
+        0,
+        Math.max(0, props.chapters.length - 1),
+      );
+      chapter.set(target);
+      restore = { chapter: target, fraction: clamp(request.fraction, 0, 1) };
+      lastSentChapter = -1;
+      lastSentFraction = -1;
+      resetWindow();
+      ensureNeighbors();
+    });
   });
 
-  // When pages arrive, put the wanted one under the viewport without animating.
+  // When entries shift (a neighbour was prepended, or a jump landed), put
+  // the promised page under the viewport without animating.
   effect(() => {
     const list = entries();
-    const index = page();
-    if (list.length === 0 || !scrollRef || !pendingScroll) return;
-    pendingScroll = false;
-    scrollRef.scrollToOffset({ offset: index * areaWidth(), animated: false });
+    const target = pendingScroll;
+    if (!target || !scrollRef || list.length === 0) return;
+    pendingScroll = null;
+    const width = areaWidth();
+    if (width <= 0) return;
+    const index = clamp(target.index, 0, list.length - 1);
+    scrollRef.scrollToOffset({ offset: index * width, animated: target.animated });
   });
+
+  function beginInteraction() {
+    interacting = true;
+    if (interactionTimer !== undefined) clearTimeout(interactionTimer);
+    interactionTimer = setTimeout(() => {
+      interactionTimer = undefined;
+      interacting = false;
+      if (deferredSync) syncEntries();
+    }, 450);
+  }
+
+  function endInteraction() {
+    interacting = false;
+    if (interactionTimer !== undefined) {
+      clearTimeout(interactionTimer);
+      interactionTimer = undefined;
+    }
+  }
 
   function onScrollEvent(event: ScrollEvent) {
     const width = areaWidth();
-    const total = entries().length;
+    const list = entries();
+    const total = list.length;
     if (width <= 0 || total === 0) return;
     const index = clamp(Math.round(event.offset.x / width), 0, total - 1);
-    if (index !== page()) {
-      page.set(index);
-      reportPage(index, total);
-    }
-    const fraction = total > 1 ? index / (total - 1) : 0;
-    if (Math.abs(fraction - lastFraction) > 0.002) {
-      lastFraction = fraction;
-      if (Math.abs(fraction - lastSent) > 0.002) {
-        lastSent = fraction;
-        props.onPosition({ chapter: chapter(), fraction });
-      }
+    if (index !== entryIndex()) {
+      entryIndex.set(index);
+      activeEntryId = list[index]?.id ?? null;
+      reportEntry(index, true);
     }
   }
 
   function onScrollEnd(event: { offset: { x: number } }) {
+    endInteraction();
+    if (deferredSync) {
+      syncEntries();
+      if (pendingScroll) return;
+    }
     const width = areaWidth();
-    const total = entries().length;
+    const list = entries();
+    const total = list.length;
     if (width <= 0 || total === 0) return;
     const index = clamp(Math.round(event.offset.x / width), 0, total - 1);
-    scrollRef?.scrollToOffset({ offset: index * width, animated: true });
+    const target = index * width;
+    // Only snap when the scroll stopped between pages. Animating to the
+    // offset it is already at can start another scroll-end cycle forever.
+    if (Math.abs(event.offset.x - target) > 0.5) {
+      scrollRef?.scrollToOffset({ offset: target, animated: true });
+      return;
+    }
+    // Keep only a few chapters behind the reader in the list.
+    const current = untracked(() => chapter());
+    const keepLo = Math.max(0, current - KEEP_BEHIND);
+    if (rangeLo >= 0 && rangeLo < keepLo) {
+      for (let indexToDrop = rangeLo; indexToDrop < keepLo; indexToDrop += 1) {
+        activeLayouts.delete(indexToDrop);
+      }
+      rangeLo = keepLo;
+      syncEntries();
+    }
+  }
+
+  function moveTo(index: number, animated: boolean) {
+    const width = areaWidth();
+    const list = entries();
+    if (width <= 0 || list.length === 0) return;
+    const target = clamp(index, 0, list.length - 1);
+    if (animated) beginInteraction();
+    scrollRef?.scrollToOffset({ offset: target * width, animated });
   }
 
   function next(): boolean {
-    const total = entries().length;
-    if (total === 0 || page() >= total - 1) return false;
-    scrollRef?.scrollToOffset({ offset: (page() + 1) * areaWidth(), animated: true });
-    return true;
+    const list = entries();
+    if (list.length === 0) return false;
+    const index = entryIndex();
+    if (index < list.length - 1) {
+      moveTo(index + 1, true);
+      return true;
+    }
+    const entry = list[index];
+    if (entry && entry.chapter < props.chapters.length - 1) {
+      advance = 1;
+      ensureLayout(entry.chapter + 1, generation);
+      return true;
+    }
+    return false;
   }
 
   function prev(): boolean {
-    if (entries().length === 0 || page() <= 0) return false;
-    scrollRef?.scrollToOffset({ offset: (page() - 1) * areaWidth(), animated: true });
-    return true;
+    const list = entries();
+    if (list.length === 0) return false;
+    const index = entryIndex();
+    if (index > 0) {
+      moveTo(index - 1, true);
+      return true;
+    }
+    const entry = list[index];
+    if (entry && entry.chapter > 0) {
+      advance = -1;
+      ensureLayout(entry.chapter - 1, generation);
+      return true;
+    }
+    return false;
   }
 
   props.register({ next, prev });
@@ -289,11 +760,9 @@ export function PagedReader(props: PagedProps) {
   cleanup(() => {
     disposed = true;
     props.register(null);
-    if (pendingMeasure) {
-      clearTimeout(pendingMeasure.timer);
-      pendingMeasure.resolve(0);
-      pendingMeasure = null;
-    }
+    generation += 1;
+    cancelMeasurements();
+    if (interactionTimer !== undefined) clearTimeout(interactionTimer);
   });
 
   return (
@@ -333,7 +802,10 @@ export function PagedReader(props: PagedProps) {
           scrollEventThrottle={32}
           onScroll={onScrollEvent}
           onScrollEnd={onScrollEnd}
-          onScrollDragStart={() => props.onTurn()}
+          onScrollDragStart={() => {
+            beginInteraction();
+            props.onTurn();
+          }}
         >
           {(entry, index) => (
             <View
@@ -345,39 +817,57 @@ export function PagedReader(props: PagedProps) {
                 overflow: "hidden",
               }}
             >
-              <TextView
-                class="w-full"
-                testID={index() === page() ? "page-text" : undefined}
-                document={textDocument(entry().document)}
+              <View
+                testID={index() === entryIndex() ? "page-text" : undefined}
                 selectable
-                links="open"
-                styles={
-                  entry().document.paragraphGap
-                    ? readingStyles(
-                        props.settings(),
-                        props.palette(),
-                        entry().document.paragraphGap,
-                      )
-                    : styles()
-                }
-                style={{ height: textHeight() }}
-                onLinkPress={(event) => {
-                  const target = linkTarget(
-                    props.chapters,
-                    props.chapters[chapter()],
-                    event.url,
-                    resolvePath,
-                  );
-                  if (target >= 0) props.onLink(target);
+                style={{
+                  width: textWidth(),
+                  height: textHeight(),
+                  overflow: "hidden",
                 }}
-                onImagePress={(event) => props.onImage(event.image)}
-              />
+              >
+                <Each
+                  of={entry().page.fragments}
+                  key={(fragment, fragmentIndex) =>
+                    `${fragmentIndex}:${fragment.id}:${fragment.startLine}:${fragment.endLine}`
+                  }
+                >
+                  {(fragment) => {
+                    const layout = entry().layout;
+                    const fragmentValue = fragment();
+                    const block = layout.byId.get(fragmentValue.id);
+                    const measured = layout.measured.get(fragmentValue.id);
+                    if (!block || !measured) return null;
+                    return (
+                      <FlowFragmentView
+                        fragment={fragmentValue}
+                        block={block}
+                        measured={measured}
+                        textWidth={textWidth()}
+                        palette={props.palette()}
+                        styles={styles()}
+                        onLink={(url) => {
+                          const target = linkTarget(
+                            props.chapters,
+                            props.chapters[entry().chapter],
+                            url,
+                            resolvePath,
+                          );
+                          if (target >= 0) props.onLink(target);
+                        }}
+                        onImage={(image) => props.onImage(image)}
+                      />
+                    );
+                  }}
+                </Each>
+              </View>
             </View>
           )}
         </List>
       </If>
 
-      {/* Its height is the page's: never shown, laid out once per candidate. */}
+      {/* Offscreen measuring pass: `<Text onTextLayout>` reports the native
+          line boxes once per block; atomic blocks report their height. */}
       <View
         style={{
           position: "absolute",
@@ -387,16 +877,15 @@ export function PagedReader(props: PagedProps) {
           opacity: 0,
         }}
       >
-        <Each
-          of={measureEntry() ? [measureEntry()!] : []}
-          key={(entry) => entry.version}
-        >
-          {(entry) => (
-            <TextView
-              class="w-full"
-              document={entry().document}
+        <Each of={measureRequest()?.blocks ?? []}>
+          {(block) => (
+            <MeasureFlowBlock
+              version={measureRequest()?.version ?? 0}
+              block={block()}
+              textWidth={textWidth()}
+              palette={props.palette()}
               styles={styles()}
-              onLayout={(event) => onMeasureLayout(entry().version, event)}
+              onMeasure={reportMeasure}
             />
           )}
         </Each>

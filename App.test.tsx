@@ -51,7 +51,10 @@ test("imports a TXT, reads it and deletes it", async () => {
   await app.waitFor("id:reader");
   expect(screen(app)).toContain("雨落在窗上");
 
-  await app.press("id:footer-next");
+  await app.press("id:reader-toc");
+  await app.waitFor("id:toc-list");
+  await app.press("id:toc-item-2");
+  await app.waitFor("id:reader");
   expect(screen(app)).toContain("船回来了");
 
   await app.press("id:reader-back");
@@ -274,18 +277,18 @@ test("pages through a chapter and keeps the mode", async () => {
   expect(page).toBeGreaterThan(1);
 
   if (page < pages) {
-    await app.press("id:footer-next");
+    await app.press("id:reader-surface", { position: { x: 360, y: 400 } });
+    await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
     const second = await waitForPage(app, (label) => label === `${page + 1} / ${pages}`);
     expect(second).toBe(`${page + 1} / ${pages}`);
 
     // A swipe turns a page too (the scroll view stops at page boundaries).
     await app.scroll("id:reader-scroll", 900);
+    await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
     const afterSwipe = await waitForPage(app, (label) => label !== second);
     expect(afterSwipe).not.toBe(second);
   }
 
-  // The swipe hid the chrome; a tap in the middle brings it back.
-  await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
   await app.press("id:reader-settings");
   await app.press("id:mode-scroll");
   await app.press("id:settings-close");
@@ -308,7 +311,8 @@ test("crosses chapter edges in paged mode", async () => {
   expect(screen(app)).toContain("这是第 3 章的开头。");
 
   // Back from a chapter's first page opens the previous chapter at its end.
-  await app.press("id:footer-prev");
+  await app.press("id:reader-surface", { position: { x: 20, y: 400 } });
+  await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
   const lastLabel = await waitForPage(app, (label) => {
     const parts = label?.split(" / ").map(Number);
     return !!parts && parts.length === 2 && parts[0] === parts[1] && parts[0] > 1;
@@ -316,10 +320,10 @@ test("crosses chapter edges in paged mode", async () => {
   const last = lastLabel?.split(" / ").map(Number) ?? [0, 0];
   expect(last[0]).toBe(last[1]);
   expect(screen(app)).toContain("第 2 章");
-  expect(screen(app)).not.toContain("第 3 章");
 
   // Forward from the last page opens the next chapter at its first page.
-  await app.press("id:footer-next");
+  await app.press("id:reader-surface", { position: { x: 360, y: 400 } });
+  await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
   expect((await waitForPage(app, (label) => label?.startsWith("1 / ") ?? false))?.startsWith("1 / ")).toBe(true);
   expect(screen(app)).toContain("第 3 章");
 
@@ -327,7 +331,7 @@ test("crosses chapter edges in paged mode", async () => {
   await app.waitFor("id:toc-list");
   await app.press("id:toc-item-0");
   await waitForPage(app, (label) => label?.startsWith("1 / ") ?? false);
-  expect(app.enabled("id:footer-prev")).toBe(false);
+  expect(screen(app)).toContain("第 1 章");
 });
 
 test("pages fit the screen and start at a block", async () => {
@@ -469,4 +473,72 @@ test("tapping the text hides the chrome in scroll mode", async () => {
   expect(app.shows("id:reader-chrome-bottom")).toBe(false);
   await app.press("id:reader-surface");
   expect(app.shows("id:reader-chrome-top")).toBe(true);
+});
+
+test("swipes across a paged chapter edge without waiting", async () => {
+  const chapters = [
+    { title: "第 1 章", html: "<p>这是第一章的唯一一页。</p>" },
+    {
+      title: "第 2 章",
+      html:
+        "<p>这是第二章的第一页。</p>" +
+        "<p>海风一直吹着，船一直往前。船上的灯亮了一夜，天亮时才慢慢暗下去。</p>".repeat(80),
+    },
+  ];
+  const app = await open("./App.tsx", {
+    storage: {
+      "quire.index": JSON.stringify([
+        {
+          id: "seed1",
+          title: "连续之书",
+          author: "",
+          format: "txt",
+          chapters: 2,
+          addedAt: 1,
+          openedAt: 2,
+          percent: 0,
+        },
+      ]),
+      "quire.book.seed1": JSON.stringify({
+        title: "连续之书",
+        author: "",
+        format: "txt",
+        chapters,
+        toc: chapters.map((chapter, index) => ({ title: chapter.title, chapter: index })),
+      }),
+      "quire.progress.seed1": JSON.stringify({
+        chapter: 0,
+        fraction: 0,
+        percent: 0,
+        updatedAt: 3,
+      }),
+      "quire.settings": JSON.stringify({
+        fontSize: 18,
+        lineHeight: 1.75,
+        theme: "light",
+        mode: "paged",
+      }),
+    },
+  });
+  await app.waitFor("id:library");
+  await app.press("text:连续之书");
+  await app.waitFor("id:reader");
+  await app.wait(400);
+  expect(pageLabel(app)).toBe("1 / 1");
+
+  // Swiping past the last page of chapter 1 lands on chapter 2's first page
+  // from the same list, with no "正在排版…" in between.
+  await app.drag("id:reader-scroll", { x: -260, y: 0 });
+  await app.wait(300);
+  expect(screen(app)).not.toContain("正在排版");
+  await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
+  const second = await waitForPage(app, (label) => label?.startsWith("1 / ") ?? false);
+  expect(second).not.toBe("1 / 1");
+  expect(second).toMatch(/^1 \/ \d+$/);
+
+  // Swiping back returns to the previous chapter's last page.
+  await app.drag("id:reader-scroll", { x: 260, y: 0 });
+  await app.wait(300);
+  await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
+  expect(await waitForPage(app, (label) => label === "1 / 1")).toBe("1 / 1");
 });

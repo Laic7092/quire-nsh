@@ -17,9 +17,15 @@ import {
   untracked,
   View,
   type Accessor,
+  type ImageAsset,
 } from "nsh";
 import { Dialog, NavPage } from "nsh/base";
 import { Haptics } from "nsh/mobile";
+import checkIcon from "./icons/check.svg";
+import closeIcon from "./icons/close.svg";
+import backIcon from "./icons/back.svg";
+import settingsIcon from "./icons/settings.svg";
+import tocIcon from "./icons/toc.svg";
 import { PagedReader } from "./Paged";
 import { SeamlessReader } from "./Seamless";
 import {
@@ -99,18 +105,31 @@ export function Reader(props: ReaderProps) {
   // Liquid Glass is iOS 26's; earlier systems get the plain card pill.
   const liquidGlass = platform.os === "ios" && parseInt(platform.version, 10) >= 26;
   const palette = computed(() => PALETTES[props.settings().theme]);
+  // The chrome floats: small capsules and round buttons instead of bars.
+  const chromeSurface = computed(() => {
+    const p = palette();
+    const dark = props.settings().theme === "dark";
+    return {
+      borderWidth: 1,
+      borderColor: p.border,
+      backgroundColor: liquidGlass ? "transparent" : p.card,
+      boxShadow: [
+        {
+          x: 0,
+          y: 2,
+          blur: 10,
+          color: dark ? "rgba(0, 0, 0, 0.45)" : "rgba(0, 0, 0, 0.10)",
+        },
+      ],
+      ...(liquidGlass
+        ? ({ glassEffect: "regular", backdropFilter: "blur(18px)" } as const)
+        : null),
+    };
+  });
   const overallPercent = computed(() => {
     const value = ((chapter() + fraction()) / chapterCount) * 100;
     return Math.min(100, Math.max(0, Math.round(value)));
   });
-  const atStart = computed(
-    () => chapter() <= 0 && (mode() !== "paged" || pageInfo().page <= 0),
-  );
-  const atEnd = computed(
-    () =>
-      chapter() >= chapterCount - 1 &&
-      (mode() !== "paged" || pageInfo().page >= pageInfo().pages - 1),
-  );
   const chapterTitle = computed(() => props.content.chapters[chapter()]?.title ?? "");
 
   let pagedApi: PagedApi | null = null;
@@ -278,7 +297,13 @@ export function Reader(props: ReaderProps) {
     >
       <View class="flex-1 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
       <View
-        class="flex-1 overflow-hidden pt-[44px] pb-[50px]"
+        class="flex-1 overflow-hidden"
+        style={{
+          // Paged mode gives the page's head and tail room to the chrome;
+          // scrolling text runs the full height behind the floating pills.
+          paddingTop: mode() === "paged" ? 44 : 0,
+          paddingBottom: mode() === "paged" ? 50 : 0,
+        }}
         testID="reader-surface"
         onLayout={(event) => {
           const width = event.bounds.size.width;
@@ -328,114 +353,118 @@ export function Reader(props: ReaderProps) {
         <View
           testID="reader-chrome-top"
           class="absolute top-0 left-0 right-0 z-10 pt-[env(safe-area-inset-top)]"
-          style={{ backgroundColor: palette().background }}
         >
-          <View class="flex-row items-center gap-1 px-2" style={{ height: 44 }}>
-            <BarButton
-              label="‹ 书架"
-              accessibilityLabel="返回书架"
-              color={palette().accent}
-              onPress={handleBack}
-              testID="reader-back"
-            />
-            <View class="flex-1 items-center px-1">
-              <Text
-                class="text-sm font-medium"
-                allowFontScaling={false}
-                style={{ color: palette().foreground, numberOfLines: 1 }}
-              >
-                {props.meta.title}
-              </Text>
+          <View class="flex-row items-center gap-2 px-3" style={{ height: 44 }}>
+            <View
+              class="flex-row items-center"
+              style={{ height: 36, borderRadius: 18, ...chromeSurface() }}
+            >
+              <IconButton
+                icon={backIcon}
+                accessibilityLabel="返回书架"
+                color={palette().accent}
+                onPress={handleBack}
+                testID="reader-back"
+              />
             </View>
-            <BarButton
-              label="目录"
-              accessibilityLabel="目录"
-              color={palette().foreground}
-              onPress={() => tocOpen.set(true)}
-              testID="reader-toc"
-            />
-            <BarButton
-              label="Aa"
-              accessibilityLabel="阅读设置"
-              color={palette().foreground}
-              onPress={() => settingsOpen.set(true)}
-              testID="reader-settings"
-            />
+            <View class="flex-1 items-center px-1">
+              <If when={mode() === "paged"}>
+                <Text
+                  class="text-xs"
+                  allowFontScaling={false}
+                  style={{ color: palette().muted, numberOfLines: 1 }}
+                >
+                  {props.meta.title}
+                </Text>
+              </If>
+            </View>
+            <View
+              class="flex-row items-center"
+              style={{ height: 36, borderRadius: 18, ...chromeSurface() }}
+            >
+              <IconButton
+                icon={tocIcon}
+                accessibilityLabel="目录"
+                color={palette().foreground}
+                onPress={() => tocOpen.set(true)}
+                testID="reader-toc"
+              />
+              <IconButton
+                icon={settingsIcon}
+                accessibilityLabel="阅读设置"
+                color={palette().foreground}
+                onPress={() => settingsOpen.set(true)}
+                testID="reader-settings"
+              />
+            </View>
           </View>
         </View>
       </If>
 
       <If when={chrome()}>
         <View
+          testID="reader-chrome-bottom"
           class="absolute bottom-0 left-0 right-0 z-10 pb-[env(safe-area-inset-bottom)]"
         >
-        <View
-          testID="reader-chrome-bottom"
-          class="flex-row items-center gap-1"
-          style={{
-            height: 44,
-            marginHorizontal: 12,
-            marginBottom: 6,
-            paddingHorizontal: 4,
-            borderRadius: 22,
-            borderWidth: 1,
-            borderColor: palette().border,
-            backgroundColor: liquidGlass ? "transparent" : palette().card,
-            ...(liquidGlass
-              ? ({ glassEffect: "regular", backdropFilter: "blur(18px)" } as const)
-              : null),
-          }}
-        >
-          <BarButton
-            label="‹"
-            accessibilityLabel="上一页"
-            color={atStart() ? palette().muted : palette().foreground}
-            disabled={atStart()}
-            onPress={() => {
-              Haptics.impact("light");
-              stepPrev();
-            }}
-            testID="footer-prev"
-          />
-          <View class="flex-1 items-center px-1">
-            <Text
-              class="text-xs"
-              allowFontScaling={false}
-              style={{ color: palette().muted, numberOfLines: 1 }}
-            >
-              {chapterTitle()}
-            </Text>
-          </View>
-          <If when={mode() === "paged"}>
-            <Text
-              testID="reader-page"
-              class="text-xs"
-              allowFontScaling={false}
-              style={{ color: palette().muted, marginRight: 8 }}
-            >
-              {`${pageInfo().page + 1} / ${pageInfo().pages}`}
-            </Text>
-          </If>
-          <Text
-            testID="reader-percent"
-            class="text-xs"
-            allowFontScaling={false}
-            style={{ color: palette().muted }}
+          <If
+            when={mode() === "paged"}
+            else={
+              <View class="items-center px-4" style={{ paddingBottom: 8 }}>
+                <View
+                  class="flex-row items-center justify-center gap-2"
+                  style={{
+                    height: 42,
+                    maxWidth: "100%",
+                    borderRadius: 21,
+                    paddingHorizontal: 16,
+                    ...chromeSurface(),
+                  }}
+                >
+                  <Text
+                    class="text-xs"
+                    allowFontScaling={false}
+                    style={{ color: palette().muted, flexShrink: 1, numberOfLines: 1 }}
+                  >
+                    {chapterTitle()}
+                  </Text>
+                  <Text
+                    testID="reader-percent"
+                    class="text-xs"
+                    allowFontScaling={false}
+                    style={{ color: palette().muted }}
+                  >
+                    {overallPercent()}%
+                  </Text>
+                </View>
+              </View>
+            }
           >
-            {overallPercent()}%
-          </Text>
-          <BarButton
-            label="›"
-            accessibilityLabel="下一页"
-            color={atEnd() ? palette().muted : palette().foreground}
-            disabled={atEnd()}
-            onPress={() => {
-              Haptics.impact("light");
-              stepNext();
-            }}
-            testID="footer-next"
-          />
-        </View>
+            <View class="flex-row items-center justify-center gap-2 px-3" style={{ height: 50 }}>
+              <Text
+                class="text-xs"
+                allowFontScaling={false}
+                style={{ color: palette().muted, flexShrink: 1, numberOfLines: 1 }}
+              >
+                {chapterTitle()}
+              </Text>
+              <Text
+                testID="reader-page"
+                class="text-xs"
+                allowFontScaling={false}
+                style={{ color: palette().muted }}
+              >
+                {`${pageInfo().page + 1} / ${pageInfo().pages}`}
+              </Text>
+              <Text
+                testID="reader-percent"
+                class="text-xs"
+                allowFontScaling={false}
+                style={{ color: palette().muted }}
+              >
+                {overallPercent()}%
+              </Text>
+            </View>
+          </If>
         </View>
       </If>
 
@@ -468,8 +497,9 @@ export function Reader(props: ReaderProps) {
             <Text class="text-base font-semibold" style={{ color: palette().foreground }}>
               目录
             </Text>
-            <BarButton
-              label="关闭"
+            <IconButton
+              icon={closeIcon}
+              accessibilityLabel="关闭目录"
               color={palette().accent}
               onPress={() => tocOpen.set(false)}
               testID="toc-close"
@@ -548,8 +578,9 @@ export function Reader(props: ReaderProps) {
               <Text class="text-base font-semibold" style={{ color: palette().foreground }}>
                 阅读设置
               </Text>
-              <BarButton
-                label="完成"
+              <IconButton
+                icon={checkIcon}
+                accessibilityLabel="完成设置"
                 color={palette().accent}
                 onPress={() => settingsOpen.set(false)}
                 testID="settings-close"
@@ -794,6 +825,33 @@ export function Reader(props: ReaderProps) {
       </Dialog>
     </View>
     </NavPage>
+  );
+}
+
+function IconButton(props: {
+  icon: ImageAsset;
+  accessibilityLabel: string;
+  color: string;
+  onPress: () => void;
+  testID?: string;
+}) {
+  return (
+    <View
+      testID={props.testID}
+      role="button"
+      accessibilityLabel={props.accessibilityLabel}
+      onPress={props.onPress}
+      hitSlop={8}
+      class="items-center justify-center active:opacity-55"
+      style={{ width: 36, height: 36 }}
+    >
+      <Image
+        src={props.icon}
+        accessibilityElementsHidden
+        style={{ width: 20, height: 20, tintColor: props.color }}
+        fadeDuration={0}
+      />
+    </View>
   );
 }
 
