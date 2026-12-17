@@ -596,7 +596,6 @@ export function PagedReader(props: PagedProps) {
       const pages = paginateLines(layoutBlocks, height, {
         orphans: 2,
         widows: 2,
-        flushBottom: true,
       });
       const layout: ChapterLayout = {
         key,
