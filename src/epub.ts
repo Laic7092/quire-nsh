@@ -4,6 +4,8 @@
 
 import { ZipFile, loadInflate } from "./zip";
 import { attr, escapeAttr, htmlToText, resolvePath } from "./text";
+import { cssImports } from "./css";
+import { parseChapter, renderChapter } from "./htmlcss";
 import type { BookContent, BookImage, Chapter, TocEntry } from "./types";
 
 interface ManifestItem {
@@ -85,10 +87,27 @@ export async function parseEpub(bytes: Uint8Array, fallbackTitle: string): Promi
   const images: BookImage[] = [];
   const budget = { left: 6_000_000 };
   const cover = await readCover(opf, manifest, zip, imageKeys, images, budget);
+  const cssCache = new Map<string, string | null>();
   for (const item of spine) {
     const raw = await zip.readText(item.path);
     if (raw === null) continue;
-    const body = extractBody(raw);
+    const parsed = parseChapter(raw);
+    const sheets: string[] = [];
+    const seen = new Set<string>();
+    for (const source of parsed.sources) {
+      if (source.kind === "inline") {
+        await loadCssSheet(source.text, item.path, zip, sheets, seen, 0, cssCache);
+      } else {
+        const path = resolvePath(item.path, source.href);
+        if (seen.has(path)) continue;
+        seen.add(path);
+        const css = await readCss(path, zip, cssCache);
+        if (css !== null) {
+          await loadCssSheet(css, path, zip, sheets, seen, 0, cssCache);
+        }
+      }
+    }
+    const body = renderChapter(parsed, sheets);
     const plain = htmlToText(body).replace(/\s+/g, "");
     const hasImage = /<img\b/i.test(body);
     if (plain.length === 0 && !hasImage) continue;
@@ -241,13 +260,37 @@ function firstHeading(html: string): string {
   return text.length > 0 && text.length <= 80 ? text : "";
 }
 
-function extractBody(html: string): string {
-  const match = html.match(/<body\b[^>]*>([\s\S]*)<\/body\s*>/i);
-  if (match) return match[1];
-  return html
-    .replace(/<\?xml[\s\S]*?\?>/gi, "")
-    .replace(/<!DOCTYPE[^>[]*(?:\[[\s\S]*?\])?\s*>/gi, "")
-    .replace(/<head\b[^>]*>[\s\S]*?<\/head\s*>/gi, "");
+async function readCss(
+  path: string,
+  zip: ZipFile,
+  cache: Map<string, string | null>,
+): Promise<string | null> {
+  if (cache.has(path)) return cache.get(path) ?? null;
+  const css = await zip.readText(path);
+  cache.set(path, css);
+  return css;
+}
+
+async function loadCssSheet(
+  css: string,
+  base: string,
+  zip: ZipFile,
+  sheets: string[],
+  seen: Set<string>,
+  depth: number,
+  cache: Map<string, string | null>,
+) {
+  if (depth > 8) return;
+  for (const href of cssImports(css)) {
+    const path = resolvePath(base, href);
+    if (seen.has(path)) continue;
+    seen.add(path);
+    const imported = await readCss(path, zip, cache);
+    if (imported !== null) {
+      await loadCssSheet(imported, path, zip, sheets, seen, depth + 1, cache);
+    }
+  }
+  sheets.push(css);
 }
 
 async function rewriteImages(

@@ -37,6 +37,9 @@
   长按封面（桌面右键）出系统菜单删除，确认框是系统原生的；也可以把 EPUB / TXT
   从文件 App、桌面或浏览器拖到书架上。
 - **EPUB**：解析 ZIP / OPF / spine，读取 EPUB 3 的导航文档或 EPUB 2 的 NCX 目录；
+  导入时解析章节 XHTML 和书内 CSS 子集（`<style>`、`<link rel="stylesheet">`、
+  `@import`、常用选择器与层叠），把隐藏元素、粗体/斜体/下划线/删除线、
+  上下标、小字、对齐、颜色与高亮落到原生 `TextView` 支持的语义标记；
   XHTML 由原生 `TextView` 排版（标题、段落、列表、引用、表格、脚注等）；
   取 EPUB 3 的 `cover-image` / EPUB 2 的 `meta name="cover"` 作书架封面；
   同一张图片按路径只存一份，显示某章时再解析成 data URL；文内链接可在章之间跳转。
@@ -119,7 +122,9 @@ src/reading.ts        两种模式共用的排版样式、章标题、位置类�
 src/store.ts          持久化：书架索引、拆分后的书内容、设置、阅读进度
 src/types.ts          共享类型
 src/theme.ts          阅读配色、封面配色、错误文案
-src/epub.ts           EPUB 解析（container / OPF / spine / nav / NCX / 图片引用）
+src/epub.ts           EPUB 解析（container / OPF / spine / nav / NCX / 图片引用 / 样式表加载）
+src/css.ts            EPUB CSS 子集：样式表、选择器、@media/@import 与层叠
+src/htmlcss.ts        章节 XHTML 解析与归一化：套用 CSS 子集，输出 TextView 支持的语义 HTML
 src/txt.ts            TXT 分章与段落
 src/text.ts           编码识别（UTF-8 / UTF-16 / GBK）、HTML 工具、路径解析
 src/gbk-table.ts      GBK 码表（生成的字符串，供没有 GBK 解码器的平台使用）
@@ -137,6 +142,8 @@ App.test.tsx          界面的端到端测试（导入、阅读、目录、删�
 
 - ZIP64、加密 ZIP 不支持（普通 EPUB 不会用到）；EPUB 里的 SVG 图片不显示。
 - 图片只存体积不大的位图，且整本书的图片总预算约 6 MB，超出部分不显示。
+- 书中 CSS 只实现阅读需要的子集（隐藏、字重/斜体/装饰线、上下标、小字、对齐、
+  颜色/高亮、常见选择器与层叠）；字号、行距、边距、字体等版式仍由阅读器设置决定。
 - 文内链接只跳到目标章节的开头，不定位到锚点；章节内的 `#anchor` 目前没有可用的原生滚动接口。
 - 分页模式会自己排段落、标题、引用、列表和代码块；表格、公式、图片、details 和自定义节点仍以 `TextView` 原子块渲染，超高时目前不能跨页拆开。
 - 性能基准在 headless 上跑时，`*_ms` 是测试步骤耗时（`turn_wait_ms` 还包含 `scrollToOffset({ animated: true })` 的测试引擎动画稳定时间，不是帧耗时），`layouts` / `textMeasures` 是确定性的实际布局工作量。
