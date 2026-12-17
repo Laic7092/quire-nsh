@@ -150,6 +150,10 @@ export function PagedReader(props: PagedProps) {
   };
   let activeEntryId: number | null = null;
   let pendingScroll: { index: number; animated: boolean } | null = null;
+  // Where the animated turn is heading. Rapid taps read this instead of the
+  // last scroll event, so every tap advances one more page instead of
+  // re-issuing the same animated scroll and cancelling it.
+  let destination: number | null = null;
   let lastSentChapter = -1;
   let lastSentFraction = -1;
   let lastMetrics = "";
@@ -331,6 +335,7 @@ export function PagedReader(props: PagedProps) {
     rangeHi = -1;
     activeEntryId = null;
     pendingScroll = null;
+    destination = null;
     advance = 0;
     deferredSync = false;
     entries.set([]);
@@ -394,6 +399,7 @@ export function PagedReader(props: PagedProps) {
   function queueScroll(index: number, animated: boolean) {
     pendingScroll = { index, animated };
     if (!animated) {
+      destination = null;
       const width = areaWidth();
       if (width > 0) {
         adjustingOffset = index * width;
@@ -705,6 +711,7 @@ export function PagedReader(props: PagedProps) {
 
   function beginInteraction() {
     interacting = true;
+    destination = null;
     clearAdjust();
     if (interactionTimer !== undefined) clearTimeout(interactionTimer);
     interactionTimer = setTimeout(() => {
@@ -758,13 +765,24 @@ export function PagedReader(props: PagedProps) {
     const list = entries();
     const total = list.length;
     if (width <= 0 || total === 0) return;
-    const index = clamp(Math.round(event.offset.x / width), 0, total - 1);
+    const actual = clamp(Math.round(event.offset.x / width), 0, total - 1);
+    const index =
+      destination !== null ? clamp(destination, 0, total - 1) : actual;
     const target = index * width;
     // Only snap when the scroll stopped between pages. Animating to the
     // offset it is already at can start another scroll-end cycle forever.
     if (Math.abs(event.offset.x - target) > 0.5) {
+      if (destination !== null) beginScrollAnimation();
       scrollRef?.scrollToOffset({ offset: target, animated: true });
       return;
+    }
+    if (destination !== null) {
+      destination = null;
+      if (index !== entryIndex()) {
+        entryIndex.set(index);
+        activeEntryId = list[index]?.id ?? null;
+        reportEntry(index, true);
+      }
     }
     // Keep only a few chapters behind the reader in the list.
     const current = untracked(() => chapter());
@@ -783,20 +801,33 @@ export function PagedReader(props: PagedProps) {
     const list = entries();
     if (width <= 0 || list.length === 0) return;
     const target = clamp(index, 0, list.length - 1);
-    if (animated) beginScrollAnimation();
+    if (animated) {
+      destination = target;
+      beginScrollAnimation();
+    } else {
+      destination = null;
+    }
     scrollRef?.scrollToOffset({ offset: target * width, animated });
+  }
+
+  /** The page a tap should turn from: the animation in flight, else the last scroll. */
+  function pageIndex(): number {
+    const list = entries();
+    const index = destination ?? entryIndex();
+    return clamp(index, 0, Math.max(0, list.length - 1));
   }
 
   function next(): boolean {
     const list = entries();
     if (list.length === 0) return false;
-    const index = entryIndex();
+    const index = pageIndex();
     if (index < list.length - 1) {
       moveTo(index + 1, true);
       return true;
     }
     const entry = list[index];
     if (entry && entry.chapter < props.chapters.length - 1) {
+      destination = null;
       advance = 1;
       if (activeLayouts.has(entry.chapter + 1)) flushSync();
       else ensureLayout(entry.chapter + 1, generation);
@@ -808,13 +839,14 @@ export function PagedReader(props: PagedProps) {
   function prev(): boolean {
     const list = entries();
     if (list.length === 0) return false;
-    const index = entryIndex();
+    const index = pageIndex();
     if (index > 0) {
       moveTo(index - 1, true);
       return true;
     }
     const entry = list[index];
     if (entry && entry.chapter > 0) {
+      destination = null;
       advance = -1;
       if (activeLayouts.has(entry.chapter - 1)) flushSync();
       else ensureLayout(entry.chapter - 1, generation);

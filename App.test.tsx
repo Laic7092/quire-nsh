@@ -458,6 +458,75 @@ test("hiding the chrome does not relayout the page", async () => {
   expect(pageLabel(app)).toBe(label);
 });
 
+test("turning pages rapidly advances one page per tap", async () => {
+  const app = await open("./App.tsx", {
+    storage: seedBook({ title: "连点之书", chapters: 2, chapter: 0, mode: "paged" }),
+  });
+  await app.waitFor("id:library");
+  await app.press("text:连点之书");
+  await app.waitFor("id:reader");
+  await app.wait(400);
+
+  const first = pageLabel(app);
+  expect(first).not.toBeNull();
+  const start = Number(first!.split(" / ")[0]);
+  expect(Number(first!.split(" / ")[1])).toBeGreaterThan(start + 3);
+
+  // The chrome hides on the first tap, but the page info stays on screen.
+  await app.press("id:reader-surface", { position: { x: 360, y: 400 } });
+  expect(app.shows("id:reader-chrome-top")).toBe(false);
+  expect(app.shows("id:reader-page-header")).toBe(true);
+  expect(app.shows("id:reader-page-footer")).toBe(true);
+  expect(app.texts()).toContain("连点之书");
+
+  // Three quick taps before the scroll settles must turn three pages, not
+  // collapse into one cancelled animation.
+  await app.press("id:reader-surface", { position: { x: 360, y: 400 } });
+  await app.press("id:reader-surface", { position: { x: 360, y: 400 } });
+  await app.press("id:reader-surface", { position: { x: 360, y: 400 } });
+  const last = await waitForPage(app, (label) => {
+    const parts = label?.split(" / ").map(Number) ?? [];
+    return parts.length === 2 && parts[0] >= start + 4;
+  });
+  expect(Number(last?.split(" / ")[0])).toBeGreaterThanOrEqual(start + 4);
+});
+
+test("reading buttons are finger-sized glass targets", async () => {
+  const app = await open("./App.tsx", {
+    storage: seedBook({ title: "按钮之书", chapters: 3, chapter: 1, mode: "paged" }),
+    platform: "ios",
+    width: 390,
+    height: 844,
+    safeArea: { top: 47, bottom: 34, left: 0, right: 0 },
+  });
+  await app.waitFor("id:library");
+  await app.press("text:按钮之书");
+  await app.waitFor("id:reader");
+  await app.wait(400);
+  for (const id of ["reader-back", "reader-toc", "reader-settings"]) {
+    const button = app.layout(`id:${id}`);
+    expect(button).not.toBeNull();
+    expect(button!.width).toBeGreaterThanOrEqual(44);
+    expect(button!.height).toBeGreaterThanOrEqual(44);
+  }
+});
+
+test("scroll mode fills the screen behind system insets", async () => {
+  const app = await open("./App.tsx", {
+    storage: seedBook({ title: "满屏之书", chapters: 3, chapter: 1, mode: "scroll" }),
+    platform: "ios",
+    width: 390,
+    height: 844,
+    safeArea: { top: 47, bottom: 34, left: 0, right: 0 },
+  });
+  await app.waitFor("id:library");
+  await app.press("text:满屏之书");
+  await app.waitFor("id:reader");
+  await app.wait(300);
+  expect(app.layout("id:reader-surface")?.height).toBe(844);
+  expect(app.layout("id:reader")?.height).toBe(844);
+});
+
 test("tapping the text hides the chrome in scroll mode", async () => {
   const app = await open("./App.tsx", {
     storage: seedBook({ title: "沉浸之书", chapters: 3, chapter: 1, mode: "scroll" }),

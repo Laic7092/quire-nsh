@@ -1,7 +1,6 @@
-import { effect, mount, Picker, resource, signal, Text, View } from "nsh";
+import { computed, effect, mount, Picker, resource, signal, Text, View } from "nsh";
 import { AlertDialog, createNavStack, Dialog, NavPage, NavStack } from "nsh/base";
 import { Application } from "nsh/desktop";
-import { Haptics } from "nsh/mobile";
 import { readFile } from "fs/promises";
 import { Library } from "./src/Library";
 import { Reader } from "./src/Reader";
@@ -9,6 +8,7 @@ import { messageOf } from "./src/theme";
 import {
   importBook,
   loadBook,
+  loadChapter,
   loadLibrary,
   loadProgress,
   loadSettings,
@@ -29,6 +29,7 @@ interface ReaderState {
   meta: BookMeta;
   content: BookText;
   initial: ReadingProgress;
+  initialHtml?: string;
 }
 
 type Route = { name: "library" } | { name: "reader"; id: string };
@@ -64,6 +65,12 @@ function App() {
   const settings = signal<ReaderSettings>({ ...DEFAULT_SETTINGS });
   const readerState = signal<ReaderState | null>(null);
   const busy = signal<string | null>(null);
+  // Opening a book is covered by the native push transition; a modal that
+  // fades in and out on top only makes a fast open feel slow.
+  const busyOverlay = computed(() => {
+    const text = busy();
+    return text !== null && text !== "正在打开…" ? text : null;
+  });
 
   let lastProgress: ReadingProgress | null = null;
   // Between setting the reader state and pushing its route, the route list is
@@ -104,10 +111,8 @@ function App() {
     }
     busy.set(null);
     if (failures.length > 0) {
-      Haptics.notification("error");
       reportError(failures.join("\n"));
     } else if (added.length > 0) {
-      Haptics.notification("success");
     }
   }
 
@@ -140,7 +145,6 @@ function App() {
       }
     }
     if (failures.length > 0) {
-      Haptics.notification("error");
       reportError(failures.join("\n"));
     }
     await addBooks(entries);
@@ -182,7 +186,6 @@ function App() {
       }
     }
     if (failures.length > 0) {
-      Haptics.notification("error");
       reportError(failures.join("\n"));
     }
     await addBooks(entries);
@@ -198,18 +201,24 @@ function App() {
     if (busy() !== null) return;
     busy.set("正在打开…");
     try {
-      const content = await loadBook(book.id);
+      const [content, storedProgress] = await Promise.all([
+        loadBook(book.id),
+        loadProgress(book.id),
+      ]);
       if (!content) throw new Error("这本书的内容不见了，请重新导入");
-      const progress = (await loadProgress(book.id)) ?? {
+      const progress = storedProgress ?? {
         chapter: 0,
         fraction: 0,
         percent: 0,
         updatedAt: 0,
       };
+      // Read the chapter the reader opens on before pushing the page, so it
+      // paints its text on the first frame instead of a "正在排版…" placeholder.
+      const initialHtml = await loadChapter(book.id, progress.chapter).catch(() => undefined);
       const meta = { ...book, openedAt: Date.now() };
       lastProgress = progress;
       openingReader = true;
-      readerState.set({ meta, content, initial: progress });
+      readerState.set({ meta, content, initial: progress, initialHtml });
       nav.push({ name: "reader", id: book.id });
       openingReader = false;
 
@@ -217,7 +226,6 @@ function App() {
       books.set(list);
       void saveLibrary(list);
     } catch (e) {
-      Haptics.notification("error");
       reportError(messageOf(e));
     } finally {
       busy.set(null);
@@ -272,9 +280,7 @@ function App() {
       const list = books().filter((item) => item.id !== book.id);
       books.set(list);
       await saveLibrary(list);
-      Haptics.notification("warning");
     } catch (e) {
-      Haptics.notification("error");
       reportError(messageOf(e));
     }
     busy.set(null);
@@ -322,6 +328,7 @@ function App() {
                 meta={state.meta}
                 content={state.content}
                 initial={state.initial}
+                initialHtml={state.initialHtml}
                 settings={settings}
                 onSettings={handleSettings}
                 onProgress={handleProgress}
@@ -334,14 +341,14 @@ function App() {
       </If>
 
       <Dialog
-        open={busy() !== null}
+        open={busyOverlay() !== null}
         animation="fade"
         class="rounded-2xl bg-card px-6 py-5"
         style={{ minWidth: 200, marginHorizontal: "auto", marginVertical: "auto" }}
         backdropStyle={{ backgroundColor: "rgba(0,0,0,0.30)" }}
       >
         <View class="items-center gap-1">
-          <Text class="text-sm text-muted-foreground">{busy() ?? ""}</Text>
+          <Text class="text-sm text-muted-foreground">{busyOverlay() ?? ""}</Text>
         </View>
       </Dialog>
     </View>

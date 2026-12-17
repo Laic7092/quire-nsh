@@ -71,7 +71,9 @@ test("paged benchmark", async () => {
     const beforeTurn = label(app);
     const beforeTurnWork = countsOf(app);
     const turnStart = Date.now();
-    await app.press("id:footer-next");
+    await app.press("id:reader-surface", { position: { x: 360, y: 400 } });
+    await app.wait(80);
+    await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
     const waitStart = Date.now();
     while (label(app) === beforeTurn && Date.now() - waitStart < 2000) await app.wait(5);
     const turnMs = Date.now() - turnStart;
@@ -81,7 +83,9 @@ test("paged benchmark", async () => {
     if (beforeOpen === null) {
       await app.wait(500);
       for (let i = 0; i < 3; i += 1) {
-        await app.press("id:footer-next");
+        await app.press("id:reader-surface", { position: { x: 360, y: 400 } });
+        await app.wait(80);
+        await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
         await app.wait(250);
       }
       await app.wait(900);

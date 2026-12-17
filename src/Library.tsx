@@ -76,6 +76,9 @@ export function Library(props: LibraryProps) {
 
   const count = computed(() => props.books().length);
   const readCount = computed(() => props.books().filter((book) => book.percent > 0).length);
+  const summary = computed(() =>
+    count() === 0 ? "还没有书" : `${count()} 本 · ${readCount()} 本在读或读完`,
+  );
 
   return (
     <NavPage
@@ -91,9 +94,7 @@ export function Library(props: LibraryProps) {
           <View class="flex-row items-center gap-3 border-b border-border px-5 py-3">
             <View class="flex-1">
               <Text class="text-xl font-semibold text-foreground">书架</Text>
-              <Text class="text-xs text-muted-foreground">
-                {count() === 0 ? "还没有书" : `${count()} 本 · ${readCount()} 本在读或读完`}
-              </Text>
+              <Text class="text-xs text-muted-foreground">{summary()}</Text>
             </View>
             <ImportAction testID="import" onPress={props.onImport} />
           </View>
@@ -114,14 +115,6 @@ export function Library(props: LibraryProps) {
         if (items.length > 0) props.onDrop(items);
       }}
     >
-      <If when={platform.os === "ios" || platform.os === "android"}>
-        <View class="px-5 pt-2 pb-3">
-          <Text class="text-xs text-muted-foreground">
-            {count() === 0 ? "还没有书" : `${count()} 本 · ${readCount()} 本在读或读完`}
-          </Text>
-        </View>
-      </If>
-
       <If when={count() > 0}>
         <List
           class="flex-1"
@@ -131,6 +124,13 @@ export function Library(props: LibraryProps) {
           numColumns={columns()}
           estimatedItemSize={220}
           contentStyle={{ paddingHorizontal: 12, paddingBottom: 40 }}
+          header={
+            platform.os === "ios" || platform.os === "android" ? (
+              <View testID="library-summary" class="px-2 pt-2 pb-3">
+                <Text class="text-xs text-muted-foreground">{summary()}</Text>
+              </View>
+            ) : undefined
+          }
           onViewableItemsChange={(info) => {
             for (const token of info.viewableItems) ensureCover(token.item);
           }}

@@ -7,6 +7,7 @@ import {
   computed,
   effect,
   List,
+  safeArea,
   View,
   type Accessor,
   type ListRef,
@@ -171,6 +172,7 @@ export function SeamlessReader(props: SeamlessProps) {
       each={props.chapters}
       keyExtractor={(_item, index) => `${index}`}
       initialScrollIndex={start.chapter}
+      contentInset={{ top: safeArea().top, bottom: safeArea().bottom }}
       estimatedItemSize={1200}
       onLayout={(event) => {
         const size = event.bounds.size;

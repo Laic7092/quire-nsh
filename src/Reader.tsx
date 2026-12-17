@@ -10,6 +10,7 @@ import {
   lifecycle,
   List,
   platform,
+  safeArea,
   Scroll,
   setColorScheme,
   signal,
@@ -18,9 +19,9 @@ import {
   View,
   type Accessor,
   type ImageAsset,
+  type ViewStyle,
 } from "nsh";
 import { Dialog, NavPage } from "nsh/base";
-import { Haptics } from "nsh/mobile";
 import checkIcon from "./icons/check.svg";
 import closeIcon from "./icons/close.svg";
 import backIcon from "./icons/back.svg";
@@ -50,6 +51,8 @@ export interface ReaderProps {
   meta: BookMeta;
   content: BookText;
   initial: ReadingProgress;
+  /** The chapter the reader opens on, already read from the store. */
+  initialHtml?: string;
   settings: Accessor<ReaderSettings>;
   onSettings: (settings: ReaderSettings) => void;
   onProgress: (progress: ReadingProgress) => void;
@@ -83,6 +86,7 @@ export function Reader(props: ReaderProps) {
 
   // Chapter text arrives on demand: a row asks for it when the list shows it.
   const chapterTexts = new Map<number, string>();
+  if (props.initialHtml !== undefined) chapterTexts.set(startChapter, props.initialHtml);
   const chapterPending = new Set<number>();
   const chapterRevision = signal(0);
   const source: ChapterSource = {
@@ -105,27 +109,38 @@ export function Reader(props: ReaderProps) {
   // Liquid Glass is iOS 26's; earlier systems get the plain card pill.
   const liquidGlass = platform.os === "ios" && parseInt(platform.version, 10) >= 26;
   const palette = computed(() => PALETTES[props.settings().theme]);
-  // The chrome floats: small capsules and round buttons instead of bars.
-  const chromeSurface = computed(() => {
+  // The chrome floats: glass capsules and 44pt round buttons instead of bars.
+  // iOS 26 gets the real system material; elsewhere a translucent blur keeps
+  // the same glass-like surface.
+  function chromeSurface(interactive = false): ViewStyle {
     const p = palette();
     const dark = props.settings().theme === "dark";
-    return {
-      borderWidth: 1,
-      borderColor: p.border,
-      backgroundColor: liquidGlass ? "transparent" : p.card,
-      boxShadow: [
-        {
-          x: 0,
-          y: 2,
-          blur: 10,
-          color: dark ? "rgba(0, 0, 0, 0.45)" : "rgba(0, 0, 0, 0.10)",
-        },
-      ],
-      ...(liquidGlass
-        ? ({ glassEffect: "regular", backdropFilter: "blur(18px)" } as const)
-        : null),
+    const fallback = {
+      borderWidth: liquidGlass ? 0 : 1,
+      borderColor: dark ? "rgba(255, 255, 255, 0.14)" : p.border,
+      backgroundColor: liquidGlass
+        ? "transparent"
+        : dark
+          ? "rgba(26, 26, 30, 0.82)"
+          : "rgba(255, 255, 255, 0.80)",
+      backdropFilter: "blur(18px)",
+      boxShadow: liquidGlass
+        ? []
+        : [
+            {
+              x: 0,
+              y: 2,
+              blur: 12,
+              color: dark ? "rgba(0, 0, 0, 0.45)" : "rgba(0, 0, 0, 0.12)",
+            },
+          ],
     };
-  });
+    if (!liquidGlass) return fallback;
+    return {
+      ...fallback,
+      glassEffect: interactive ? "regular interactive" : "regular",
+    };
+  }
   const overallPercent = computed(() => {
     const value = ((chapter() + fraction()) / chapterCount) * 100;
     return Math.min(100, Math.max(0, Math.round(value)));
@@ -221,13 +236,11 @@ export function Reader(props: ReaderProps) {
 
   /** An in-text link: jump there, and swallow the press that opened it. */
   function handleLink(target: number) {
-    Haptics.selection();
     tapSuppressedUntil = Date.now() + 350;
     jumpTo(target, 0);
   }
 
   function turn(delta: 1 | -1) {
-    Haptics.impact("light");
     if (delta > 0) stepNext();
     else stepPrev();
     chrome.set(false);
@@ -250,7 +263,6 @@ export function Reader(props: ReaderProps) {
   }
 
   function changeSettings(patch: Partial<ReaderSettings>) {
-    Haptics.selection();
     props.onSettings({ ...props.settings(), ...patch });
   }
 
@@ -295,7 +307,17 @@ export function Reader(props: ReaderProps) {
       style={{ backgroundColor: palette().background }}
       testID="reader"
     >
-      <View class="flex-1 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+      <View
+        class="flex-1"
+        style={{
+          // Paged pages stay inside the safe area with room for the page's
+          // head and tail. Scroll mode fills the whole screen; its list keeps
+          // a content inset so text starts clear of the notch but can scroll
+          // under the status bar and home indicator.
+          paddingTop: mode() === "paged" ? safeArea().top : 0,
+          paddingBottom: mode() === "paged" ? safeArea().bottom : 0,
+        }}
+      >
       <View
         class="flex-1 overflow-hidden"
         style={{
@@ -349,43 +371,54 @@ export function Reader(props: ReaderProps) {
       </View>
       </View>
 
+      <If when={mode() === "paged"}>
+        <View
+          testID="reader-page-header"
+          class="absolute top-0 left-0 right-0 z-10 items-center pt-[env(safe-area-inset-top)]"
+          style={{ pointerEvents: "none" }}
+        >
+          <View
+            class="items-center justify-center"
+            style={{ height: 44, paddingHorizontal: 104, pointerEvents: "none" }}
+          >
+            <Text
+              class="text-xs"
+              allowFontScaling={false}
+              style={{ color: palette().muted, numberOfLines: 1 }}
+            >
+              {props.meta.title}
+            </Text>
+          </View>
+        </View>
+      </If>
+
       <If when={chrome()}>
         <View
           testID="reader-chrome-top"
-          class="absolute top-0 left-0 right-0 z-10 pt-[env(safe-area-inset-top)]"
+          class="absolute top-0 left-0 right-0 z-20 pt-[env(safe-area-inset-top)]"
+          style={{ pointerEvents: "box-none" }}
         >
-          <View class="flex-row items-center gap-2 px-3" style={{ height: 44 }}>
+          <View
+            class="flex-row items-center justify-between px-3"
+            style={{ height: 44, pointerEvents: "box-none" }}
+          >
+            <IconButton
+              icon={backIcon}
+              accessibilityLabel="返回书架"
+              color={palette().accent}
+              surface={chromeSurface(true)}
+              onPress={handleBack}
+              testID="reader-back"
+            />
             <View
-              class="flex-row items-center"
-              style={{ height: 36, borderRadius: 18, ...chromeSurface() }}
-            >
-              <IconButton
-                icon={backIcon}
-                accessibilityLabel="返回书架"
-                color={palette().accent}
-                onPress={handleBack}
-                testID="reader-back"
-              />
-            </View>
-            <View class="flex-1 items-center px-1">
-              <If when={mode() === "paged"}>
-                <Text
-                  class="text-xs"
-                  allowFontScaling={false}
-                  style={{ color: palette().muted, numberOfLines: 1 }}
-                >
-                  {props.meta.title}
-                </Text>
-              </If>
-            </View>
-            <View
-              class="flex-row items-center"
-              style={{ height: 36, borderRadius: 18, ...chromeSurface() }}
+              class="flex-row items-center gap-2"
+              style={{ pointerEvents: "box-none" }}
             >
               <IconButton
                 icon={tocIcon}
                 accessibilityLabel="目录"
                 color={palette().foreground}
+                surface={chromeSurface(true)}
                 onPress={() => tocOpen.set(true)}
                 testID="reader-toc"
               />
@@ -393,6 +426,7 @@ export function Reader(props: ReaderProps) {
                 icon={settingsIcon}
                 accessibilityLabel="阅读设置"
                 color={palette().foreground}
+                surface={chromeSurface(true)}
                 onPress={() => settingsOpen.set(true)}
                 testID="reader-settings"
               />
@@ -401,59 +435,65 @@ export function Reader(props: ReaderProps) {
         </View>
       </If>
 
-      <If when={chrome()}>
+      <If when={mode() === "paged"}>
+        <View
+          testID="reader-page-footer"
+          class="absolute bottom-0 left-0 right-0 z-10 items-center justify-center pb-[env(safe-area-inset-bottom)]"
+          style={{ pointerEvents: "none" }}
+        >
+          <View
+            class="flex-row items-center justify-center gap-2 px-3"
+            style={{ height: 50, pointerEvents: "none" }}
+          >
+            <Text
+              class="text-xs"
+              allowFontScaling={false}
+              style={{ color: palette().muted, flexShrink: 1, numberOfLines: 1 }}
+            >
+              {chapterTitle()}
+            </Text>
+            <Text
+              testID="reader-page"
+              class="text-xs"
+              allowFontScaling={false}
+              style={{ color: palette().muted }}
+            >
+              {`${pageInfo().page + 1} / ${pageInfo().pages}`}
+            </Text>
+            <Text
+              testID="reader-percent"
+              class="text-xs"
+              allowFontScaling={false}
+              style={{ color: palette().muted }}
+            >
+              {overallPercent()}%
+            </Text>
+          </View>
+        </View>
+      </If>
+
+      <If when={chrome() && mode() === "scroll"}>
         <View
           testID="reader-chrome-bottom"
           class="absolute bottom-0 left-0 right-0 z-10 pb-[env(safe-area-inset-bottom)]"
         >
-          <If
-            when={mode() === "paged"}
-            else={
-              <View class="items-center px-4" style={{ paddingBottom: 8 }}>
-                <View
-                  class="flex-row items-center justify-center gap-2"
-                  style={{
-                    height: 42,
-                    maxWidth: "100%",
-                    borderRadius: 21,
-                    paddingHorizontal: 16,
-                    ...chromeSurface(),
-                  }}
-                >
-                  <Text
-                    class="text-xs"
-                    allowFontScaling={false}
-                    style={{ color: palette().muted, flexShrink: 1, numberOfLines: 1 }}
-                  >
-                    {chapterTitle()}
-                  </Text>
-                  <Text
-                    testID="reader-percent"
-                    class="text-xs"
-                    allowFontScaling={false}
-                    style={{ color: palette().muted }}
-                  >
-                    {overallPercent()}%
-                  </Text>
-                </View>
-              </View>
-            }
-          >
-            <View class="flex-row items-center justify-center gap-2 px-3" style={{ height: 50 }}>
+          <View class="items-center px-4" style={{ paddingBottom: 8 }}>
+            <View
+              class="flex-row items-center justify-center gap-2"
+              style={{
+                height: 44,
+                maxWidth: "100%",
+                borderRadius: 22,
+                paddingHorizontal: 16,
+                ...chromeSurface(),
+              }}
+            >
               <Text
                 class="text-xs"
                 allowFontScaling={false}
                 style={{ color: palette().muted, flexShrink: 1, numberOfLines: 1 }}
               >
                 {chapterTitle()}
-              </Text>
-              <Text
-                testID="reader-page"
-                class="text-xs"
-                allowFontScaling={false}
-                style={{ color: palette().muted }}
-              >
-                {`${pageInfo().page + 1} / ${pageInfo().pages}`}
               </Text>
               <Text
                 testID="reader-percent"
@@ -464,7 +504,7 @@ export function Reader(props: ReaderProps) {
                 {overallPercent()}%
               </Text>
             </View>
-          </If>
+          </View>
         </View>
       </If>
 
@@ -520,7 +560,6 @@ export function Reader(props: ReaderProps) {
                 testID={`toc-item-${index()}`}
                 role="button"
                 onPress={() => {
-                  Haptics.selection();
                   tocOpen.set(false);
                   jumpTo(item().chapter, 0);
                 }}
@@ -833,6 +872,7 @@ function IconButton(props: {
   accessibilityLabel: string;
   color: string;
   onPress: () => void;
+  surface?: ViewStyle;
   testID?: string;
 }) {
   return (
@@ -841,14 +881,14 @@ function IconButton(props: {
       role="button"
       accessibilityLabel={props.accessibilityLabel}
       onPress={props.onPress}
-      hitSlop={8}
-      class="items-center justify-center active:opacity-55"
-      style={{ width: 36, height: 36 }}
+      hitSlop={6}
+      class="items-center justify-center active:opacity-60"
+      style={{ width: 44, height: 44, borderRadius: 22, ...props.surface }}
     >
       <Image
         src={props.icon}
         accessibilityElementsHidden
-        style={{ width: 20, height: 20, tintColor: props.color }}
+        style={{ width: 22, height: 22, tintColor: props.color }}
         fadeDuration={0}
       />
     </View>

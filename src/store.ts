@@ -106,6 +106,20 @@ export async function saveLibrary(books: BookMeta[]): Promise<void> {
   await Storage.setItem(INDEX_KEY, JSON.stringify(books));
 }
 
+
+async function writeInBatches<T>(
+  items: readonly T[],
+  write: (item: T, index: number) => Promise<void>,
+  batchSize = 8,
+): Promise<void> {
+  for (let start = 0; start < items.length; start += batchSize) {
+    const end = Math.min(items.length, start + batchSize);
+    await Promise.all(
+      items.slice(start, end).map((item, offset) => write(item, start + offset)),
+    );
+  }
+}
+
 /** Writes a parsed book: its meta last, so a half-written one is not opened. */
 export async function saveBook(id: string, content: BookContent): Promise<void> {
   const meta: StoredMeta = {
@@ -122,28 +136,28 @@ export async function saveBook(id: string, content: BookContent): Promise<void> 
 
   if (dir) {
     await mkdir(`${dir}/img`, { recursive: true });
-    for (let i = 0; i < content.chapters.length; i++) {
-      await writeFile(`${dir}/${i}.html`, content.chapters[i].html);
-    }
-    for (const image of content.images ?? []) {
-      await writeFile(`${dir}/img/${image.key}`, image.data);
-    }
+    await writeInBatches(content.chapters, (chapter, index) =>
+      writeFile(`${dir}/${index}.html`, chapter.html),
+    );
+    await writeInBatches(content.images ?? [], (image) =>
+      writeFile(`${dir}/img/${image.key}`, image.data),
+    );
     await writeFile(`${dir}/meta.json`, metaJson);
     return;
   }
 
   const written: string[] = [];
   try {
-    for (let i = 0; i < content.chapters.length; i++) {
-      const key = contentKey(id, `ch.${i}`);
-      await Storage.setItem(key, content.chapters[i].html);
+    await writeInBatches(content.chapters, async (chapter, index) => {
+      const key = contentKey(id, `ch.${index}`);
+      await Storage.setItem(key, chapter.html);
       written.push(key);
-    }
-    for (const image of content.images ?? []) {
+    });
+    await writeInBatches(content.images ?? [], async (image) => {
       const key = contentKey(id, `img.${image.key}`);
       await Storage.setItem(key, `data:${image.mime};base64,${toBase64(image.data)}`);
       written.push(key);
-    }
+    });
     await Storage.setItem(contentKey(id, "meta"), metaJson);
   } catch (error) {
     for (const key of written) await Storage.removeItem(key).catch(() => {});
