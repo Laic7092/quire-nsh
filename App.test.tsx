@@ -542,3 +542,95 @@ test("swipes across a paged chapter edge without waiting", async () => {
   await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
   expect(await waitForPage(app, (label) => label === "1 / 1")).toBe("1 / 1");
 });
+
+test("swipes through a whole chapter into the next one", async () => {
+  const app = await open("./App.tsx", {
+    storage: seedBook({ title: "长章之书", chapters: 4, chapter: 1, mode: "paged" }),
+  });
+  await app.waitFor("id:library");
+  await app.press("text:长章之书");
+  await app.waitFor("id:reader");
+  await app.wait(500);
+
+  const label = pageLabel(app);
+  expect(label).not.toBeNull();
+  const pages = Number(label!.split(" / ")[1]);
+  expect(pages).toBeGreaterThan(1);
+
+  for (let turn = 0; turn < pages; turn += 1) {
+    await app.drag("id:reader-scroll", { x: -260, y: 0 });
+    await app.wait(120);
+  }
+  await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
+  const crossed = await waitForPage(
+    app,
+    (value) => value !== null && value.startsWith("1 / "),
+  );
+  expect(crossed).not.toBeNull();
+  expect(screen(app)).toContain("第 3 章");
+
+  await app.wait(500);
+  const progress = JSON.parse(app.storage()["quire.progress.seed1"] ?? "{}") as {
+    chapter?: number;
+  };
+  expect(progress.chapter).toBe(2);
+});
+
+test("swipes through many one-page chapters without looping", async () => {
+  const chapters = Array.from({ length: 10 }, (_, index) => ({
+    title: `第 ${index + 1} 章`,
+    html: `<p>这是第 ${index + 1} 章的唯一一页。</p>`,
+  }));
+  const app = await open("./App.tsx", {
+    storage: {
+      "quire.index": JSON.stringify([
+        {
+          id: "seed1",
+          title: "短章之书",
+          author: "",
+          format: "txt",
+          chapters: chapters.length,
+          addedAt: 1,
+          openedAt: 2,
+          percent: 0,
+        },
+      ]),
+      "quire.book.seed1": JSON.stringify({
+        title: "短章之书",
+        author: "",
+        format: "txt",
+        chapters,
+        toc: chapters.map((chapter, index) => ({ title: chapter.title, chapter: index })),
+      }),
+      "quire.progress.seed1": JSON.stringify({
+        chapter: 0,
+        fraction: 0,
+        percent: 0,
+        updatedAt: 3,
+      }),
+      "quire.settings": JSON.stringify({
+        fontSize: 18,
+        lineHeight: 1.75,
+        theme: "light",
+        mode: "paged",
+      }),
+    },
+  });
+  await app.waitFor("id:library");
+  await app.press("text:短章之书");
+  await app.waitFor("id:reader");
+  await app.wait(500);
+
+  for (let index = 1; index < chapters.length; index += 1) {
+    await app.drag("id:reader-scroll", { x: -260, y: 0 });
+    await app.wait(150);
+  }
+  await app.wait(500);
+  const progress = JSON.parse(app.storage()["quire.progress.seed1"] ?? "{}") as {
+    chapter?: number;
+  };
+  expect(progress.chapter).toBe(9);
+  await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
+  await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
+  expect(screen(app)).toContain("第 10 章");
+});

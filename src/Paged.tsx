@@ -64,7 +64,6 @@ export interface PagedProps {
 const PAGE_INSET = 10;
 /** Pages from the chapters around the current one stay in the list. */
 const KEEP_BEHIND = 6;
-
 interface ChapterLayout {
   key: string;
   blocks: FlowBlock[];
@@ -155,9 +154,15 @@ export function PagedReader(props: PagedProps) {
   let lastSentFraction = -1;
   let lastMetrics = "";
   let interacting = false;
+  let scrolling = false;
   let deferredSync = false;
   let advance: 1 | -1 | 0 = 0;
   let interactionTimer: number | undefined;
+  let scrollingTimer: number | undefined;
+  // After prepending pages every entry index shifts: until the list has
+  // moved to the compensated offset, ignore stale scroll events.
+  let adjustingOffset: number | null = null;
+  let adjustingTimer: number | undefined;
 
   function fallbackMeasure(
     block: FlowBlock,
@@ -365,11 +370,40 @@ export function PagedReader(props: PagedProps) {
 
   function requestSync() {
     if (disposed) return;
-    if (interacting) {
+    if (interacting || scrolling) {
       deferredSync = true;
       return;
     }
     syncEntries();
+  }
+
+  function flushSync() {
+    if (disposed) return;
+    deferredSync = false;
+    syncEntries();
+  }
+
+  function clearAdjust() {
+    adjustingOffset = null;
+    if (adjustingTimer !== undefined) {
+      clearTimeout(adjustingTimer);
+      adjustingTimer = undefined;
+    }
+  }
+
+  function queueScroll(index: number, animated: boolean) {
+    pendingScroll = { index, animated };
+    if (!animated) {
+      const width = areaWidth();
+      if (width > 0) {
+        adjustingOffset = index * width;
+        if (adjustingTimer !== undefined) clearTimeout(adjustingTimer);
+        adjustingTimer = setTimeout(() => {
+          adjustingTimer = undefined;
+          adjustingOffset = null;
+        }, 500);
+      }
+    }
   }
 
   function syncEntries() {
@@ -411,7 +445,7 @@ export function PagedReader(props: PagedProps) {
       entries.set(list);
       entryIndex.set(index);
       activeEntryId = list[index]?.id ?? null;
-      pendingScroll = { index, animated: false };
+      queueScroll(index, false);
       restore = null;
       building.set(false);
       reportEntry(index, true);
@@ -435,21 +469,19 @@ export function PagedReader(props: PagedProps) {
       changed = targetIndex !== previousIndex;
     }
 
-    // Moving the view back by whole neighbour chapters shifts every index;
-    // wait for the current gesture to settle so it is never interrupted.
-    if (changed && interacting && targetIndex !== previousIndex) {
-      if (pendingScroll) {
-        // A programmatic scroll already underway: adjust after it stops.
-      } else {
-        deferredSync = true;
-        return;
-      }
+    const previous = entries();
+    const same =
+      previous.length === list.length &&
+      list.every((entry, at) => entry.id === previous[at]?.id);
+    if (!same) {
+      entries.set(list);
+      entryIndex.set(targetIndex);
+      activeEntryId = list[targetIndex]?.id ?? null;
+      if (changed) queueScroll(targetIndex, false);
+    } else if (targetIndex !== previousIndex || activeEntryId === null) {
+      entryIndex.set(targetIndex);
+      activeEntryId = list[targetIndex]?.id ?? null;
     }
-
-    entries.set(list);
-    entryIndex.set(targetIndex);
-    activeEntryId = list[targetIndex]?.id ?? null;
-    if (changed) pendingScroll = { index: targetIndex, animated: false };
 
     if (advance !== 0) {
       const current = list[targetIndex];
@@ -466,6 +498,7 @@ export function PagedReader(props: PagedProps) {
           advance = 0;
           if (target >= 0) {
             pendingScroll = null;
+            clearAdjust();
             moveTo(target, true);
           }
         }
@@ -478,6 +511,9 @@ export function PagedReader(props: PagedProps) {
     ensureLayout(current, gen);
     ensureLayout(current - 1, gen);
     ensureLayout(current + 1, gen);
+    // Have the chapter after next in memory already, so crossing into it has
+    // no read delay when the reader swipes quickly through short chapters.
+    if (current + 2 < props.chapters.length) props.source.ensure(current + 2);
   }
 
   function ensureLayout(index: number, gen = generation) {
@@ -494,7 +530,10 @@ export function PagedReader(props: PagedProps) {
     const settings = props.settings();
     const key = layoutKey(index, raw, width, height, settings);
     const existing = activeLayouts.get(index);
-    if (existing && existing.key === key) return;
+    if (existing && existing.key === key) {
+      if (advance !== 0) requestSync();
+      return;
+    }
 
     const cached = cache.get(key);
     if (cached) {
@@ -651,25 +690,55 @@ export function PagedReader(props: PagedProps) {
     scrollRef.scrollToOffset({ offset: index * width, animated: target.animated });
   });
 
-  function beginInteraction() {
-    interacting = true;
-    if (interactionTimer !== undefined) clearTimeout(interactionTimer);
-    interactionTimer = setTimeout(() => {
-      interactionTimer = undefined;
-      interacting = false;
-      if (deferredSync) syncEntries();
-    }, 450);
-  }
-
-  function endInteraction() {
+  function finishTimers() {
     interacting = false;
+    scrolling = false;
     if (interactionTimer !== undefined) {
       clearTimeout(interactionTimer);
       interactionTimer = undefined;
     }
+    if (scrollingTimer !== undefined) {
+      clearTimeout(scrollingTimer);
+      scrollingTimer = undefined;
+    }
+  }
+
+  function beginInteraction() {
+    interacting = true;
+    clearAdjust();
+    if (interactionTimer !== undefined) clearTimeout(interactionTimer);
+    interactionTimer = setTimeout(() => {
+      interactionTimer = undefined;
+      interacting = false;
+      if (deferredSync) flushSync();
+    }, 600);
+  }
+
+  function beginScrollAnimation() {
+    scrolling = true;
+    if (scrollingTimer !== undefined) clearTimeout(scrollingTimer);
+    scrollingTimer = setTimeout(() => {
+      scrollingTimer = undefined;
+      scrolling = false;
+      if (deferredSync) flushSync();
+    }, 400);
+  }
+
+  function settle() {
+    finishTimers();
+    clearAdjust();
+    if (deferredSync) {
+      flushSync();
+      if (pendingScroll) return true;
+    }
+    return false;
   }
 
   function onScrollEvent(event: ScrollEvent) {
+    if (adjustingOffset !== null) {
+      if (Math.abs(event.offset.x - adjustingOffset) <= 1) clearAdjust();
+      else return;
+    }
     const width = areaWidth();
     const list = entries();
     const total = list.length;
@@ -683,11 +752,8 @@ export function PagedReader(props: PagedProps) {
   }
 
   function onScrollEnd(event: { offset: { x: number } }) {
-    endInteraction();
-    if (deferredSync) {
-      syncEntries();
-      if (pendingScroll) return;
-    }
+    if (settle()) return;
+    if (pendingScroll) return;
     const width = areaWidth();
     const list = entries();
     const total = list.length;
@@ -717,7 +783,7 @@ export function PagedReader(props: PagedProps) {
     const list = entries();
     if (width <= 0 || list.length === 0) return;
     const target = clamp(index, 0, list.length - 1);
-    if (animated) beginInteraction();
+    if (animated) beginScrollAnimation();
     scrollRef?.scrollToOffset({ offset: target * width, animated });
   }
 
@@ -732,7 +798,8 @@ export function PagedReader(props: PagedProps) {
     const entry = list[index];
     if (entry && entry.chapter < props.chapters.length - 1) {
       advance = 1;
-      ensureLayout(entry.chapter + 1, generation);
+      if (activeLayouts.has(entry.chapter + 1)) flushSync();
+      else ensureLayout(entry.chapter + 1, generation);
       return true;
     }
     return false;
@@ -749,7 +816,8 @@ export function PagedReader(props: PagedProps) {
     const entry = list[index];
     if (entry && entry.chapter > 0) {
       advance = -1;
-      ensureLayout(entry.chapter - 1, generation);
+      if (activeLayouts.has(entry.chapter - 1)) flushSync();
+      else ensureLayout(entry.chapter - 1, generation);
       return true;
     }
     return false;
@@ -763,6 +831,8 @@ export function PagedReader(props: PagedProps) {
     generation += 1;
     cancelMeasurements();
     if (interactionTimer !== undefined) clearTimeout(interactionTimer);
+    if (scrollingTimer !== undefined) clearTimeout(scrollingTimer);
+    if (adjustingTimer !== undefined) clearTimeout(adjustingTimer);
   });
 
   return (
@@ -829,7 +899,7 @@ export function PagedReader(props: PagedProps) {
                 <Each
                   of={entry().page.fragments}
                   key={(fragment, fragmentIndex) =>
-                    `${fragmentIndex}:${fragment.id}:${fragment.startLine}:${fragment.endLine}`
+                    `${entry().chapter}:${entry().pageIndex}:${fragmentIndex}:${fragment.id}:${fragment.startLine}:${fragment.endLine}`
                   }
                 >
                   {(fragment) => {
@@ -877,7 +947,10 @@ export function PagedReader(props: PagedProps) {
           opacity: 0,
         }}
       >
-        <Each of={measureRequest()?.blocks ?? []}>
+        <Each
+          of={measureRequest()?.blocks ?? []}
+          key={(block) => `${measureRequest()?.version ?? 0}:${block.id}`}
+        >
           {(block) => (
             <MeasureFlowBlock
               version={measureRequest()?.version ?? 0}
