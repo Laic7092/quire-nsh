@@ -11,13 +11,6 @@ permissions:
 
 env:
   NSH_VERSION: v0.9.0
-  # CI only needs an installable unsigned artifact: skip fat LTO and single
-  # codegen unit so the iOS runner and native module build in seconds, not
-  # minutes.
-  CARGO_PROFILE_RUNNER_LTO: "false"
-  CARGO_PROFILE_RUNNER_OPT_LEVEL: "1"
-  CARGO_PROFILE_RUNNER_CODEGEN_UNITS: "16"
-  CARGO_PROFILE_RUNNER_STRIP: "none"
 
 jobs:
   build:
@@ -27,18 +20,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Cache Rust build
+      - name: Cache Cargo registry
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             ~/.cache/quire-legado
-            target
-            .nsh/rust/target
-          key: ${{ runner.os }}-rust-${{ hashFiles('nsh.lock', 'ext/quire-legado/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('nsh.lock', 'ext/quire-legado/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-rust-
+            ${{ runner.os }}-cargo-
+
+      - name: Configure fast CI Rust profile
+        run: |
+          set -euo pipefail
+          mkdir -p .cargo
+          cat > .cargo/config.toml <<'EOF'
+          [profile.dev]
+          opt-level = 0
+          debug = false
+          incremental = false
+          [profile.dev.package."*"]
+          opt-level = 0
+          [profile.runner]
+          opt-level = 0
+          lto = false
+          codegen-units = 256
+          strip = "none"
+          debug = false
+          incremental = false
+          EOF
 
       - name: Install nsh
         run: |
