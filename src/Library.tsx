@@ -558,9 +558,8 @@ export function Library(props: LibraryProps) {
       }
       header={
         platform.os === "ios" || platform.os === "android" ? undefined : (
-          <View class="flex-row items-center gap-2 border-b border-border px-5 py-3">
+          <View class="flex-row items-center gap-2 border-b border-border px-5 py-2">
             <View class="flex-1">
-              <Text class="text-xl font-semibold text-foreground">书架</Text>
               <Text class="text-xs text-muted-foreground">{summary()}</Text>
             </View>
             <DisplayMenu view={props.view} onChange={props.onChangeView} />
@@ -577,7 +576,7 @@ export function Library(props: LibraryProps) {
       style={{ flex: 1 }}
     >
       <View
-        class="flex-1 pb-[env(safe-area-inset-bottom)]"
+        class="flex-1"
         testID="library"
         onFileDrop={(event) => {
           const items = [

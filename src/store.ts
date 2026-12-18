@@ -8,6 +8,7 @@ import { mkdir, readFile, readdir, rmdir, unlink, writeFile } from "fs/promises"
 import { parseEpub } from "./epub";
 import { decodeBytes, fromBase64, toBase64 } from "./text";
 import { parseTxt } from "./txt";
+import { fetchOnlineChapterHtml } from "./legado/search";
 import {
   DEFAULT_SETTINGS,
   DEFAULT_SHELF_VIEW,
@@ -22,6 +23,7 @@ import {
   type ReaderSettings,
   type ReaderTheme,
   type ReadingProgress,
+  type OnlineBookRef,
   type ShelfView,
 } from "./types";
 
@@ -45,6 +47,7 @@ interface StoredMeta {
   chapters: { title: string; src?: string }[];
   images?: StoredImage[];
   cover?: StoredImage;
+  online?: OnlineBookRef;
 }
 
 /** The books opened this session, by id, and the old ones still in one JSON. */
@@ -212,6 +215,7 @@ export async function loadBook(id: string): Promise<BookText | null> {
 /** A book's cover as a data URL, or null when it has none. */
 export async function loadCover(id: string): Promise<string | null> {
   const book = open.get(id) ?? (await loadBook(id));
+  if (book?.online?.coverUrl) return book.online.coverUrl;
   if (book?.cover) {
     const cacheKey = `${id}:${book.cover.key}`;
     let url = images.get(cacheKey);
@@ -225,18 +229,52 @@ export async function loadCover(id: string): Promise<string | null> {
   return (await Storage.getItem(COVER_CACHE_PREFIX + id)) || null;
 }
 
+async function writeRawChapter(id: string, index: number, html: string): Promise<void> {
+  const dir = bookDir(id);
+  if (dir) {
+    await mkdir(dir, { recursive: true });
+    await writeFile(`${dir}/${index}.html`, html);
+    return;
+  }
+  await Storage.setItem(contentKey(id, `ch.${index}`), html);
+}
+
+async function loadOnlineChapter(id: string, book: BookText, index: number): Promise<string> {
+  const online = book.online;
+  const info = book.chapters[index];
+  if (!online || !info?.src) return "";
+  try {
+    const html = await fetchOnlineChapterHtml(
+      online,
+      book.title,
+      book.author,
+      index,
+      info.title,
+      info.src,
+    );
+    await writeRawChapter(id, index, html).catch(() => {});
+    return html;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return `<p>章节加载失败：${message.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</p>`;
+  }
+}
+
 /** One chapter's HTML, with its images as data URLs. */
 export async function loadChapter(id: string, index: number): Promise<string> {
   const old = legacy.get(id);
   if (old) return old.chapters[index]?.html ?? "";
 
+  const book = open.get(id) ?? (await loadBook(id));
   const dir = bookDir(id);
   let html: string | null = null;
   if (dir) html = await tryReadFile(`${dir}/${index}.html`);
   if (html === null) html = await Storage.getItem(contentKey(id, `ch.${index}`));
+  if ((html === null || html.length === 0) && book?.online) {
+    html = await loadOnlineChapter(id, book, index);
+  }
   if (html === null) return "";
 
-  const book = open.get(id) ?? (await loadBook(id));
   return resolveImages(id, html, book?.imageTypes ?? {});
 }
 
@@ -300,6 +338,7 @@ function parseBookText(raw: string): BookText | null {
       toc: Array.isArray(parsed.toc) ? parsed.toc : [],
       imageTypes,
       ...(cover ? { cover } : {}),
+      ...(parsed.online ? { online: parsed.online } : {}),
     };
   } catch {
     return null;
@@ -566,6 +605,46 @@ function titleOf(name: string): string {
 
 function newId(): string {
   return `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/** Stores an online book's metadata and table of contents; chapters load on demand. */
+export async function saveOnlineBook(input: {
+  name: string;
+  author: string;
+  online: OnlineBookRef;
+  chapters: { title: string; url: string }[];
+}): Promise<BookMeta> {
+  const id = newId();
+  const meta: StoredMeta = {
+    title: input.name,
+    author: input.author,
+    format: "txt",
+    toc: input.chapters.map((chapter, index) => ({ title: chapter.title, chapter: index })),
+    chapters: input.chapters.map((chapter) => ({ title: chapter.title, src: chapter.url })),
+    online: input.online,
+  };
+  const metaJson = JSON.stringify(meta);
+  const dir = bookDir(id);
+  if (dir) {
+    await mkdir(dir, { recursive: true });
+    await writeFile(`${dir}/meta.json`, metaJson);
+  } else {
+    await Storage.setItem(contentKey(id, "meta"), metaJson);
+  }
+  open.delete(id);
+  return {
+    id,
+    title: input.name,
+    author: input.author,
+    format: "txt",
+    chapters: input.chapters.length,
+    addedAt: Date.now(),
+    openedAt: 0,
+    percent: 0,
+    local: true,
+    cloud: false,
+    online: input.online,
+  };
 }
 
 /** Parses a picked file and stores it, giving back what the shelf shows of it. */

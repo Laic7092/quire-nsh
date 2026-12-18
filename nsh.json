@@ -6,44 +6,91 @@
   "fileTypes": [
     {
       "name": "EPUB",
-      "extensions": ["epub"],
-      "mimeTypes": ["application/epub+zip"],
-      "contentTypes": ["org.idpf.epub-container"],
+      "extensions": [
+        "epub"
+      ],
+      "mimeTypes": [
+        "application/epub+zip"
+      ],
+      "contentTypes": [
+        "org.idpf.epub-container"
+      ],
       "role": "viewer"
     },
     {
       "name": "Text",
-      "extensions": ["txt"],
-      "mimeTypes": ["text/plain"],
-      "contentTypes": ["public.plain-text"],
+      "extensions": [
+        "txt"
+      ],
+      "mimeTypes": [
+        "text/plain"
+      ],
+      "contentTypes": [
+        "public.plain-text"
+      ],
       "role": "viewer"
     }
   ],
-  "statusBar": { "foreground": "auto" },
+  "statusBar": {
+    "foreground": "auto"
+  },
   "window": {
-    "defaultSize": { "width": 800, "height": 600 }
+    "defaultSize": {
+      "width": 800,
+      "height": 600
+    }
   },
   "ios": {
-    "infoPlist": { "ITSAppUsesNonExemptEncryption": false },
+    "infoPlist": {
+      "ITSAppUsesNonExemptEncryption": false
+    },
     "launchScreen": {
-      "background": { "light": "#ffffff", "dark": "#131316" }
+      "background": {
+        "light": "#ffffff",
+        "dark": "#131316"
+      }
     }
   },
   "android": {
     "launchScreen": {
-      "background": { "light": "#ffffff", "dark": "#131316" }
+      "background": {
+        "light": "#ffffff",
+        "dark": "#131316"
+      }
     }
   },
   "capabilities": {
     "network": {
-      "hosts": ["*"]
+      "hosts": [
+        "*"
+      ]
     },
     "picker": true,
     "statusBar": true,
-    "openUrl": { "schemes": ["http", "https", "mailto"] },
+    "openUrl": {
+      "schemes": [
+        "http",
+        "https",
+        "mailto"
+      ]
+    },
     "fs": {
-      "read": ["${dataDir}"],
-      "write": ["${dataDir}"]
+      "read": [
+        "${dataDir}"
+      ],
+      "write": [
+        "${dataDir}"
+      ]
+    },
+    "webview": {
+      "hosts": [
+        "*"
+      ]
+    }
+  },
+  "dependencies": {
+    "quire-legado": {
+      "path": "ext/quire-legado"
     }
   }
 }

@@ -46,6 +46,15 @@ export interface BookContent {
   cover?: BookImage;
 }
 
+/** Where an online book comes from: a Legado source and the book's URL. */
+export interface OnlineBookRef {
+  sourceId: string;
+  bookUrl: string;
+  tocUrl?: string;
+  coverUrl?: string;
+  intro?: string;
+}
+
 /** A book open for reading: chapter text comes from the store on demand. */
 export interface BookText {
   title: string;
@@ -57,6 +66,8 @@ export interface BookText {
   imageTypes: Record<string, string>;
   /** The cover, when the book has one. */
   cover?: BookCover;
+  /** Set when the book is read from a Legado book source. */
+  online?: OnlineBookRef;
 }
 
 /** A book on the shelf, as the store keeps it. */
@@ -82,6 +93,8 @@ export interface BookMeta {
   local?: boolean;
   /** Whether the content pack is on the WebDAV server. */
   cloud?: boolean;
+  /** Set when the book is read from a Legado book source. */
+  online?: OnlineBookRef;
 }
 
 export interface ReadingProgress {

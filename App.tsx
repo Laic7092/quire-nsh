@@ -1,11 +1,15 @@
-import { computed, effect, mount, Picker, platform, resource, signal, Text, View } from "nsh";
-import { AlertDialog, createNavStack, Dialog, NavPage, NavStack } from "nsh/base";
+import { computed, effect, Image, mount, Picker, platform, resource, signal, Text, token, View } from "nsh";
+import { AlertDialog, createNavStack, Dialog, NavPage, NavStack, Tab, Tabs } from "nsh/base";
+import { Icon as TabBarIcon, TabBar, type TabBarItem } from "nsh/mobile";
 import { Application } from "nsh/desktop";
 import { readFile } from "fs/promises";
+import { DiscoverPage } from "./src/DiscoverPage";
 import { Library } from "./src/Library";
 import { Reader } from "./src/Reader";
 import { SyncPage } from "./src/SyncPage";
 import { messageOf } from "./src/theme";
+import shelfIcon from "./src/icons/shelf.svg";
+import searchIcon from "./src/icons/search.svg";
 import {
   backupBookContent,
   defaultSyncStore,
@@ -54,7 +58,27 @@ interface ReaderState {
   initialHtml?: string;
 }
 
-type Route = { name: "library" } | { name: "reader"; id: string } | { name: "sync" };
+type Route =
+  | { name: "library" }
+  | { name: "reader"; id: string }
+  | { name: "sync" }
+  | { name: "discover" };
+
+const SHELF_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5v-15"/><path d="M9 7h7"/><path d="M9 11h5"/></svg>`;
+const DISCOVER_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>`;
+const TAB_ITEMS: TabBarItem[] = [
+  {
+    title: "书架",
+    icon: TabBarIcon({ svg: SHELF_TAB_SVG }),
+    selectedIcon: TabBarIcon({ svg: SHELF_TAB_SVG }),
+  },
+  {
+    title: "发现",
+    icon: TabBarIcon({ svg: DISCOVER_TAB_SVG }),
+    selectedIcon: TabBarIcon({ svg: DISCOVER_TAB_SVG }),
+  },
+];
+
 
 /** Errors are the platform's alert: UIAlertController, a Material dialog, a desktop one. */
 function reportError(message: string) {
@@ -92,6 +116,24 @@ function App() {
   const syncMessage = signal("");
   const syncProblems = signal<SyncProblem[]>([]);
   const syncSupported = platform.os !== "web" && platform.os !== "android";
+  const mobile = platform.os === "ios" || platform.os === "android";
+  const rootTab = computed(() => {
+    const routes = nav.routes();
+    const top = routes[routes.length - 1];
+    return top?.name === "discover" ? 1 : 0;
+  });
+  const tabsVisible = computed(() => {
+    const routes = nav.routes();
+    const top = routes[routes.length - 1];
+    return top?.name === "library" || top?.name === "discover";
+  });
+
+  function selectTab(index: number) {
+    const route: Route = index === 1 ? { name: "discover" } : { name: "library" };
+    const routes = nav.routes();
+    if (routes[routes.length - 1]?.name === route.name) return;
+    nav.setRoutes([route]);
+  }
   let stopSyncRequested = false;
   // Opening a book is covered by the native push transition; a modal that
   // fades in and out on top only makes a fast open feel slow.
@@ -413,6 +455,12 @@ function App() {
     busy.set(null);
   }
 
+  function handleOnlineBookAdded(book: BookMeta) {
+    const list = [book, ...books()];
+    books.set(list);
+    void saveLibrary(list).catch((error) => reportError(messageOf(error)));
+  }
+
   function handleShelfView(next: ShelfView) {
     shelfView.set(next);
     void saveShelfView(next).catch((error) => reportError(messageOf(error)));
@@ -536,24 +584,78 @@ function App() {
   return (
     <View class="flex-1 bg-background">
       <If when={boot()} else={<Splash />}>
-        <NavStack state={nav} style={{ flex: 1 }} testID="nav">
-          {(route) => {
-            if (route.name === "library") {
-              return (
-                <Library
-                  books={books}
-                  view={shelfView}
-                  onChangeView={handleShelfView}
-                  onOpen={handleOpen}
-                  onImport={handleImport}
-                  onSync={() => nav.push({ name: "sync" })}
-                  onDelete={requestDelete}
-                  onBackup={(book) => void handleBackup(book)}
-                  onRelease={(book) => void handleRelease(book)}
-                  onDrop={handleDrop}
-                />
-              );
-            }
+        <View class="flex-1">
+          <If when={!mobile && tabsVisible()}>
+            <View class="flex-row items-center gap-4 border-b border-border bg-card px-5 py-2">
+              <Text class="text-base font-semibold text-foreground">Quire</Text>
+              <Tabs
+                orientation="horizontal"
+                accessibilityLabel="主导航"
+                class="flex-row items-center"
+                indicatorClass="inset-y-0 rounded-lg bg-muted"
+              >
+                <Tab
+                  testID="tab-library"
+                  selected={rootTab() === 0}
+                  onPress={() => selectTab(0)}
+                  accessibilityLabel="书架"
+                  class="flex-row items-center gap-1.5 rounded-lg px-3 py-1.5"
+                >
+                  <Image
+                    src={shelfIcon}
+                    accessibilityElementsHidden
+                    style={{
+                      width: 18,
+                      height: 18,
+                      tintColor: rootTab() === 0 ? token("foreground") : token("muted-foreground"),
+                    }}
+                    fadeDuration={0}
+                  />
+                  <Text class="text-sm text-foreground">书架</Text>
+                </Tab>
+                <Tab
+                  testID="tab-discover"
+                  selected={rootTab() === 1}
+                  onPress={() => selectTab(1)}
+                  accessibilityLabel="发现"
+                  class="flex-row items-center gap-1.5 rounded-lg px-3 py-1.5"
+                >
+                  <Image
+                    src={searchIcon}
+                    accessibilityElementsHidden
+                    style={{
+                      width: 18,
+                      height: 18,
+                      tintColor: rootTab() === 1 ? token("foreground") : token("muted-foreground"),
+                    }}
+                    fadeDuration={0}
+                  />
+                  <Text class="text-sm text-foreground">发现</Text>
+                </Tab>
+              </Tabs>
+            </View>
+          </If>
+          <NavStack state={nav} style={{ flex: 1 }} testID="nav">
+            {(route) => {
+              if (route.name === "library") {
+                return (
+                  <Library
+                    books={books}
+                    view={shelfView}
+                    onChangeView={handleShelfView}
+                    onOpen={handleOpen}
+                    onImport={handleImport}
+                    onSync={() => nav.push({ name: "sync" })}
+                    onDelete={requestDelete}
+                    onBackup={(book) => void handleBackup(book)}
+                    onRelease={(book) => void handleRelease(book)}
+                    onDrop={handleDrop}
+                  />
+                );
+              }
+              if (route.name === "discover") {
+                return <DiscoverPage onAdded={handleOnlineBookAdded} />;
+              }
             if (route.name === "sync") {
               return (
                 <SyncPage
@@ -595,8 +697,17 @@ function App() {
                 onDismiss={handleDismiss}
               />
             );
-          }}
-        </NavStack>
+            }}
+          </NavStack>
+          <If when={mobile && tabsVisible()}>
+            <TabBar
+              items={TAB_ITEMS}
+              selectedIndex={rootTab()}
+              onChange={(event) => selectTab(event.index)}
+              class="bg-background"
+            />
+          </If>
+        </View>
       </If>
 
       <Dialog
