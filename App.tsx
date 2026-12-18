@@ -131,7 +131,13 @@ function reportError(message: string) {
 }
 
 function App() {
-  const nav = createNavStack<Route>([{ name: "library" }]);
+  const libraryNav = createNavStack<Route>([{ name: "library" }]);
+  const discoverNav = createNavStack<Route>([{ name: "discover" }]);
+  const statsNav = createNavStack<Route>([{ name: "stats" }]);
+  const activeTab = signal(0);
+  const mountedTabs = signal({ library: true, discover: false, stats: false });
+  const activeNav = () =>
+    activeTab() === 1 ? discoverNav : activeTab() === 2 ? statsNav : libraryNav;
   const books = signal<BookMeta[]>([]);
   const settings = signal<ReaderSettings>({ ...DEFAULT_SETTINGS });
   const shelfView = signal<ShelfView>({ ...DEFAULT_SHELF_VIEW });
@@ -146,25 +152,17 @@ function App() {
   const syncProblems = signal<SyncProblem[]>([]);
   const syncSupported = platform.os !== "web" && platform.os !== "android";
   const mobile = platform.os === "ios" || platform.os === "android";
-  const rootTab = computed(() => {
-    const routes = nav.routes();
-    const top = routes[routes.length - 1];
-    if (top?.name === "discover") return 1;
-    if (top?.name === "stats") return 2;
-    return 0;
-  });
+  const rootTab = activeTab;
   const tabsVisible = computed(() => {
-    const routes = nav.routes();
+    const routes = activeNav().routes();
     const top = routes[routes.length - 1];
     return top?.name === "library" || top?.name === "discover" || top?.name === "stats";
   });
 
   function selectTab(index: number) {
-    const route: Route =
-      index === 1 ? { name: "discover" } : index === 2 ? { name: "stats" } : { name: "library" };
-    const routes = nav.routes();
-    if (routes[routes.length - 1]?.name === route.name) return;
-    nav.setRoutes([route]);
+    const tab = index === 1 ? "discover" : index === 2 ? "stats" : "library";
+    if (!mountedTabs()[tab]) mountedTabs.set({ ...mountedTabs(), [tab]: true });
+    if (activeTab() !== index) activeTab.set(index);
   }
   let stopSyncRequested = false;
   // Opening a book is covered by the native push transition; a modal that
@@ -306,7 +304,7 @@ function App() {
       lastProgress = progress;
       openingReader = true;
       readerState.set({ meta, content, initial: progress, initialHtml });
-      nav.push({ name: "reader", id: book.id });
+      activeNav().push({ name: "reader", id: book.id });
       openingReader = false;
 
       const list = books().map((item) => (item.id === book.id ? meta : item));
@@ -320,7 +318,7 @@ function App() {
   }
 
   function handleBackFromReader() {
-    nav.pop();
+    activeNav().pop();
     handleDismiss();
   }
 
@@ -341,8 +339,12 @@ function App() {
   // A back that the app did not route through `onDismiss` (some hosts and
   // browser back) still leaves the shelf consistent.
   effect(() => {
-    const routes = nav.routes();
-    if (!openingReader && readerState() !== null && !routes.some((route) => route.name === "reader")) {
+    const stacks = [libraryNav.routes(), discoverNav.routes(), statsNav.routes()];
+    if (
+      !openingReader &&
+      readerState() !== null &&
+      !stacks.some((routes) => routes.some((route) => route.name === "reader"))
+    ) {
       handleDismiss();
     }
   });
@@ -523,6 +525,30 @@ function App() {
     if (store.auto && syncSupported && syncConfigured(store.config)) void handleSync();
   });
 
+  function renderReader() {
+    const state = readerState();
+    if (!state) {
+      return (
+        <Page title="阅读" desktopHeader={false}>
+          <View class="flex-1" />
+        </Page>
+      );
+    }
+    return (
+      <Reader
+        meta={state.meta}
+        content={state.content}
+        initial={state.initial}
+        initialHtml={state.initialHtml}
+        settings={settings}
+        onSettings={handleSettings}
+        onProgress={handleProgress}
+        onBack={handleBackFromReader}
+        onDismiss={handleDismiss}
+      />
+    );
+  }
+
   /** The platform's own confirmation, with the system's destructive button. */
   async function requestDelete(book: BookMeta) {
     const result = await AlertDialog.show({
@@ -578,88 +604,101 @@ function App() {
               </Tabs>
             </View>
           </If>
-          <NavStack state={nav} style={{ flex: 1 }} testID="nav">
-            {(route) => {
-              if (route.name === "library") {
-                return (
-                  <Library
-                    books={books}
-                    view={shelfView}
-                    onChangeView={handleShelfView}
-                    onOpen={handleOpen}
-                    onImport={handleImport}
-                    onSync={() => nav.push({ name: "sync" })}
-                    onDelete={requestDelete}
-                    onBackup={(book) => void handleBackup(book)}
-                    onRelease={(book) => void handleRelease(book)}
-                    onDrop={handleDrop}
-                  />
-                );
-              }
-              if (route.name === "discover") {
-                return (
-                  <DiscoverPage
-                    onAdded={handleOnlineBookAdded}
-                    onOpenDetail={(hit) => nav.push({ name: "book-detail", hit })}
-                  />
-                );
-              }
-              if (route.name === "book-detail") {
-                return (
-                  <BookDetailPage
-                    hit={route.hit}
-                    books={books}
-                    onAdded={handleOnlineBookAdded}
-                    onBack={() => nav.pop()}
-                  />
-                );
-              }
-              if (route.name === "stats") {
-                return <StatsPage books={books} onOpen={(book) => void handleOpen(book)} />;
-              }
-            if (route.name === "sync") {
-              return (
-                <SyncPage
-                  store={sync}
-                  supported={syncSupported}
-                  busy={syncBusy}
-                  stopping={syncStopping}
-                  done={syncDone}
-                  total={syncTotal}
-                  message={syncMessage}
-                  problems={syncProblems}
-                  onConfig={handleSyncConfig}
-                  onAuto={handleSyncAuto}
-                  onSync={() => void handleSync()}
-                  onStop={handleStopSync}
-                  onTest={handleTestConnection}
-                  onBack={() => nav.pop()}
-                />
-              );
-            }
-            const state = readerState();
-            if (!state) {
-              return (
-                <Page title="阅读" desktopHeader={false}>
-                  <View class="flex-1" />
-                </Page>
-              );
-            }
-            return (
-              <Reader
-                meta={state.meta}
-                content={state.content}
-                initial={state.initial}
-                initialHtml={state.initialHtml}
-                settings={settings}
-                onSettings={handleSettings}
-                onProgress={handleProgress}
-                onBack={handleBackFromReader}
-                onDismiss={handleDismiss}
-              />
-            );
-            }}
-          </NavStack>
+          <If when={mountedTabs().library}>
+            <View
+              class="flex-1"
+              style={{ display: activeTab() === 0 ? "flex" : "none" }}
+            >
+              <NavStack state={libraryNav} style={{ flex: 1 }} testID="nav">
+                {(route) => {
+                  if (route.name === "library") {
+                    return (
+                      <Library
+                        books={books}
+                        view={shelfView}
+                        onChangeView={handleShelfView}
+                        onOpen={handleOpen}
+                        onImport={handleImport}
+                        onSync={() => libraryNav.push({ name: "sync" })}
+                        onDelete={requestDelete}
+                        onBackup={(book) => void handleBackup(book)}
+                        onRelease={(book) => void handleRelease(book)}
+                        onDrop={handleDrop}
+                      />
+                    );
+                  }
+                  if (route.name === "sync") {
+                    return (
+                      <SyncPage
+                        store={sync}
+                        supported={syncSupported}
+                        busy={syncBusy}
+                        stopping={syncStopping}
+                        done={syncDone}
+                        total={syncTotal}
+                        message={syncMessage}
+                        problems={syncProblems}
+                        onConfig={handleSyncConfig}
+                        onAuto={handleSyncAuto}
+                        onSync={() => void handleSync()}
+                        onStop={handleStopSync}
+                        onTest={handleTestConnection}
+                        onBack={() => libraryNav.pop()}
+                      />
+                    );
+                  }
+                  if (route.name === "reader") return renderReader();
+                  return <View class="flex-1" />;
+                }}
+              </NavStack>
+            </View>
+          </If>
+          <If when={mountedTabs().discover}>
+            <View
+              class="flex-1"
+              style={{ display: activeTab() === 1 ? "flex" : "none" }}
+            >
+              <NavStack state={discoverNav} style={{ flex: 1 }} testID="nav-discover">
+                {(route) => {
+                  if (route.name === "discover") {
+                    return (
+                      <DiscoverPage
+                        onAdded={handleOnlineBookAdded}
+                        onOpenDetail={(hit) => discoverNav.push({ name: "book-detail", hit })}
+                      />
+                    );
+                  }
+                  if (route.name === "book-detail") {
+                    return (
+                      <BookDetailPage
+                        hit={route.hit}
+                        books={books}
+                        onAdded={handleOnlineBookAdded}
+                        onBack={() => discoverNav.pop()}
+                      />
+                    );
+                  }
+                  return <View class="flex-1" />;
+                }}
+              </NavStack>
+            </View>
+          </If>
+          <If when={mountedTabs().stats}>
+            <View
+              class="flex-1"
+              style={{ display: activeTab() === 2 ? "flex" : "none" }}
+            >
+              <NavStack state={statsNav} style={{ flex: 1 }} testID="nav-stats">
+                {(route) => {
+                  if (route.name === "stats") {
+                    return <StatsPage books={books} onOpen={(book) => void handleOpen(book)} />;
+                  }
+                  if (route.name === "reader") return renderReader();
+                  return <View class="flex-1" />;
+                }}
+              </NavStack>
+            </View>
+          </If>
           <If when={mobile}>
             <TabBar
               items={tabItems()}

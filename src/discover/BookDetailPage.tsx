@@ -1,7 +1,7 @@
 // A source book's detail page: fixed info, an independently scrolling chapter
 // list, and adding the book to the shelf.
 
-import { effect, Image, List, signal, Text, View, type Accessor } from "nsh";
+import { effect, Image, List, safeAreaInsets, signal, Text, View, type Accessor } from "nsh";
 import checkIcon from "../icons/check.svg";
 import globeIcon from "../icons/globe.svg";
 import plusIcon from "../icons/plus.svg";
@@ -10,6 +10,7 @@ import { fetchSourceDetail } from "../legado/search";
 import type { SourceDetail, SourceSearchHit } from "../legado/types";
 import { saveOnlineBook } from "../store";
 import { messageOf } from "../theme";
+import { htmlSummary } from "../text";
 import type { BookMeta } from "../types";
 import { IconButton } from "../ui/IconButton";
 import { Page } from "../ui/Page";
@@ -25,7 +26,7 @@ export function BookDetailPage(props: {
   const busy = signal(true);
   const error = signal("");
   const added = signal(false);
-  const note = signal("");
+  const insets = safeAreaInsets();
   const web = signal<WebPage | null>(null);
 
   effect(() => {
@@ -42,10 +43,7 @@ export function BookDetailPage(props: {
             bookUrl: result.book.bookUrl || props.hit.bookUrl,
           },
         });
-        if (duplicate) {
-          added.set(true);
-          note.set(`《${duplicate.title}》已经在书架里了`);
-        }
+        if (duplicate) added.set(true);
       })
       .catch((reason) => {
         if (active) error.set(messageOf(reason));
@@ -70,7 +68,6 @@ export function BookDetailPage(props: {
     });
     if (duplicate) {
       added.set(true);
-      note.set(`《${duplicate.title}》已经在书架里了`);
       return;
     }
     busy.set(true);
@@ -96,7 +93,6 @@ export function BookDetailPage(props: {
         })),
       });
       added.set(true);
-      note.set("已加入书架");
       props.onAdded(book);
     } catch (reason) {
       error.set(messageOf(reason));
@@ -120,7 +116,7 @@ export function BookDetailPage(props: {
   return (
     <Page
       title={detail()?.book.name || props.hit.name || "书籍详情"}
-      largeTitle
+      largeTitle={false}
       testID="book-detail-page"
       desktopBack={{ label: "返回发现", testID: "book-detail-back", onPress: props.onBack }}
       style={{ flex: 1 }}
@@ -155,7 +151,7 @@ export function BookDetailPage(props: {
                     共 {detail()?.chapters.length ?? 0} 章
                   </Text>
                   <Text class="text-xs leading-5 text-foreground" style={{ numberOfLines: 3 }}>
-                    {detail()?.book.intro || props.hit.intro || "没有简介"}
+                    {htmlSummary(detail()?.book.intro || props.hit.intro || "") || "没有简介"}
                   </Text>
                 </View>
               </View>
@@ -175,7 +171,7 @@ export function BookDetailPage(props: {
             testID="book-detail-chapters"
             each={detail()?.chapters ?? []}
             keyExtractor={(chapter, index) => `${chapter.url}:${index}`}
-            contentStyle={{ paddingBottom: 8 }}
+            contentStyle={{ paddingBottom: insets().bottom + 104 }}
             separator={<View class="ml-4 h-px bg-border" />}
             empty={
               <Text testID="book-detail-no-chapters" class="p-4 text-sm text-muted-foreground">
@@ -200,31 +196,38 @@ export function BookDetailPage(props: {
           </List>
         </If>
 
-        <View class="gap-2 border-t border-border p-4">
-          <Text testID="book-detail-note" class="text-xs text-muted-foreground">
-            {note() || (added() ? "已加入书架" : " ")}
-          </Text>
-          <View class="flex-row items-center justify-end gap-2">
-            <If when={needsWeb()}>
-              <IconButton
-                testID="book-detail-web"
-                icon={globeIcon}
-                label="在网页中打开"
-                tone="muted"
-                onPress={openWeb}
-              />
-            </If>
-            <If when={detail()}>
-              <IconButton
-                testID="book-detail-add"
-                icon={added() ? checkIcon : plusIcon}
-                label={added() ? "已加入书架" : "加入书架"}
-                tone="primary"
-                disabled={added() || busy()}
-                onPress={() => void addBook()}
-              />
-            </If>
-          </View>
+        <View
+          class="items-end"
+          style={{
+            position: "absolute",
+            right: 16,
+            bottom: insets().bottom + 16,
+            gap: 12,
+          }}
+        >
+          <If when={needsWeb()}>
+            <IconButton
+              testID="book-detail-web"
+              icon={globeIcon}
+              label="在网页中打开"
+              tone="muted"
+              size={48}
+              iconSize={22}
+              onPress={openWeb}
+            />
+          </If>
+          <If when={detail() !== null}>
+            <IconButton
+              testID="book-detail-add"
+              icon={added() ? checkIcon : plusIcon}
+              label={added() ? "已加入书架" : "加入书架"}
+              tone="primary"
+              size={56}
+              iconSize={26}
+              disabled={added() || busy()}
+              onPress={() => void addBook()}
+            />
+          </If>
         </View>
 
         <SourceWebView page={web} onClose={() => web.set(null)} />

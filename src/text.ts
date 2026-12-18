@@ -128,6 +128,13 @@ export function htmlToText(html: string): string {
     .trim();
 }
 
+/** One-line preview text from HTML, including twice-escaped markup. */
+export function htmlSummary(html: string): string {
+  let text = htmlToText(html);
+  if (/<\/?[a-z][^>]*>/i.test(text)) text = htmlToText(text);
+  return text.replace(/\s+/g, " ").trim();
+}
+
 /** Base64, with the runtime's own encoder where it has one. */
 export function toBase64(bytes: Uint8Array): string {
   const BufferCtor = (globalThis as {

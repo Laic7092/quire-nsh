@@ -6,6 +6,7 @@ import {
   effect,
   Image,
   List,
+  safeAreaInsets,
   Scroll,
   signal,
   Text,
@@ -52,6 +53,7 @@ import type {
   SourceSearchHit,
 } from "./legado/types";
 import { messageOf } from "./theme";
+import { htmlSummary } from "./text";
 import { Card } from "./ui/Card";
 import { EmptyState } from "./ui/EmptyState";
 import { IconButton } from "./ui/IconButton";
@@ -146,7 +148,7 @@ function SearchHitCard(props: {
           {props.hit.author || "佚名"} · {props.hit.sourceName}
         </Text>
         <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>
-          {props.hit.intro || props.hit.lastChapter || "没有简介"}
+          {htmlSummary(props.hit.intro || props.hit.lastChapter || "") || "没有简介"}
         </Text>
       </View>
     </Card>
@@ -193,6 +195,7 @@ function RssArticleCard(props: {
 }
 
 export function DiscoverPage(props: DiscoverPageProps) {
+  const insets = safeAreaInsets();
   const available = engineAvailable();
   const sources = signal<BookSourceEntry[]>([]);
   const rssSources = signal<RssSourceEntry[]>([]);
@@ -568,7 +571,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
       desktopSubtitle="搜索网络书源"
     >
       <View class="flex-1 bg-background" testID="discover-page">
-        <View class="gap-2 px-4 pb-2 pt-2">
+        <View class="gap-2 px-4 pb-2" style={{ paddingTop: insets().top + 8 }}>
           <Tabs
             orientation="horizontal"
             class="flex-row rounded-xl border border-border bg-muted p-1"

@@ -8,6 +8,7 @@ import {
   searchSource,
 } from "./engine";
 import { bodyToHtml } from "./body";
+import { htmlSummary } from "../text";
 import { loadSources } from "./sources";
 import type {
   EngineBook,
@@ -17,6 +18,11 @@ import type {
   SourceSearchHit,
 } from "./types";
 import type { OnlineBookRef } from "../types";
+
+function cleanIntro(value: string | null | undefined): string | undefined {
+  const text = value ? htmlSummary(value) : "";
+  return text || undefined;
+}
 
 export interface SearchProgress {
   total: number;
@@ -75,7 +81,12 @@ export async function searchSources(
             const book = raw as unknown as SourceBook;
             if (!book.name || !book.bookUrl || seen.has(book.bookUrl)) continue;
             seen.add(book.bookUrl);
-            const hit = { ...book, sourceId: source.id, sourceName: source.name };
+            const hit = {
+              ...book,
+              intro: cleanIntro(book.intro),
+              sourceId: source.id,
+              sourceName: source.name,
+            };
             hits.push(hit);
             batch.push(hit);
           }
@@ -112,7 +123,13 @@ export async function fetchSourceDetail(
     bookUrl: parsed.bookUrl || book.bookUrl,
   };
   const chapters = await fetchToc(source.json, engineBook);
-  return { book: engineBook, chapters };
+  return {
+    book: {
+      ...engineBook,
+      intro: cleanIntro(engineBook.intro) ?? null,
+    },
+    chapters,
+  };
 }
 
 /** Fetches one chapter's text from its source and turns it into reader HTML. */

@@ -11,9 +11,11 @@ permissions:
 
 env:
   NSH_VERSION: v0.9.0
+  CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_RUNNER_LTO: "false"
   CARGO_PROFILE_RUNNER_OPT_LEVEL: "1"
   CARGO_PROFILE_RUNNER_CODEGEN_UNITS: "16"
+  CARGO_PROFILE_RUNNER_DEBUG: "false"
   CARGO_PROFILE_RUNNER_STRIP: "none"
 
 jobs:
@@ -24,24 +26,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Cache Cargo registry
+      - name: Compute cache version
+        id: toolchain
+        run: |
+          set -euo pipefail
+          RUSTC=$(rustc -vV | shasum -a 256 | cut -d' ' -f1)
+          echo "rustc=$RUSTC" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Cargo registry and Legado engine
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             ~/.cache/quire-legado
-          key: ${{ runner.os }}-cargo-${{ hashFiles('nsh.lock', 'ext/quire-legado/Cargo.lock') }}
+          key: ios26-cargo-v1-${{ runner.os }}-${{ env.NSH_VERSION }}-${{ hashFiles('nsh.lock', 'ext/quire-legado/Cargo.lock', 'ext/quire-legado/build.rs') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ios26-cargo-v1-${{ runner.os }}-${{ env.NSH_VERSION }}-
 
-      - name: Restore iOS Rust target cache
-        uses: actions/cache/restore@v4
+      - name: Cache iOS Rust build
+        uses: actions/cache@v4
         with:
-          path: target
-          key: macos26-rust-${{ hashFiles('nsh.lock', 'ext/quire-legado/Cargo.lock') }}
+          path: |
+            target
+            .nsh/rust/target
+          key: ios26-rust-v1-${{ runner.os }}-${{ env.NSH_VERSION }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('nsh.lock', 'ext/quire-legado/Cargo.lock') }}
           restore-keys: |
-            macos26-rust-
+            ios26-rust-v1-${{ runner.os }}-${{ env.NSH_VERSION }}-${{ steps.toolchain.outputs.rustc }}-
 
       - name: Show Xcode and SDK
         run: |
