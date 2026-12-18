@@ -10,6 +10,7 @@ import { decodeBytes, fromBase64, toBase64 } from "./text";
 import { parseTxt } from "./txt";
 import {
   DEFAULT_SETTINGS,
+  DEFAULT_SHELF_VIEW,
   type BookContent,
   type BookCover,
   type BookFormat,
@@ -21,10 +22,12 @@ import {
   type ReaderSettings,
   type ReaderTheme,
   type ReadingProgress,
+  type ShelfView,
 } from "./types";
 
 const INDEX_KEY = "quire.index";
 const SETTINGS_KEY = "quire.settings";
+const SHELF_VIEW_KEY = "quire.shelf.view";
 const BOOK_PREFIX = "quire.book.";
 const PROGRESS_PREFIX = "quire.progress.";
 const COVER_CACHE_PREFIX = "quire.cover.";
@@ -459,6 +462,26 @@ async function readImage(id: string, key: string, mime: string): Promise<string>
     }
   }
   return (await Storage.getItem(contentKey(id, `img.${key}`))) ?? "";
+}
+
+export async function loadShelfView(): Promise<ShelfView> {
+  const raw = await Storage.getItem(SHELF_VIEW_KEY);
+  if (!raw) return { ...DEFAULT_SHELF_VIEW };
+  try {
+    const parsed = JSON.parse(raw) as Partial<ShelfView>;
+    const layout = parsed.layout === "list" ? "list" : "grid";
+    const sort =
+      parsed.sort === "title" || parsed.sort === "author" || parsed.sort === "manual"
+        ? parsed.sort
+        : "recent";
+    return { layout, sort };
+  } catch {
+    return { ...DEFAULT_SHELF_VIEW };
+  }
+}
+
+export async function saveShelfView(view: ShelfView): Promise<void> {
+  await Storage.setItem(SHELF_VIEW_KEY, JSON.stringify(view));
 }
 
 export async function loadSettings(): Promise<ReaderSettings> {

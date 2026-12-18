@@ -122,10 +122,10 @@ test("syncs a local shelf to WebDAV and is a no-op on the second pass", async ()
   // Back up one book by hand from the shelf menu.
   await app.press("id:sync-back");
   await app.waitFor("id:library");
-  expect(app.texts().join("\n")).toContain("仅本机");
+  expect(app.accessibility("id:book-state-seed1")?.label).toBe("仅本机");
   await app.rightClick("id:book-seed1");
   await app.press("text:备份到云端");
-  await app.waitFor("text:本机·云");
+  await app.waitFor("label:本机·云");
   expect(Array.from(files.keys()).some((name) => name.startsWith("blob-"))).toBe(true);
   const backedUp = JSON.parse(app.storage()["quire.index"] ?? "[]") as {
     hash?: string;
@@ -151,7 +151,7 @@ test("syncs a local shelf to WebDAV and is a no-op on the second pass", async ()
   await app.waitFor("id:library");
   await app.rightClick("id:book-seed1");
   await app.press("text:释放本机内容");
-  await app.waitFor("text:云端");
+  await app.waitFor("label:云端");
   const released = JSON.parse(app.storage()["quire.index"] ?? "[]") as {
     local?: boolean;
     cloud?: boolean;

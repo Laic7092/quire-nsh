@@ -73,13 +73,18 @@ test("imports an EPUB and reads its chapters", async () => {
   await app.waitFor("id:library");
   app.onPick(() => [{ name: "星海拾遗.epub", data: bytesOf(SAMPLE_EPUB_BASE64) }]);
   await app.press("id:import");
-  await app.waitFor("text:星海拾遗");
-  expect(screen(app)).toContain("林晚");
   const index = JSON.parse(app.storage()["quire.index"] ?? "[]") as { id: string }[];
+  await app.waitFor(`id:book-${index[0].id}`);
   await app.waitFor(`id:cover-${index[0].id}`);
   expect(app.layout(`id:cover-${index[0].id}`)?.width).toBeGreaterThan(10);
+  expect(app.layout(`id:cover-${index[0].id}`)?.height).toBeGreaterThan(10);
 
-  await app.press("text:星海拾遗");
+  // The list shows the author; the imported book can be opened by its cell.
+  await app.press("id:shelf-display");
+  await app.press("id:shelf-layout-list");
+  await app.waitFor("id:library-list");
+  expect(screen(app)).toContain("林晚");
+  await app.press(`id:book-${index[0].id}`);
   await app.waitFor("id:reader");
   const text = screen(app);
   expect(text).toContain("他推开门");
@@ -131,9 +136,10 @@ function seededStorage(): Record<string, string> {
 test("opens where it was left, saves progress and settings", async () => {
   const app = await open("./App.tsx", { storage: seededStorage() });
   await app.waitFor("id:library");
-  expect(screen(app)).toContain("旧书");
+  await app.waitFor("id:book-seed1");
+  expect(app.accessibility("id:book-seed1")?.label).toBe("打开《旧书》");
 
-  await app.press("text:旧书");
+  await app.press("id:book-seed1");
   await app.waitFor("id:reader");
   expect(screen(app)).toContain("第 3 章");
 

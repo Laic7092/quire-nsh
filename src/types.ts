@@ -95,6 +95,22 @@ export interface ReadingProgress {
 
 export type ReaderTheme = "light" | "sepia" | "dark";
 
+/** How the shelf lays its books out. */
+export type ShelfLayout = "grid" | "list";
+
+/** What order the shelf shows its books in. */
+export type ShelfSort = "recent" | "title" | "author" | "manual";
+
+export interface ShelfView {
+  layout: ShelfLayout;
+  sort: ShelfSort;
+}
+
+export const DEFAULT_SHELF_VIEW: ShelfView = {
+  layout: "grid",
+  sort: "recent",
+};
+
 /** Seamless scrolling from chapter to chapter, or one page at a time. */
 export type ReaderMode = "scroll" | "paged";
 

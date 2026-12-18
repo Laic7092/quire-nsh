@@ -29,18 +29,22 @@ import {
   loadLibrary,
   loadProgress,
   loadSettings,
+  loadShelfView,
   releaseContent,
   saveLibrary,
   saveProgress,
   saveSettings,
+  saveShelfView,
   deleteContent,
 } from "./src/store";
 import {
   DEFAULT_SETTINGS,
+  DEFAULT_SHELF_VIEW,
   type BookMeta,
   type BookText,
   type ReaderSettings,
   type ReadingProgress,
+  type ShelfView,
 } from "./src/types";
 
 interface ReaderState {
@@ -51,10 +55,6 @@ interface ReaderState {
 }
 
 type Route = { name: "library" } | { name: "reader"; id: string } | { name: "sync" };
-
-function sortBooks(books: BookMeta[]): BookMeta[] {
-  return [...books].sort((a, b) => (b.openedAt || b.addedAt) - (a.openedAt || a.addedAt));
-}
 
 /** Errors are the platform's alert: UIAlertController, a Material dialog, a desktop one. */
 function reportError(message: string) {
@@ -81,6 +81,7 @@ function App() {
   const nav = createNavStack<Route>([{ name: "library" }]);
   const books = signal<BookMeta[]>([]);
   const settings = signal<ReaderSettings>({ ...DEFAULT_SETTINGS });
+  const shelfView = signal<ShelfView>({ ...DEFAULT_SHELF_VIEW });
   const readerState = signal<ReaderState | null>(null);
   const busy = signal<string | null>(null);
   const sync = signal<SyncStore>(defaultSyncStore());
@@ -106,14 +107,16 @@ function App() {
 
   const boot = resource(
     async () => {
-      const [list, storedSettings, storedSync] = await Promise.all([
+      const [list, storedSettings, storedSync, storedShelfView] = await Promise.all([
         loadLibrary(),
         loadSettings(),
         loadSyncStore(),
+        loadShelfView(),
       ]);
-      books.set(sortBooks(list));
+      books.set(list);
       settings.set(storedSettings);
       sync.set(storedSync);
+      shelfView.set(storedShelfView);
       return true;
     },
     { initialValue: false },
@@ -133,7 +136,7 @@ function App() {
     }
 
     if (added.length > 0) {
-      const list = sortBooks([...added, ...books()]);
+      const list = [...added, ...books()];
       books.set(list);
       try {
         await saveLibrary(list);
@@ -269,7 +272,7 @@ function App() {
       nav.push({ name: "reader", id: book.id });
       openingReader = false;
 
-      const list = sortBooks(books().map((item) => (item.id === book.id ? meta : item)));
+      const list = books().map((item) => (item.id === book.id ? meta : item));
       books.set(list);
       void saveLibrary(list);
     } catch (e) {
@@ -288,10 +291,8 @@ function App() {
     const state = readerState();
     if (state) {
       const percent = lastProgress?.percent ?? state.meta.percent;
-      const list = sortBooks(
-        books().map((item) =>
-          item.id === state.meta.id ? { ...item, percent, openedAt: Date.now() } : item,
-        ),
+      const list = books().map((item) =>
+        item.id === state.meta.id ? { ...item, percent, openedAt: Date.now() } : item,
       );
       books.set(list);
       void saveLibrary(list);
@@ -369,7 +370,7 @@ function App() {
     try {
       const current = books().find((item) => item.id === book.id) ?? book;
       const next = await backupBookContent(current, config);
-      const list = sortBooks(books().map((item) => (item.id === next.id ? next : item)));
+      const list = books().map((item) => (item.id === next.id ? next : item));
       books.set(list);
       await saveLibrary(list);
       const state = sync();
@@ -395,10 +396,8 @@ function App() {
     busy.set("正在释放…");
     try {
       await releaseContent(current.id);
-      const list = sortBooks(
-        books().map((item) =>
-          item.id === current.id ? { ...item, local: false } : item,
-        ),
+      const list = books().map((item) =>
+        item.id === current.id ? { ...item, local: false } : item,
       );
       books.set(list);
       await saveLibrary(list);
@@ -412,6 +411,11 @@ function App() {
       reportError(messageOf(e));
     }
     busy.set(null);
+  }
+
+  function handleShelfView(next: ShelfView) {
+    shelfView.set(next);
+    void saveShelfView(next).catch((error) => reportError(messageOf(error)));
   }
 
   async function handleSync() {
@@ -453,7 +457,7 @@ function App() {
         shouldStop: () => stopSyncRequested,
       });
 
-      const list = sortBooks(outcome.books);
+      const list = outcome.books;
       books.set(list);
       await saveLibrary(list);
       for (const [id, place] of Object.entries(outcome.progress)) {
@@ -538,6 +542,8 @@ function App() {
               return (
                 <Library
                   books={books}
+                  view={shelfView}
+                  onChangeView={handleShelfView}
                   onOpen={handleOpen}
                   onImport={handleImport}
                   onSync={() => nav.push({ name: "sync" })}
