@@ -74,6 +74,14 @@ export interface BookMeta {
   percent: number;
   /** The cover on the shelf, when the book has one. */
   cover?: BookCover;
+  /** SHA-256 of the synced content pack; absent until the book is synced. */
+  hash?: string;
+  /** Size of the content pack in bytes. */
+  bytes?: number;
+  /** Whether the content files are on this device; absent on old rows means yes. */
+  local?: boolean;
+  /** Whether the content pack is on the WebDAV server. */
+  cloud?: boolean;
 }
 
 export interface ReadingProgress {

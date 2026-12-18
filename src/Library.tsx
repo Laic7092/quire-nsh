@@ -1,10 +1,12 @@
 // The shelf: a grid of covers with what is known of each book, and a way to
 // bring more in.
 
-import { computed, effect, Image, List, platform, signal, Text, token, View, windowSize, type Accessor } from "nsh";
+import { computed, effect, Image, List, platform, signal, Text, token, View, windowSize, type Accessor, type ImageAsset } from "nsh";
 import { ContextMenu, MenuItem, NavPage } from "nsh/base";
 import plusIcon from "./icons/plus.svg";
+import syncIcon from "./icons/sync.svg";
 import { loadCover } from "./store";
+import { hasCloudCopy } from "./sync";
 import { coverColor, formatPercent } from "./theme";
 import type { BookMeta } from "./types";
 
@@ -12,9 +14,18 @@ export interface LibraryProps {
   books: Accessor<BookMeta[]>;
   onOpen: (book: BookMeta) => void;
   onImport: () => void;
+  onSync: () => void;
   onDelete: (book: BookMeta) => void;
+  onBackup: (book: BookMeta) => void;
+  onRelease: (book: BookMeta) => void;
   /** Files dropped on the shelf (a desktop drag, an iPad drag from Files). */
   onDrop: (items: { name: string; file?: File; uri?: string }[]) => void;
+}
+
+function bookState(book: BookMeta): string {
+  const local = book.local !== false;
+  if (local) return hasCloudCopy(book) ? "本机·云" : "仅本机";
+  return hasCloudCopy(book) ? "云端" : "无正文";
 }
 
 function fileName(uri: string): string {
@@ -25,19 +36,24 @@ function fileName(uri: string): string {
   }
 }
 
-function ImportAction(props: { onPress: () => void; testID?: string }) {
+function HeaderAction(props: {
+  icon: ImageAsset;
+  label: string;
+  onPress: () => void;
+  testID?: string;
+}) {
   return (
     <View
       testID={props.testID}
       role="button"
-      accessibilityLabel="导入书籍"
+      accessibilityLabel={props.label}
       onPress={props.onPress}
       hitSlop={8}
       class="items-center justify-center active:opacity-55"
       style={{ width: 36, height: 36, borderRadius: 18 }}
     >
       <Image
-        src={plusIcon}
+        src={props.icon}
         accessibilityElementsHidden
         style={{ width: 22, height: 22, tintColor: token("primary") }}
         fadeDuration={0}
@@ -86,17 +102,31 @@ export function Library(props: LibraryProps) {
       headerLargeTitle
       headerRight={
         platform.os === "ios" || platform.os === "android" ? (
-          <ImportAction testID="import" onPress={props.onImport} />
+          <View class="flex-row items-center gap-1">
+            <HeaderAction
+              testID="sync-open"
+              icon={syncIcon}
+              label="同步与备份"
+              onPress={props.onSync}
+            />
+            <HeaderAction testID="import" icon={plusIcon} label="导入书籍" onPress={props.onImport} />
+          </View>
         ) : undefined
       }
       header={
         platform.os === "ios" || platform.os === "android" ? undefined : (
-          <View class="flex-row items-center gap-3 border-b border-border px-5 py-3">
+          <View class="flex-row items-center gap-2 border-b border-border px-5 py-3">
             <View class="flex-1">
               <Text class="text-xl font-semibold text-foreground">书架</Text>
               <Text class="text-xs text-muted-foreground">{summary()}</Text>
             </View>
-            <ImportAction testID="import" onPress={props.onImport} />
+            <HeaderAction
+              testID="sync-open"
+              icon={syncIcon}
+              label="同步与备份"
+              onPress={props.onSync}
+            />
+            <HeaderAction testID="import" icon={plusIcon} label="导入书籍" onPress={props.onImport} />
           </View>
         )
       }
@@ -139,10 +169,17 @@ export function Library(props: LibraryProps) {
             <View class="relative p-2">
               <ContextMenu
                 items={[
+                  ...(book().local !== false && !hasCloudCopy(book())
+                    ? [{ id: "backup", label: "备份到云端" }]
+                    : book().local !== false && hasCloudCopy(book())
+                      ? [{ id: "release", label: "释放本机内容" }]
+                      : []),
                   { id: "delete", label: "删除", icon: "trash", destructive: true },
                 ]}
                 onSelect={(event) => {
-                  if (event.id === "delete") props.onDelete(book());
+                  if (event.id === "backup") props.onBackup(book());
+                  else if (event.id === "release") props.onRelease(book());
+                  else if (event.id === "delete") props.onDelete(book());
                 }}
                 popupClass="min-w-40 rounded-xl border border-border bg-card p-1 shadow-lg"
                 trigger={
@@ -154,7 +191,7 @@ export function Library(props: LibraryProps) {
                     class="gap-2 active:opacity-75"
                   >
                     <View
-                      class="w-full items-center justify-center overflow-hidden"
+                      class="relative w-full items-center justify-center overflow-hidden"
                       style={{
                         aspectRatio: 3 / 4,
                         backgroundColor: coverColor(book().title),
@@ -184,6 +221,13 @@ export function Library(props: LibraryProps) {
                           backgroundColor: "#ffffffcc",
                         }}
                       />
+                      <View
+                        testID={`book-state-${book().id}`}
+                        class="absolute right-1 top-1 rounded-full px-1.5"
+                        style={{ backgroundColor: "rgba(0,0,0,0.48)", paddingVertical: 2 }}
+                      >
+                        <Text style={{ fontSize: 10, color: "#ffffff" }}>{bookState(book())}</Text>
+                      </View>
                     </View>
                     <View class="px-0.5">
                       <Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 2 }}>
@@ -197,6 +241,22 @@ export function Library(props: LibraryProps) {
                   </View>
                 }
               >
+                <If when={book().local !== false && !hasCloudCopy(book())}>
+                  <MenuItem
+                    onSelect={() => props.onBackup(book())}
+                    class="rounded-lg px-3 py-2 active:bg-muted"
+                  >
+                    <Text class="text-sm">备份到云端</Text>
+                  </MenuItem>
+                </If>
+                <If when={book().local !== false && hasCloudCopy(book())}>
+                  <MenuItem
+                    onSelect={() => props.onRelease(book())}
+                    class="rounded-lg px-3 py-2 active:bg-muted"
+                  >
+                    <Text class="text-sm">释放本机内容</Text>
+                  </MenuItem>
+                </If>
                 <MenuItem
                   destructive
                   onSelect={() => props.onDelete(book())}

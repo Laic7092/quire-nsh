@@ -35,6 +35,9 @@
     }
   },
   "capabilities": {
+    "network": {
+      "hosts": ["*"]
+    },
     "picker": true,
     "statusBar": true,
     "openUrl": { "schemes": ["http", "https", "mailto"] },

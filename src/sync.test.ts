@@ -1,0 +1,156 @@
+import { expect, test } from "nsh/test";
+import {
+  mergeCatalogs,
+  packBook,
+  parseCatalog,
+  sha256Hex,
+  unpackBook,
+  type SyncCatalog,
+} from "./sync";
+import { DEFAULT_SETTINGS, type BookContent, type BookMeta } from "./types";
+
+const BOOK: BookContent = {
+  title: "拆开的书",
+  author: "某人",
+  format: "epub",
+  chapters: [
+    { title: "一", html: '<p>一</p><img src="quire-img:k1">', src: "a.xhtml" },
+    { title: "二", html: "<p>二</p>" },
+  ],
+  toc: [{ title: "一", chapter: 0 }],
+  images: [{ key: "k1", mime: "image/png", data: new Uint8Array([1, 2, 3, 4]) }],
+  cover: { key: "k1", mime: "image/png", data: new Uint8Array([1, 2, 3, 4]) },
+};
+
+function book(id: string, addedAt: number, extra: Partial<BookMeta> = {}): BookMeta {
+  return {
+    id,
+    title: `书 ${id}`,
+    author: "",
+    format: "txt",
+    chapters: 2,
+    addedAt,
+    openedAt: 0,
+    percent: 0,
+    ...extra,
+  };
+}
+
+function catalog(patch: Partial<SyncCatalog> = {}): SyncCatalog {
+  return {
+    version: 1,
+    updated: 0,
+    shelf: [],
+    progress: [],
+    removed: {},
+    settings: { ...DEFAULT_SETTINGS },
+    settingsUpdatedAt: 0,
+    ...patch,
+  };
+}
+
+test("packs and unpacks a book, hash stable", async () => {
+  const bytes = packBook(BOOK);
+  const hash = await sha256Hex(bytes);
+  expect(await sha256Hex(packBook(BOOK))).toBe(hash);
+  const back = unpackBook(bytes);
+  expect(back?.title).toBe("拆开的书");
+  expect(back?.chapters[0].html).toContain("quire-img:k1");
+  expect(back?.chapters[1].html).toBe("<p>二</p>");
+  expect(Array.from(back?.images?.[0].data ?? [])).toEqual([1, 2, 3, 4]);
+  expect(Array.from(back?.cover?.data ?? [])).toEqual([1, 2, 3, 4]);
+});
+
+test("hashes bytes as SHA-256", async () => {
+  const hash = await sha256Hex(new TextEncoder().encode("abc"));
+  expect(hash).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+});
+
+test("merges the shelf, progress, settings and tombstones", () => {
+  const local = catalog({
+    shelf: [
+      book("a", 100),
+      book("b", 200, { percent: 10 }),
+    ],
+    progress: [
+      { id: "a", chapter: 1, fraction: 0.2, percent: 20, updatedAt: 500 },
+      { id: "b", chapter: 0, fraction: 0.5, percent: 10, updatedAt: 600 },
+    ],
+    removed: { gone1: 900 },
+    settings: { ...DEFAULT_SETTINGS, fontSize: 20 },
+    settingsUpdatedAt: 1000,
+  });
+  const remote = catalog({
+    shelf: [
+      book("a", 100, { hash: "ha", bytes: 111 }),
+      book("c", 300, { hash: "hc", bytes: 222 }),
+      book("gone1", 100),
+    ],
+    progress: [
+      { id: "a", chapter: 2, fraction: 0.4, percent: 40, updatedAt: 700 },
+      { id: "b", chapter: 0, fraction: 0.1, percent: 5, updatedAt: 400 },
+      { id: "c", chapter: 1, fraction: 0.5, percent: 50, updatedAt: 800 },
+    ],
+    removed: { gone2: 950 },
+    settings: { ...DEFAULT_SETTINGS, fontSize: 24 },
+    settingsUpdatedAt: 1200,
+  });
+
+  const merged = mergeCatalogs(local, remote);
+  expect(merged.books.map((row) => row.id)).toEqual(["a", "b", "c"]);
+  expect(merged.added).toBe(1);
+  expect(merged.books[0].hash).toBe("ha");
+  expect(merged.books[0].bytes).toBe(111);
+  expect(merged.books[0].percent).toBe(40);
+  expect(merged.books[1].percent).toBe(10);
+  expect(merged.books[2].percent).toBe(50);
+  expect(merged.removed).toEqual({ gone1: 900, gone2: 950 });
+  expect(merged.progress.a.updatedAt).toBe(700);
+  expect(merged.progress.b.updatedAt).toBe(600);
+  expect(merged.places).toBe(2);
+  expect(merged.settings.fontSize).toBe(24);
+  expect(merged.settingsUpdatedAt).toBe(1200);
+});
+
+test("a removal newer than the book keeps it off the shelf", () => {
+  const local = catalog({
+    shelf: [book("a", 100)],
+    removed: { b: 500 },
+  });
+  const remote = catalog({
+    shelf: [book("b", 300), book("c", 400)],
+    removed: { a: 600 },
+  });
+  const merged = mergeCatalogs(local, remote);
+  expect(merged.books.map((row) => row.id)).toEqual(["c"]);
+});
+
+test("a book put back after its removal stays", () => {
+  const local = catalog({
+    shelf: [book("a", 800)],
+    removed: { a: 500 },
+  });
+  const merged = mergeCatalogs(local, null);
+  expect(merged.books.map((row) => row.id)).toEqual(["a"]);
+  expect(merged.removed).toEqual({});
+});
+
+test("parses a catalog and rejects malformed JSON", () => {
+  expect(parseCatalog("not json")).toBeNull();
+  expect(parseCatalog(null)).toBeNull();
+  const parsed = parseCatalog(
+    JSON.stringify({
+      version: 1,
+      updated: 10,
+      shelf: [book("a", 1, { cover: { key: "k", mime: "image/png" } })],
+      progress: [{ id: "a", chapter: 0, fraction: 0.5, percent: 50, updatedAt: 3 }],
+      removed: {},
+      settings: { fontSize: 99, mode: "weird" },
+      settingsUpdatedAt: 7,
+    }),
+  );
+  expect(parsed?.shelf[0].id).toBe("a");
+  expect(parsed?.settings.fontSize).toBe(30);
+  expect(parsed?.settings.mode).toBe(DEFAULT_SETTINGS.mode);
+  expect(parsed?.settingsUpdatedAt).toBe(7);
+});

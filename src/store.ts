@@ -6,13 +6,14 @@
 import { colorScheme, Storage } from "nsh";
 import { mkdir, readFile, readdir, rmdir, unlink, writeFile } from "fs/promises";
 import { parseEpub } from "./epub";
-import { decodeBytes, toBase64 } from "./text";
+import { decodeBytes, fromBase64, toBase64 } from "./text";
 import { parseTxt } from "./txt";
 import {
   DEFAULT_SETTINGS,
   type BookContent,
   type BookCover,
   type BookFormat,
+  type BookImage,
   type BookMeta,
   type BookText,
   type PageAnimation,
@@ -26,6 +27,7 @@ const INDEX_KEY = "quire.index";
 const SETTINGS_KEY = "quire.settings";
 const BOOK_PREFIX = "quire.book.";
 const PROGRESS_PREFIX = "quire.progress.";
+const COVER_CACHE_PREFIX = "quire.cover.";
 
 interface StoredImage {
   key: string;
@@ -207,14 +209,17 @@ export async function loadBook(id: string): Promise<BookText | null> {
 /** A book's cover as a data URL, or null when it has none. */
 export async function loadCover(id: string): Promise<string | null> {
   const book = open.get(id) ?? (await loadBook(id));
-  if (!book?.cover) return null;
-  const cacheKey = `${id}:${book.cover.key}`;
-  let url = images.get(cacheKey);
-  if (url === undefined) {
-    url = await readImage(id, book.cover.key, book.cover.mime);
-    images.set(cacheKey, url);
+  if (book?.cover) {
+    const cacheKey = `${id}:${book.cover.key}`;
+    let url = images.get(cacheKey);
+    if (url === undefined) {
+      url = await readImage(id, book.cover.key, book.cover.mime);
+      images.set(cacheKey, url);
+    }
+    if (url) return url;
   }
-  return url || null;
+  // A cloud book has no content here yet: its cover came down on its own.
+  return (await Storage.getItem(COVER_CACHE_PREFIX + id)) || null;
 }
 
 /** One chapter's HTML, with its images as data URLs. */
@@ -232,9 +237,7 @@ export async function loadChapter(id: string, index: number): Promise<string> {
   return resolveImages(id, html, book?.imageTypes ?? {});
 }
 
-export async function deleteContent(id: string): Promise<void> {
-  await loadBook(id).catch(() => null);
-  const book = open.get(id);
+async function removeContentFiles(id: string, book: BookText | undefined): Promise<void> {
   const dir = bookDir(id);
   if (dir) {
     await removeDir(dir);
@@ -250,13 +253,27 @@ export async function deleteContent(id: string): Promise<void> {
   }
   await Storage.removeItem(contentKey(id, "meta"));
   await Storage.removeItem(BOOK_PREFIX + id);
-  await Storage.removeItem(PROGRESS_PREFIX + id);
 
   open.delete(id);
   legacy.delete(id);
   for (const key of Array.from(images.keys())) {
     if (key.startsWith(`${id}:`)) images.delete(key);
   }
+}
+
+export async function deleteContent(id: string): Promise<void> {
+  await loadBook(id).catch(() => null);
+  await removeContentFiles(id, open.get(id));
+  await Storage.removeItem(PROGRESS_PREFIX + id);
+  await Storage.removeItem(COVER_CACHE_PREFIX + id);
+}
+
+/** Removes the book's files from this device, keeping progress and cover. */
+export async function releaseContent(id: string): Promise<void> {
+  const cover = await readCoverBytes(id).catch(() => null);
+  if (cover) await saveCachedCover(id, cover.mime, cover.bytes);
+  await loadBook(id).catch(() => null);
+  await removeContentFiles(id, open.get(id));
 }
 
 function parseBookText(raw: string): BookText | null {
@@ -321,6 +338,114 @@ async function resolveImages(
     html = html.split(`quire-img:${key}`).join(url);
   }
   return html;
+}
+
+async function readRawChapter(id: string, index: number): Promise<string> {
+  const dir = bookDir(id);
+  if (dir) {
+    const html = await tryReadFile(`${dir}/${index}.html`);
+    if (html !== null) return html;
+  }
+  return (await Storage.getItem(contentKey(id, `ch.${index}`))) ?? "";
+}
+
+async function readImageBytes(id: string, key: string, mime: string): Promise<Uint8Array | null> {
+  const old = legacy.get(id);
+  if (old) {
+    const image = old.images?.find((item) => item.key === key);
+    if (image) return image.data;
+    if (old.cover?.key === key) return old.cover.data;
+    return null;
+  }
+  const dir = bookDir(id);
+  if (dir) {
+    try {
+      return await readFile(`${dir}/img/${key}`);
+    } catch {
+      // fall back to the key-value copy
+    }
+  }
+  const stored = await Storage.getItem(contentKey(id, `img.${key}`));
+  if (!stored) return null;
+  const comma = stored.indexOf(",");
+  const encoded = stored.startsWith("data:") && comma >= 0 ? stored.slice(comma + 1) : stored;
+  try {
+    return fromBase64(encoded);
+  } catch {
+    return null;
+  }
+}
+
+/** The whole book as one value, for syncing it as a single content pack. */
+export async function exportBookContent(id: string): Promise<BookContent | null> {
+  const book = await loadBook(id);
+  if (!book) return null;
+  const old = legacy.get(id);
+  if (old) {
+    return {
+      ...old,
+      chapters: old.chapters.map((chapter) => ({ ...chapter })),
+      toc: [...(old.toc ?? [])],
+      ...(old.images ? { images: old.images.map((image) => ({ ...image })) } : {}),
+      ...(old.cover ? { cover: { ...old.cover } } : {}),
+    };
+  }
+
+  const chapters: BookContent["chapters"] = [];
+  for (let index = 0; index < book.chapters.length; index++) {
+    const info = book.chapters[index];
+    chapters.push({
+      title: info.title,
+      ...(info.src ? { src: info.src } : {}),
+      html: await readRawChapter(id, index),
+    });
+  }
+
+  const images: BookImage[] = [];
+  let cover: BookImage | undefined;
+  for (const [key, mime] of Object.entries(book.imageTypes)) {
+    const bytes = await readImageBytes(id, key, mime);
+    if (!bytes) continue;
+    const image: BookImage = { key, mime, data: bytes };
+    images.push(image);
+    if (book.cover?.key === key) cover = { key, mime: book.cover.mime, data: bytes };
+  }
+  if (book.cover && !cover) {
+    const bytes = await readImageBytes(id, book.cover.key, book.cover.mime);
+    if (bytes) {
+      cover = { key: book.cover.key, mime: book.cover.mime, data: bytes };
+      if (!images.some((image) => image.key === cover!.key)) images.push(cover);
+    }
+  }
+
+  return {
+    title: book.title,
+    author: book.author,
+    format: book.format,
+    chapters,
+    toc: book.toc,
+    images,
+    ...(cover ? { cover } : {}),
+  };
+}
+
+/** A local book's cover bytes, for uploading beside the catalog. */
+export async function readCoverBytes(
+  id: string,
+): Promise<{ mime: string; bytes: Uint8Array } | null> {
+  await loadBook(id).catch(() => null);
+  const old = legacy.get(id);
+  if (old?.cover) return { mime: old.cover.mime, bytes: old.cover.data };
+  const book = open.get(id);
+  if (!book?.cover) return null;
+  const bytes = await readImageBytes(id, book.cover.key, book.cover.mime);
+  if (!bytes) return null;
+  return { mime: book.cover.mime, bytes };
+}
+
+/** Keeps a cloud book's cover on this device until its content is downloaded. */
+export async function saveCachedCover(id: string, mime: string, bytes: Uint8Array): Promise<void> {
+  await Storage.setItem(COVER_CACHE_PREFIX + id, `data:${mime};base64,${toBase64(bytes)}`);
 }
 
 async function readImage(id: string, key: string, mime: string): Promise<string> {
@@ -448,6 +573,8 @@ export async function importBook(name: string, bytes: Uint8Array): Promise<BookM
     addedAt: Date.now(),
     openedAt: 0,
     percent: 0,
+    local: true,
+    cloud: false,
     ...(content.cover ? { cover: { key: content.cover.key, mime: content.cover.mime } } : {}),
   };
 }

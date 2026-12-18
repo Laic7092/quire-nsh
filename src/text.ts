@@ -141,6 +141,20 @@ export function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+/** Base64 back to bytes, with the runtime's own decoder where it has one. */
+export function fromBase64(text: string): Uint8Array {
+  const BufferCtor = (globalThis as {
+    Buffer?: {
+      from(value: string, encoding: string): Uint8Array;
+    };
+  }).Buffer;
+  if (BufferCtor) return new Uint8Array(BufferCtor.from(text, "base64"));
+  const binary = atob(text);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
 /** Reads an attribute out of a tag's text (`<a href="x">`). */
 export function attr(tag: string, name: string): string | null {
   const match = tag.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i"));
