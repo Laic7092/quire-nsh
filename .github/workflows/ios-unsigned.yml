@@ -15,6 +15,7 @@ env:
   # codegen unit so the iOS runner and native module build in seconds, not
   # minutes.
   CARGO_PROFILE_RUNNER_LTO: "false"
+  CARGO_PROFILE_RUNNER_OPT_LEVEL: "1"
   CARGO_PROFILE_RUNNER_CODEGEN_UNITS: "16"
   CARGO_PROFILE_RUNNER_STRIP: "none"
 
