@@ -19,7 +19,7 @@ env:
 jobs:
   build:
     name: Build unsigned .ipa
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -39,9 +39,15 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: target
-          key: macOS-rust-${{ hashFiles('nsh.lock', 'ext/quire-legado/Cargo.lock') }}
+          key: macos26-rust-${{ hashFiles('nsh.lock', 'ext/quire-legado/Cargo.lock') }}
           restore-keys: |
-            macOS-rust-
+            macos26-rust-
+
+      - name: Show Xcode and SDK
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
 
       - name: Install nsh
         run: |
@@ -58,6 +64,25 @@ jobs:
           set -euo pipefail
           # Without --sign, nsh builds an unsigned .app.
           nsh package --target ios --out "$RUNNER_TEMP/ios"
+
+      - name: Verify iOS 26 SDK
+        run: |
+          set -euo pipefail
+          PLIST=$(find "$RUNNER_TEMP/ios" -maxdepth 3 -name Info.plist | head -n 1)
+          if [ -z "$PLIST" ]; then
+            echo "No Info.plist produced by nsh package" >&2
+            find "$RUNNER_TEMP/ios" -maxdepth 3 >&2
+            exit 1
+          fi
+          SDK=$(/usr/libexec/PlistBuddy -c 'Print :DTSDKName' "$PLIST")
+          echo "Built with SDK: $SDK"
+          case "$SDK" in
+            iphoneos2[6-9]*|iphoneos[3-9]*) ;;
+            *)
+              echo "Expected an iOS 26+ SDK for Liquid Glass, got $SDK" >&2
+              exit 1
+              ;;
+          esac
 
       - name: Wrap into Payload/*.ipa
         run: |

@@ -7,6 +7,7 @@ import plusIcon from "../icons/plus.svg";
 import { PALETTES, SOFT_CONTROL_SURFACE, THEME_LABELS, type Palette } from "../theme";
 import type { PageAnimation, ReaderMode, ReaderSettings, ReaderTheme } from "../types";
 import { IconButton } from "../ui/IconButton";
+import { glassSurface, isApple } from "../ui/surface";
 import { TextButton } from "../ui/TextButton";
 
 const MODE_LABELS: { mode: ReaderMode; label: string }[] = [
@@ -112,7 +113,9 @@ function SettingCard(props: {
           color={p.foreground}
           onPress={props.onDecrease}
           size={30}
-          surface={{ backgroundColor: SOFT_CONTROL_SURFACE }}
+          surface={
+            isApple() ? glassSurface(true, p) : { backgroundColor: SOFT_CONTROL_SURFACE }
+          }
           testID={`${props.testIDPrefix}-smaller`}
         />
         <If
@@ -147,7 +150,9 @@ function SettingCard(props: {
           color={p.foreground}
           onPress={props.onIncrease}
           size={30}
-          surface={{ backgroundColor: SOFT_CONTROL_SURFACE }}
+          surface={
+            isApple() ? glassSurface(true, p) : { backgroundColor: SOFT_CONTROL_SURFACE }
+          }
           testID={`${props.testIDPrefix}-larger`}
         />
       </View>

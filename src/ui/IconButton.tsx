@@ -2,6 +2,7 @@
 // accessibility on every screen.
 
 import { Image, token, View, type ColorValue, type ImageAsset, type ViewStyle } from "nsh";
+import { glassSurface, isApple } from "./surface";
 
 export function IconButton(props: {
   icon: ImageAsset;
@@ -20,6 +21,16 @@ export function IconButton(props: {
   const iconSize = props.iconSize ?? (size < 36 ? 16 : size < 44 ? 18 : 22);
   const tone = props.tone ?? "plain";
   const primary = tone === "primary";
+  const apple = isApple();
+  const defaultSurface: ViewStyle | undefined =
+    props.surface ??
+    (apple
+      ? primary
+        ? { ...glassSurface(true), glassTintColor: token("primary") }
+        : glassSurface(true)
+      : primary
+        ? { backgroundColor: token("primary") }
+        : undefined);
   const iconColor =
     props.color ??
     (primary
@@ -41,8 +52,7 @@ export function IconButton(props: {
         height: size,
         borderRadius: size / 2,
         opacity: props.disabled ? 0.4 : 1,
-        ...(primary ? { backgroundColor: token("primary") } : null),
-        ...props.surface,
+        ...defaultSurface,
       }}
     >
       <Image

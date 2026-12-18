@@ -40,7 +40,7 @@ import { IconButton } from "./ui/IconButton";
 import { FullscreenDialog } from "./ui/Overlay";
 import { Page } from "./ui/Page";
 import { Sheet } from "./ui/Sheet";
-import { glassSurface, isMobile } from "./ui/surface";
+import { glassSurface, glassTintSurface, isMobile } from "./ui/surface";
 import { ReaderSettingsPanel } from "./reader/ReaderSettings";
 import { PagedReader } from "./Paged";
 import { SeamlessReader } from "./Seamless";
@@ -750,7 +750,7 @@ export function Reader(props: ReaderProps) {
                   color={palette().accentForeground}
                   onPress={addBookmark}
                   disabled={bookmarkHere()}
-                  surface={{ backgroundColor: palette().accent }}
+                  surface={glassTintSurface(palette().accent, true, palette())}
                 />
               </View>
 
@@ -911,7 +911,7 @@ export function Reader(props: ReaderProps) {
                 onPress={() => void runSearch()}
                 disabled={searching() || searchQuery().trim().length === 0}
                 size={40}
-                surface={{ backgroundColor: palette().accent }}
+                surface={glassTintSurface(palette().accent, true, palette())}
               />
             </View>
             <Text testID="search-summary" class="text-xs" style={{ color: palette().muted }}>
@@ -1019,7 +1019,7 @@ export function Reader(props: ReaderProps) {
                     noteOpen.set(false);
                     noteTarget.set(null);
                   }}
-                  surface={{ borderWidth: 1, borderColor: palette().border }}
+                  surface={glassSurface(true, palette())}
                 />
                 <IconButton
                   testID="note-save"
@@ -1028,7 +1028,7 @@ export function Reader(props: ReaderProps) {
                   color={palette().accentForeground}
                   onPress={saveNote}
                   disabled={noteDraft().trim().length === 0}
-                  surface={{ backgroundColor: palette().accent }}
+                  surface={glassTintSurface(palette().accent, true, palette())}
                 />
               </View>
             </View>
@@ -1075,7 +1075,7 @@ export function Reader(props: ReaderProps) {
                 label="关闭图片"
                 color="#ffffff"
                 onPress={() => preview.set(null)}
-                surface={{ backgroundColor: "rgba(255, 255, 255, 0.15)" }}
+                surface={glassSurface(true, PALETTES.dark)}
               />
             </View>
           </View>

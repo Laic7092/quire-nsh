@@ -1,6 +1,6 @@
 // Shared platform checks and the single source of truth for glass surfaces.
 
-import { platform, type ViewStyle } from "nsh";
+import { platform, type ColorValue, type ViewStyle } from "nsh";
 import type { Palette } from "../theme";
 
 export function isIOS(): boolean {
@@ -24,6 +24,16 @@ export function isApple(): boolean {
  * `backdropFilter` as the native blur fallback on systems before iOS 26.
  * Other platforms get the app's own translucent blur.
  */
+export function glassTintSurface(
+  tint: ColorValue,
+  interactive = true,
+  palette?: Palette,
+): ViewStyle {
+  const base = glassSurface(interactive, palette);
+  if (isApple()) return { ...base, glassTintColor: tint };
+  return { ...base, backgroundColor: tint, borderColor: tint };
+}
+
 export function glassSurface(interactive = false, palette?: Palette): ViewStyle {
   if (isIOS() || platform.os === "macos") {
     return {

@@ -2,6 +2,7 @@
 
 import { Text, View, type ColorValue } from "nsh";
 import { SOFT_CONTROL_SURFACE } from "../theme";
+import { glassSurface, isApple } from "./surface";
 
 export function TextButton(props: {
   label: string;
@@ -25,7 +26,7 @@ export function TextButton(props: {
         height: 32,
         paddingHorizontal: 8,
         borderRadius: 12,
-        backgroundColor: SOFT_CONTROL_SURFACE,
+        ...(isApple() ? glassSurface(true) : { backgroundColor: SOFT_CONTROL_SURFACE }),
         opacity: props.disabled ? 0.45 : 1,
       }}
     >

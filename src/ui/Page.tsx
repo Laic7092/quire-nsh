@@ -87,6 +87,7 @@ export function Page(props: {
       testID={props.testID}
       headerLargeTitle={props.largeTitle ?? true}
       headerVisible={props.headerVisible ?? true}
+      headerShadowVisible={false}
       ios={ios}
       headerRight={mobile ? props.actions : undefined}
       header={header}

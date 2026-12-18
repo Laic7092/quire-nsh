@@ -75,35 +75,35 @@ const STATS_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 2
 const TAB_ITEMS_IOS: TabBarItem[] = [
   {
     title: "书架",
-    icon: TabBarIcon({ symbol: "books.vertical" }),
-    selectedIcon: TabBarIcon({ symbol: "books.vertical.fill" }),
+    icon: <TabBarIcon symbol="books.vertical" />,
+    selectedIcon: <TabBarIcon symbol="books.vertical.fill" />,
   },
   {
     title: "发现",
-    icon: TabBarIcon({ symbol: "magnifyingglass" }),
-    selectedIcon: TabBarIcon({ symbol: "magnifyingglass" }),
+    icon: <TabBarIcon symbol="magnifyingglass" />,
+    selectedIcon: <TabBarIcon symbol="magnifyingglass" />,
   },
   {
     title: "统计",
-    icon: TabBarIcon({ symbol: "chart.bar.doc.horizontal" }),
-    selectedIcon: TabBarIcon({ symbol: "chart.bar.doc.horizontal" }),
+    icon: <TabBarIcon symbol="chart.bar.doc.horizontal" />,
+    selectedIcon: <TabBarIcon symbol="chart.bar.doc.horizontal" />,
   },
 ];
 const TAB_ITEMS_SVG: TabBarItem[] = [
   {
     title: "书架",
-    icon: TabBarIcon({ svg: SHELF_TAB_SVG }),
-    selectedIcon: TabBarIcon({ svg: SHELF_TAB_SVG }),
+    icon: <TabBarIcon svg={SHELF_TAB_SVG} />,
+    selectedIcon: <TabBarIcon svg={SHELF_TAB_SVG} />,
   },
   {
     title: "发现",
-    icon: TabBarIcon({ svg: DISCOVER_TAB_SVG }),
-    selectedIcon: TabBarIcon({ svg: DISCOVER_TAB_SVG }),
+    icon: <TabBarIcon svg={DISCOVER_TAB_SVG} />,
+    selectedIcon: <TabBarIcon svg={DISCOVER_TAB_SVG} />,
   },
   {
     title: "统计",
-    icon: TabBarIcon({ svg: STATS_TAB_SVG }),
-    selectedIcon: TabBarIcon({ svg: STATS_TAB_SVG }),
+    icon: <TabBarIcon svg={STATS_TAB_SVG} />,
+    selectedIcon: <TabBarIcon svg={STATS_TAB_SVG} />,
   },
 ];
 function tabItems(): TabBarItem[] {
@@ -629,12 +629,17 @@ function App() {
             );
             }}
           </NavStack>
-          <If when={mobile && tabsVisible()}>
+          <If when={mobile}>
             <TabBar
               items={tabItems()}
               selectedIndex={rootTab()}
               onChange={(event) => selectTab(event.index)}
-              class={platform.os === "android" ? "bg-background" : undefined}
+              hidden={!tabsVisible()}
+              class={
+                platform.os === "android"
+                  ? "absolute inset-x-0 bottom-0 bg-background"
+                  : "absolute inset-x-0 bottom-0"
+              }
             />
           </If>
         </View>
