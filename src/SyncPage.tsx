@@ -1,9 +1,22 @@
 // The sync page: where the cloud sync stands now and what it is doing, with
 // connection details in the same page but below the action.
 
-import { Image, platform, Scroll, signal, Text, token, View, type Accessor } from "nsh";
+import {
+  Image,
+  platform,
+  Scroll,
+  signal,
+  Text,
+  token,
+  View,
+  type Accessor,
+  type ImageAsset,
+} from "nsh";
 import { Input, NavPage, Switch } from "nsh/base";
 import backIcon from "./icons/back.svg";
+import cloudIcon from "./icons/cloud.svg";
+import stopIcon from "./icons/stop.svg";
+import syncIcon from "./icons/sync.svg";
 import {
   syncErrorMessage,
   type SyncConfig,
@@ -63,44 +76,46 @@ function Field(props: {
   );
 }
 
-function ActionButton(props: {
-  label: string;
+function IconAction(props: {
+  icon: ImageAsset;
+  accessibilityLabel: string;
   onPress: () => void;
   disabled?: boolean;
   testID?: string;
   primary?: boolean;
   small?: boolean;
 }) {
+  const size = props.small ? 32 : 44;
+  const iconSize = props.small ? 18 : 22;
   return (
     <View
       testID={props.testID}
       role="button"
-      accessibilityLabel={props.label}
+      accessibilityLabel={props.accessibilityLabel}
       disabled={props.disabled ?? false}
       onPress={props.onPress}
       hitSlop={props.small ? 8 : 0}
-      class={
-        props.primary
-          ? "items-center justify-center rounded-xl px-4 py-3 active:opacity-80"
-          : props.small
-            ? "items-center justify-center rounded-lg border border-border px-3 py-1.5 active:bg-muted"
-            : "items-center justify-center rounded-xl border border-border px-4 py-3 active:bg-muted"
-      }
-      style={
-        props.primary
-          ? {
-              backgroundColor: token("primary"),
-              opacity: props.disabled ? 0.45 : 1,
-            }
-          : { opacity: props.disabled ? 0.45 : 1 }
-      }
+      class="items-center justify-center active:opacity-80"
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        borderWidth: props.primary ? 0 : 1,
+        borderColor: token("border"),
+        backgroundColor: props.primary ? token("primary") : undefined,
+        opacity: props.disabled ? 0.45 : 1,
+      }}
     >
-      <Text
-        class={props.small ? "text-xs font-medium" : "text-sm font-medium"}
-        style={{ color: props.primary ? token("primary-foreground") : token("foreground") }}
-      >
-        {props.label}
-      </Text>
+      <Image
+        src={props.icon}
+        accessibilityElementsHidden
+        style={{
+          width: iconSize,
+          height: iconSize,
+          tintColor: props.primary ? token("primary-foreground") : token("foreground"),
+        }}
+        fadeDuration={0}
+      />
     </View>
   );
 }
@@ -207,22 +222,28 @@ export function SyncPage(props: SyncPageProps) {
                       }}
                     />
                   </View>
-                  <ActionButton
-                    testID="sync-stop"
-                    label={props.stopping() ? "正在停止…" : "停止"}
-                    disabled={props.stopping()}
-                    onPress={props.onStop}
-                  />
+                  <View class="items-center">
+                    <IconAction
+                      testID="sync-stop"
+                      icon={stopIcon}
+                      accessibilityLabel={props.stopping() ? "正在停止" : "停止同步"}
+                      disabled={props.stopping()}
+                      onPress={props.onStop}
+                    />
+                  </View>
                 </View>
               </If>
               <If when={!props.busy()}>
-                <ActionButton
-                  testID="sync-now"
-                  label="立即同步"
-                  primary
-                  disabled={!canSync}
-                  onPress={props.onSync}
-                />
+                <View class="items-center">
+                  <IconAction
+                    testID="sync-now"
+                    icon={syncIcon}
+                    accessibilityLabel="立即同步"
+                    primary
+                    disabled={!canSync}
+                    onPress={props.onSync}
+                  />
+                </View>
               </If>
             </View>
 
@@ -243,10 +264,11 @@ export function SyncPage(props: SyncPageProps) {
               <View class="gap-2.5 rounded-xl border border-border bg-card p-4">
                 <View class="flex-row items-center justify-between">
                   <Text class="text-sm font-medium text-foreground">云端位置</Text>
-                  <ActionButton
+                  <IconAction
                     testID="sync-test"
                     small
-                    label={testing() ? "测试中…" : "测试连接"}
+                    icon={cloudIcon}
+                    accessibilityLabel={testing() ? "正在测试连接" : "测试连接"}
                     disabled={
                       testing() ||
                       props.busy() ||

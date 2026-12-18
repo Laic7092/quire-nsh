@@ -269,6 +269,7 @@ export async function deleteContent(id: string): Promise<void> {
   await removeContentFiles(id, open.get(id));
   await Storage.removeItem(PROGRESS_PREFIX + id);
   await Storage.removeItem(COVER_CACHE_PREFIX + id);
+  await Storage.removeItem("quire.annotations." + id);
 }
 
 /** Removes the book's files from this device, keeping progress and cover. */

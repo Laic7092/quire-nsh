@@ -43,6 +43,12 @@ import {
   type PagedApi,
   type PositionReport,
 } from "./reading";
+import {
+  annotationSignature,
+  decorateDocument,
+  type BookAnnotation,
+  type SelectionInfo,
+} from "./annotations";
 import type { Palette } from "./theme";
 import type { BookFormat, ChapterInfo, ReaderSettings } from "./types";
 
@@ -57,9 +63,14 @@ export interface PagedProps {
   jump: Accessor<JumpRequest>;
   settings: Accessor<ReaderSettings>;
   palette: Accessor<Palette>;
+  annotations: Accessor<BookAnnotation[]>;
+  annotationRevision: Accessor<number>;
   onPosition: (position: PositionReport) => void;
   onLink: (chapter: number) => void;
   onImage: (image: { src: string; alt?: string }) => void;
+  onSelection: (selection: SelectionInfo) => void;
+  onHighlight: (chapter: number) => void;
+  onNote: (chapter: number) => void;
   /** A swipe or a scroll turned the page: hide the chrome. */
   onTurn: () => void;
   register: (api: PagedApi | null) => void;
@@ -214,6 +225,7 @@ export function PagedReader(props: PagedProps) {
   let lastSentChapter = -1;
   let lastSentFraction = -1;
   let lastMetrics = "";
+  let lastAnnotationRevision = props.annotationRevision();
   let interacting = false;
   let scrolling = false;
   let deferredSync = false;
@@ -398,7 +410,7 @@ export function PagedReader(props: PagedProps) {
     height: number,
     settings: ReaderSettings,
   ): string {
-    return `${index}|${raw.length}|${width}|${height}|${settings.fontSize}|${settings.lineHeight}|${settings.pageMargin}|${settings.paragraphSpacing}`;
+    return `${index}|${raw.length}|${width}|${height}|${settings.fontSize}|${settings.lineHeight}|${settings.pageMargin}|${settings.paragraphSpacing}|${annotationSignature(props.annotations(), index)}`;
   }
 
   function resetWindow() {
@@ -691,8 +703,12 @@ export function PagedReader(props: PagedProps) {
 
     let document: TextViewDocument;
     try {
-      document = TextView.parseHtml(
-        chapterHtml(props.format, props.chapters[index]?.title ?? "", raw),
+      document = decorateDocument(
+        TextView.parseHtml(
+          chapterHtml(props.format, props.chapters[index]?.title ?? "", raw),
+        ),
+        props.annotations(),
+        index,
       );
     } catch {
       document = { blocks: [] };
@@ -772,6 +788,26 @@ export function PagedReader(props: PagedProps) {
         restore = {
           chapter: chapter(),
           fraction: lastSentFraction >= 0 ? lastSentFraction : 0,
+        };
+      }
+      resetWindow();
+      ensureNeighbors();
+    });
+  });
+
+  // Highlights or notes changed: decorate and paginate again around the
+  // current page without moving the reader.
+  effect(() => {
+    const revision = props.annotationRevision();
+    if (revision === lastAnnotationRevision) return;
+    lastAnnotationRevision = revision;
+    untracked(() => {
+      const old = entries()[entryIndex()];
+      if (old) {
+        const total = Math.max(1, old.layout.pages.length);
+        restore = {
+          chapter: old.chapter,
+          fraction: total > 1 ? old.pageIndex / (total - 1) : 0,
         };
       }
       resetWindow();
@@ -1171,6 +1207,23 @@ export function PagedReader(props: PagedProps) {
                   <View
                     testID={item().index === entryIndex() ? "page-text" : undefined}
                     selectable
+                    selectionMenu={[
+                      {
+                        label: "高亮",
+                        onSelect: () => props.onHighlight(item().entry.chapter),
+                      },
+                      {
+                        label: "笔记",
+                        onSelect: () => props.onNote(item().entry.chapter),
+                      },
+                    ]}
+                    onSelectionChange={(event) =>
+                      props.onSelection({
+                        chapter: item().entry.chapter,
+                        text: event.text,
+                        start: event.start ?? null,
+                      })
+                    }
                     style={{
                       position: "absolute",
                       left: sideMargin(),

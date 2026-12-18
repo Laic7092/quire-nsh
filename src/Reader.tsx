@@ -21,14 +21,27 @@ import {
   type ImageAsset,
   type ViewStyle,
 } from "nsh";
-import { Dialog, NavPage } from "nsh/base";
+import { Dialog, Input, NavPage, TextView } from "nsh/base";
+import bookmarkIcon from "./icons/bookmark.svg";
+import checkIcon from "./icons/check.svg";
 import closeIcon from "./icons/close.svg";
 import backIcon from "./icons/back.svg";
+import minusIcon from "./icons/minus.svg";
+import plusIcon from "./icons/plus.svg";
+import searchIcon from "./icons/search.svg";
 import settingsIcon from "./icons/settings.svg";
 import tocIcon from "./icons/toc.svg";
+import {
+  loadAnnotations,
+  newAnnotationId,
+  saveAnnotations,
+  type BookAnnotation,
+  type SelectionInfo,
+} from "./annotations";
 import { PagedReader } from "./Paged";
 import { SeamlessReader } from "./Seamless";
 import {
+  chapterHtml,
   clamp,
   type ChapterSource,
   type JumpRequest,
@@ -46,6 +59,13 @@ import type {
   ReaderTheme,
   ReadingProgress,
 } from "./types";
+
+interface SearchHit {
+  chapter: number;
+  title: string;
+  snippet: string;
+  fraction: number;
+}
 
 export interface ReaderProps {
   meta: BookMeta;
@@ -80,6 +100,17 @@ export function Reader(props: ReaderProps) {
   const jump = signal<JumpRequest>({ chapter: startChapter, fraction: fraction(), seq: 0 });
   const tocOpen = signal(false);
   const settingsOpen = signal(false);
+  const annotations = signal<BookAnnotation[]>([]);
+  const annotationRevision = signal(0);
+  const selection = signal<SelectionInfo | null>(null);
+  const notesOpen = signal(false);
+  const searchOpen = signal(false);
+  const searchQuery = signal("");
+  const searchResults = signal<SearchHit[]>([]);
+  const searching = signal(false);
+  const noteOpen = signal(false);
+  const noteDraft = signal("");
+  const noteTarget = signal<SelectionInfo | null>(null);
   const preview = signal<{ src: string; alt?: string } | null>(null);
   const viewerHeight = signal(0);
   // Immersive reading: one tap on the text brings the chrome back.
@@ -150,6 +181,24 @@ export function Reader(props: ReaderProps) {
     return Math.min(100, Math.max(0, Math.round(value)));
   });
   const chapterTitle = computed(() => props.content.chapters[chapter()]?.title ?? "");
+  const bookmarks = computed(() =>
+    annotations()
+      .filter((item) => item.kind === "bookmark")
+      .sort((a, b) => a.chapter - b.chapter || a.fraction - b.fraction),
+  );
+  const marks = computed(() =>
+    annotations()
+      .filter((item) => item.kind === "highlight" || item.kind === "note")
+      .sort((a, b) => a.chapter - b.chapter || a.fraction - b.fraction),
+  );
+  const bookmarkHere = computed(() =>
+    annotations().some(
+      (item) =>
+        item.kind === "bookmark" &&
+        item.chapter === chapter() &&
+        Math.abs(item.fraction - fraction()) < 0.01,
+    ),
+  );
 
   let pagedApi: PagedApi | null = null;
   let saveTimer: number | undefined;
@@ -183,6 +232,19 @@ export function Reader(props: ReaderProps) {
   cleanup(() => {
     if (saveTimer !== undefined) clearTimeout(saveTimer);
     saveTimer = undefined;
+  });
+
+  effect(() => {
+    let cancelled = false;
+    const id = props.meta.id;
+    void loadAnnotations(id).then((list) => {
+      if (cancelled) return;
+      annotations.set(list);
+      annotationRevision.set(annotationRevision() + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
   });
 
   // iOS and Android draw their controls, alerts and status bar for the
@@ -263,6 +325,136 @@ export function Reader(props: ReaderProps) {
       }
     }
     chrome.set(!chrome());
+  }
+
+  function storeAnnotations(next: BookAnnotation[]) {
+    annotations.set(next);
+    annotationRevision.set(annotationRevision() + 1);
+    void saveAnnotations(props.meta.id, next);
+  }
+
+  function reportSelection(info: SelectionInfo) {
+    if (info.text.trim().length === 0) {
+      const current = selection();
+      if (!current || current.chapter === info.chapter) selection.set(null);
+      return;
+    }
+    selection.set({
+      chapter: info.chapter,
+      text: info.text,
+      start: info.start,
+    });
+  }
+
+  function addBookmark() {
+    if (bookmarkHere()) return;
+    const item: BookAnnotation = {
+      id: newAnnotationId(),
+      kind: "bookmark",
+      chapter: chapter(),
+      fraction: fraction(),
+      text: "",
+      createdAt: Date.now(),
+    };
+    storeAnnotations([...annotations(), item]);
+  }
+
+  function removeAnnotation(id: string) {
+    storeAnnotations(annotations().filter((item) => item.id !== id));
+  }
+
+  function addHighlight(chapterIndex: number) {
+    const info = selection();
+    if (!info || info.chapter !== chapterIndex || info.text.trim().length === 0) return;
+    const item: BookAnnotation = {
+      id: newAnnotationId(),
+      kind: "highlight",
+      chapter: chapterIndex,
+      fraction: chapterIndex === chapter() ? fraction() : 0,
+      start: info.start,
+      text: info.text.trim(),
+      createdAt: Date.now(),
+    };
+    storeAnnotations([...annotations(), item]);
+    selection.set(null);
+  }
+
+  function startNote(chapterIndex: number) {
+    const info = selection();
+    if (!info || info.chapter !== chapterIndex || info.text.trim().length === 0) return;
+    noteTarget.set(info);
+    noteDraft.set("");
+    noteOpen.set(true);
+  }
+
+  function saveNote() {
+    const target = noteTarget();
+    const note = noteDraft().trim();
+    if (!target || note.length === 0) return;
+    const item: BookAnnotation = {
+      id: newAnnotationId(),
+      kind: "note",
+      chapter: target.chapter,
+      fraction: target.chapter === chapter() ? fraction() : 0,
+      start: target.start,
+      text: target.text.trim(),
+      note,
+      createdAt: Date.now(),
+    };
+    storeAnnotations([...annotations(), item]);
+    noteOpen.set(false);
+    noteTarget.set(null);
+    noteDraft.set("");
+    selection.set(null);
+  }
+
+  async function runSearch() {
+    const query = searchQuery().trim().toLowerCase();
+    if (query.length === 0 || searching()) {
+      if (query.length === 0) searchResults.set([]);
+      return;
+    }
+    searching.set(true);
+    const hits: SearchHit[] = [];
+    for (let index = 0; index < chapterCount && hits.length < 80; index += 1) {
+      let html = chapterTexts.get(index);
+      if (html === undefined) {
+        html = await loadChapter(props.meta.id, index).catch(() => "");
+        chapterTexts.set(index, html);
+      }
+      if (!html) continue;
+      let plain = "";
+      try {
+        plain = TextView.plainText(
+          TextView.parseHtml(
+            chapterHtml(
+              props.content.format,
+              props.content.chapters[index]?.title ?? "",
+              html,
+            ),
+          ),
+        );
+      } catch {
+        plain = html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+      }
+      const lower = plain.toLowerCase();
+      let from = 0;
+      while (hits.length < 80) {
+        const at = lower.indexOf(query, from);
+        if (at < 0) break;
+        const start = Math.max(0, at - 24);
+        const end = Math.min(plain.length, at + query.length + 36);
+        hits.push({
+          chapter: index,
+          title: props.content.chapters[index]?.title ?? "",
+          snippet: plain.slice(start, end).replace(/\s+/g, " ").trim(),
+          fraction: plain.length > 0 ? Math.min(1, at / plain.length) : 0,
+        });
+        from = at + Math.max(1, query.length);
+      }
+    }
+    searchResults.set(hits);
+    searching.set(false);
   }
 
   function changeSettings(patch: Partial<ReaderSettings>) {
@@ -372,9 +564,14 @@ export function Reader(props: ReaderProps) {
               jump={jump}
               settings={props.settings}
               palette={palette}
+              annotations={annotations}
+              annotationRevision={annotationRevision}
               onPosition={reportPosition}
               onLink={handleLink}
               onImage={(image) => preview.set(image)}
+              onSelection={reportSelection}
+              onHighlight={(chapterIndex) => addHighlight(chapterIndex)}
+              onNote={(chapterIndex) => startNote(chapterIndex)}
               onTurn={() => chrome.set(false)}
               register={(api) => {
                 pagedApi = api;
@@ -390,9 +587,13 @@ export function Reader(props: ReaderProps) {
             jump={jump}
             settings={props.settings}
             palette={palette}
+            annotations={annotations}
             onPosition={reportPosition}
             onLink={handleLink}
             onImage={(image) => preview.set(image)}
+            onSelection={reportSelection}
+            onHighlight={(chapterIndex) => addHighlight(chapterIndex)}
+            onNote={(chapterIndex) => startNote(chapterIndex)}
           />
         </If>
       </View>
@@ -423,6 +624,22 @@ export function Reader(props: ReaderProps) {
               class="flex-row items-center gap-2"
               style={{ pointerEvents: "box-none" }}
             >
+              <IconButton
+                icon={searchIcon}
+                accessibilityLabel="全文搜索"
+                color={palette().foreground}
+                surface={chromeSurface(true)}
+                onPress={() => searchOpen.set(true)}
+                testID="reader-search"
+              />
+              <IconButton
+                icon={bookmarkIcon}
+                accessibilityLabel="书签与笔记"
+                color={palette().foreground}
+                surface={chromeSurface(true)}
+                onPress={() => notesOpen.set(true)}
+                testID="reader-notes"
+              />
               <IconButton
                 icon={tocIcon}
                 accessibilityLabel="目录"
@@ -737,11 +954,13 @@ export function Reader(props: ReaderProps) {
                       字号
                     </Text>
                     <View class="flex-row items-center justify-between">
-                      <BarButton
-                        label="A−"
+                      <IconButton
+                        icon={minusIcon}
                         accessibilityLabel="缩小字号"
                         color={palette().foreground}
                         onPress={() => stepFontSize(-1)}
+                        size={30}
+                        surface={{ backgroundColor: "rgba(127, 127, 127, 0.12)" }}
                         testID="font-smaller"
                       />
                       <Text
@@ -750,11 +969,13 @@ export function Reader(props: ReaderProps) {
                       >
                         {props.settings().fontSize}
                       </Text>
-                      <BarButton
-                        label="A＋"
+                      <IconButton
+                        icon={plusIcon}
                         accessibilityLabel="放大字号"
                         color={palette().foreground}
                         onPress={() => stepFontSize(1)}
+                        size={30}
+                        surface={{ backgroundColor: "rgba(127, 127, 127, 0.12)" }}
                         testID="font-larger"
                       />
                     </View>
@@ -775,11 +996,13 @@ export function Reader(props: ReaderProps) {
                       行距
                     </Text>
                     <View class="flex-row items-center justify-between">
-                      <BarButton
-                        label="−"
+                      <IconButton
+                        icon={minusIcon}
                         accessibilityLabel="减小行距"
                         color={palette().foreground}
                         onPress={() => stepLineHeight(-1)}
+                        size={30}
+                        surface={{ backgroundColor: "rgba(127, 127, 127, 0.12)" }}
                         testID="line-height-smaller"
                       />
                       <BarButton
@@ -789,11 +1012,13 @@ export function Reader(props: ReaderProps) {
                         onPress={cycleLineHeight}
                         testID="line-height"
                       />
-                      <BarButton
-                        label="＋"
+                      <IconButton
+                        icon={plusIcon}
                         accessibilityLabel="增大行距"
                         color={palette().foreground}
                         onPress={() => stepLineHeight(1)}
+                        size={30}
+                        surface={{ backgroundColor: "rgba(127, 127, 127, 0.12)" }}
                         testID="line-height-larger"
                       />
                     </View>
@@ -816,11 +1041,13 @@ export function Reader(props: ReaderProps) {
                       页边距
                     </Text>
                     <View class="flex-row items-center justify-between">
-                      <BarButton
-                        label="−"
+                      <IconButton
+                        icon={minusIcon}
                         accessibilityLabel="减小页边距"
                         color={palette().foreground}
                         onPress={() => stepPageMargin(-2)}
+                        size={30}
+                        surface={{ backgroundColor: "rgba(127, 127, 127, 0.12)" }}
                         testID="margin-smaller"
                       />
                       <Text
@@ -829,11 +1056,13 @@ export function Reader(props: ReaderProps) {
                       >
                         {props.settings().pageMargin}
                       </Text>
-                      <BarButton
-                        label="＋"
+                      <IconButton
+                        icon={plusIcon}
                         accessibilityLabel="增大页边距"
                         color={palette().foreground}
                         onPress={() => stepPageMargin(2)}
+                        size={30}
+                        surface={{ backgroundColor: "rgba(127, 127, 127, 0.12)" }}
                         testID="margin-larger"
                       />
                     </View>
@@ -854,11 +1083,13 @@ export function Reader(props: ReaderProps) {
                       段间距
                     </Text>
                     <View class="flex-row items-center justify-between">
-                      <BarButton
-                        label="−"
+                      <IconButton
+                        icon={minusIcon}
                         accessibilityLabel="减小段间距"
                         color={palette().foreground}
                         onPress={() => stepParagraphSpacing(-0.25)}
+                        size={30}
+                        surface={{ backgroundColor: "rgba(127, 127, 127, 0.12)" }}
                         testID="spacing-smaller"
                       />
                       <Text
@@ -867,16 +1098,352 @@ export function Reader(props: ReaderProps) {
                       >
                         {props.settings().paragraphSpacing.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")} 行
                       </Text>
-                      <BarButton
-                        label="＋"
+                      <IconButton
+                        icon={plusIcon}
                         accessibilityLabel="增大段间距"
                         color={palette().foreground}
                         onPress={() => stepParagraphSpacing(0.25)}
+                        size={30}
+                        surface={{ backgroundColor: "rgba(127, 127, 127, 0.12)" }}
                         testID="spacing-larger"
                       />
                     </View>
                   </View>
                 </View>
+              </View>
+            </View>
+          </View>
+        </If>
+      </Dialog>
+
+      <Dialog
+        open={notesOpen()}
+        onOpenChange={(event) => notesOpen.set(event.open)}
+        animation="slide"
+        presentation="pageSheet"
+        grabber
+        detents={["large"]}
+        class={platform.os === "ios" ? "overflow-hidden" : "overflow-hidden rounded-2xl"}
+        style={
+          platform.os === "ios"
+            ? { flex: 1, backgroundColor: palette().bar }
+            : {
+                width: "88%",
+                height: "72%",
+                backgroundColor: palette().bar,
+                marginHorizontal: "auto",
+                marginVertical: "auto",
+              }
+        }
+        backdropStyle={platform.os === "ios" ? undefined : { backgroundColor: palette().overlay }}
+      >
+        <If when={notesOpen()}>
+          {sheetHeader("书签与笔记", "关闭书签与笔记", "notes-close", () => notesOpen.set(false))}
+          <Scroll class="flex-1">
+            <View testID="notes-sheet" style={{ padding: 16, gap: 12 }}>
+              <View class="flex-row" style={{ justifyContent: "flex-end" }}>
+                <IconButton
+                  testID="bookmark-add"
+                  icon={plusIcon}
+                  accessibilityLabel={bookmarkHere() ? "当前页已加书签" : "添加书签"}
+                  color={palette().accentForeground}
+                  onPress={addBookmark}
+                  disabled={bookmarkHere()}
+                  surface={{ backgroundColor: palette().accent }}
+                />
+              </View>
+
+              <If when={bookmarks().length > 0}>
+                <Text class="text-xs font-medium" style={{ color: palette().muted }}>
+                  书签
+                </Text>
+                <Each of={bookmarks()} key={(item) => item.id}>
+                  {(item) => (
+                    <View
+                      class="flex-row items-center"
+                      style={{
+                        gap: 8,
+                        paddingVertical: 8,
+                        borderBottomWidth: 1,
+                        borderColor: palette().border,
+                      }}
+                    >
+                      <View
+                        testID={`annotation-${item().id}`}
+                        role="button"
+                        accessibilityLabel="书签"
+                        onPress={() => {
+                          notesOpen.set(false);
+                          jumpTo(item().chapter, item().fraction);
+                        }}
+                        class="flex-1 active:opacity-70"
+                        style={{ gap: 2 }}
+                      >
+                        <Text
+                          class="text-sm"
+                          style={{ color: palette().foreground, numberOfLines: 1 }}
+                        >
+                          {props.content.chapters[item().chapter]?.title ||
+                            `第 ${item().chapter + 1} 章`}
+                        </Text>
+                        <Text class="text-xs" style={{ color: palette().muted }}>
+                          {`${Math.round(item().fraction * 100)}%`}
+                        </Text>
+                      </View>
+                      <IconButton
+                        testID={`annotation-delete-${item().id}`}
+                        icon={closeIcon}
+                        accessibilityLabel="删除书签"
+                        color={palette().muted}
+                        onPress={() => removeAnnotation(item().id)}
+                        size={32}
+                      />
+                    </View>
+                  )}
+                </Each>
+              </If>
+
+              <If when={marks().length > 0}>
+                <Text class="text-xs font-medium" style={{ color: palette().muted }}>
+                  高亮与笔记
+                </Text>
+                <Each of={marks()} key={(item) => item.id}>
+                  {(item) => (
+                    <View
+                      class="flex-row"
+                      style={{
+                        gap: 8,
+                        paddingVertical: 8,
+                        borderBottomWidth: 1,
+                        borderColor: palette().border,
+                      }}
+                    >
+                      <View
+                        testID={`annotation-${item().id}`}
+                        role="button"
+                        accessibilityLabel={item().kind === "note" ? "笔记" : "高亮"}
+                        onPress={() => {
+                          notesOpen.set(false);
+                          jumpTo(item().chapter, item().fraction);
+                        }}
+                        class="flex-1 active:opacity-70"
+                        style={{ gap: 3 }}
+                      >
+                        <Text class="text-xs" style={{ color: palette().accent }}>
+                          {item().kind === "note" ? "笔记" : "高亮"}
+                        </Text>
+                        <Text
+                          class="text-sm"
+                          style={{ color: palette().foreground, numberOfLines: 3 }}
+                        >
+                          {item().text}
+                        </Text>
+                        <If when={!!item().note}>
+                          <Text
+                            testID={`annotation-note-${item().id}`}
+                            class="text-xs"
+                            style={{ color: palette().muted, numberOfLines: 3 }}
+                          >
+                            {item().note ?? ""}
+                          </Text>
+                        </If>
+                      </View>
+                      <IconButton
+                        testID={`annotation-delete-${item().id}`}
+                        icon={closeIcon}
+                        accessibilityLabel="删除标注"
+                        color={palette().muted}
+                        onPress={() => removeAnnotation(item().id)}
+                        size={32}
+                      />
+                    </View>
+                  )}
+                </Each>
+              </If>
+
+              <If when={bookmarks().length === 0 && marks().length === 0}>
+                <Text class="text-sm" style={{ color: palette().muted }}>
+                  还没有书签或笔记
+                </Text>
+              </If>
+            </View>
+          </Scroll>
+        </If>
+      </Dialog>
+
+      <Dialog
+        open={searchOpen()}
+        onOpenChange={(event) => searchOpen.set(event.open)}
+        animation="slide"
+        presentation="pageSheet"
+        grabber
+        detents={["large"]}
+        class={platform.os === "ios" ? "overflow-hidden" : "overflow-hidden rounded-2xl"}
+        style={
+          platform.os === "ios"
+            ? { flex: 1, backgroundColor: palette().bar }
+            : {
+                width: "88%",
+                height: "72%",
+                backgroundColor: palette().bar,
+                marginHorizontal: "auto",
+                marginVertical: "auto",
+              }
+        }
+        backdropStyle={platform.os === "ios" ? undefined : { backgroundColor: palette().overlay }}
+      >
+        <If when={searchOpen()}>
+          <View testID="search-sheet" style={{ flex: 1 }}>
+          {sheetHeader("全文搜索", "关闭搜索", "search-close", () => searchOpen.set(false))}
+          <View style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 8 }}>
+            <View class="flex-row items-center" style={{ gap: 8 }}>
+              <Input
+                testID="search-input"
+                value={searchQuery()}
+                placeholder="输入要查找的文字"
+                onChange={(event) => searchQuery.set(event.value)}
+                onSubmit={() => void runSearch()}
+                class="flex-1 rounded-lg border px-3 py-2 text-sm"
+                style={{
+                  color: palette().foreground,
+                  borderColor: palette().border,
+                  backgroundColor: palette().card,
+                }}
+              />
+              <IconButton
+                testID="search-submit"
+                icon={searchIcon}
+                accessibilityLabel={searching() ? "正在搜索" : "搜索"}
+                color={palette().accentForeground}
+                onPress={() => void runSearch()}
+                disabled={searching() || searchQuery().trim().length === 0}
+                size={40}
+                surface={{ backgroundColor: palette().accent }}
+              />
+            </View>
+            <Text testID="search-summary" class="text-xs" style={{ color: palette().muted }}>
+              {searching()
+                ? "正在搜索…"
+                : searchResults().length > 0
+                  ? `${searchResults().length} 处结果`
+                  : searchQuery().trim().length > 0
+                    ? "没有找到"
+                    : ""}
+            </Text>
+          </View>
+          <Scroll class="flex-1">
+            <View testID="search-results" style={{ paddingHorizontal: 16, paddingBottom: 24 }}>
+              <Each of={searchResults()} key={(hit, index) => `${hit.chapter}:${index}`}>
+                {(hit, index) => (
+                  <View
+                    testID={`search-result-${index()}`}
+                    role="button"
+                    accessibilityLabel="搜索结果"
+                    onPress={() => {
+                      searchOpen.set(false);
+                      jumpTo(hit().chapter, hit().fraction);
+                    }}
+                    class="active:opacity-70"
+                    style={{
+                      gap: 3,
+                      paddingVertical: 10,
+                      borderBottomWidth: 1,
+                      borderColor: palette().border,
+                    }}
+                  >
+                    <Text class="text-xs" style={{ color: palette().accent, numberOfLines: 1 }}>
+                      {hit().title || `第 ${hit().chapter + 1} 章`}
+                    </Text>
+                    <Text
+                      class="text-sm"
+                      style={{ color: palette().foreground, numberOfLines: 2 }}
+                    >
+                      {hit().snippet}
+                    </Text>
+                  </View>
+                )}
+              </Each>
+            </View>
+          </Scroll>
+          </View>
+        </If>
+      </Dialog>
+
+      <Dialog
+        open={noteOpen()}
+        onOpenChange={(event) => {
+          if (!event.open) {
+            noteOpen.set(false);
+            noteTarget.set(null);
+          }
+        }}
+        animation="slide"
+        presentation="pageSheet"
+        grabber
+        detents={["medium", "large"]}
+        class={platform.os === "ios" ? "overflow-hidden" : "overflow-hidden rounded-2xl"}
+        style={
+          platform.os === "ios"
+            ? { flex: 1, backgroundColor: palette().bar }
+            : {
+                width: "86%",
+                backgroundColor: palette().bar,
+                marginHorizontal: "auto",
+                marginVertical: "auto",
+              }
+        }
+        backdropStyle={platform.os === "ios" ? undefined : { backgroundColor: palette().overlay }}
+      >
+        <If when={noteOpen()}>
+          <View testID="note-sheet">
+            {sheetHeader("笔记", "关闭笔记", "note-close", () => {
+              noteOpen.set(false);
+              noteTarget.set(null);
+            })}
+            <View style={{ padding: 16, gap: 12 }}>
+              <If when={noteTarget() !== null}>
+                <Text
+                  class="text-sm"
+                  style={{ color: palette().muted, numberOfLines: 3 }}
+                >
+                  {`“${noteTarget()?.text.trim() ?? ""}”`}
+                </Text>
+              </If>
+              <Input
+                testID="note-input"
+                multiline
+                value={noteDraft()}
+                placeholder="写点笔记…"
+                onChange={(event) => noteDraft.set(event.value)}
+                class="rounded-lg border px-3 py-2 text-sm"
+                style={{
+                  minHeight: 120,
+                  color: palette().foreground,
+                  borderColor: palette().border,
+                  backgroundColor: palette().card,
+                }}
+              />
+              <View class="flex-row justify-end" style={{ gap: 8 }}>
+                <IconButton
+                  testID="note-cancel"
+                  icon={closeIcon}
+                  accessibilityLabel="取消"
+                  color={palette().foreground}
+                  onPress={() => {
+                    noteOpen.set(false);
+                    noteTarget.set(null);
+                  }}
+                  surface={{ borderWidth: 1, borderColor: palette().border }}
+                />
+                <IconButton
+                  testID="note-save"
+                  icon={checkIcon}
+                  accessibilityLabel="保存笔记"
+                  color={palette().accentForeground}
+                  onPress={saveNote}
+                  disabled={noteDraft().trim().length === 0}
+                  surface={{ backgroundColor: palette().accent }}
+                />
               </View>
             </View>
           </View>
@@ -918,17 +1485,13 @@ export function Reader(props: ReaderProps) {
               class="absolute top-0 right-0"
               style={{ paddingTop: safeArea().top + 12, paddingRight: 12 }}
             >
-              <View
-                role="button"
+              <IconButton
+                icon={closeIcon}
                 accessibilityLabel="关闭图片"
+                color="#ffffff"
                 onPress={() => preview.set(null)}
-                hitSlop={8}
-                class="rounded-full bg-white/15 px-4 py-2 active:bg-white/25"
-              >
-                <Text class="text-sm text-white" allowFontScaling={false}>
-                  完成
-                </Text>
-              </View>
+                surface={{ backgroundColor: "rgba(255, 255, 255, 0.15)" }}
+              />
             </View>
           </View>
         </If>
@@ -945,21 +1508,32 @@ function IconButton(props: {
   onPress: () => void;
   surface?: ViewStyle;
   testID?: string;
+  disabled?: boolean;
+  size?: number;
 }) {
+  const size = props.size ?? 44;
+  const iconSize = size < 40 ? 16 : 22;
   return (
     <View
       testID={props.testID}
       role="button"
       accessibilityLabel={props.accessibilityLabel}
+      disabled={props.disabled ?? false}
       onPress={props.onPress}
       hitSlop={6}
       class="items-center justify-center active:opacity-60"
-      style={{ width: 44, height: 44, borderRadius: 22, ...props.surface }}
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        opacity: props.disabled ? 0.45 : 1,
+        ...props.surface,
+      }}
     >
       <Image
         src={props.icon}
         accessibilityElementsHidden
-        style={{ width: 22, height: 22, tintColor: props.color }}
+        style={{ width: iconSize, height: iconSize, tintColor: props.color }}
         fadeDuration={0}
       />
     </View>

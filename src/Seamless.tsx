@@ -24,6 +24,11 @@ import {
   type JumpRequest,
   type PositionReport,
 } from "./reading";
+import {
+  decorateDocument,
+  type BookAnnotation,
+  type SelectionInfo,
+} from "./annotations";
 import type { Palette } from "./theme";
 import type { BookFormat, ChapterInfo, ReaderSettings } from "./types";
 
@@ -36,9 +41,13 @@ export interface SeamlessProps {
   jump: Accessor<JumpRequest>;
   settings: Accessor<ReaderSettings>;
   palette: Accessor<Palette>;
+  annotations: Accessor<BookAnnotation[]>;
   onPosition: (position: PositionReport) => void;
   onLink: (chapter: number) => void;
   onImage: (image: { src: string; alt?: string }) => void;
+  onSelection: (selection: SelectionInfo) => void;
+  onHighlight: (chapter: number) => void;
+  onNote: (chapter: number) => void;
 }
 
 const MEASURE_DELAY = 120;
@@ -198,11 +207,15 @@ export function SeamlessReader(props: SeamlessProps) {
           source={props.source}
           settings={props.settings}
           palette={props.palette}
+          annotations={props.annotations}
           onHeight={(height) => {
             heights.set(index(), height);
             if (pending?.chapter === index()) settle();
           }}
           onImage={props.onImage}
+          onSelection={props.onSelection}
+          onHighlight={(chapterIndex) => props.onHighlight(chapterIndex)}
+          onNote={(chapterIndex) => props.onNote(chapterIndex)}
           onLink={(url) => {
             const target = linkTarget(props.chapters, chapter(), url, resolvePath);
             if (target >= 0) props.onLink(target);
@@ -221,13 +234,29 @@ function ChapterRow(props: {
   source: ChapterSource;
   settings: Accessor<ReaderSettings>;
   palette: Accessor<Palette>;
+  annotations: Accessor<BookAnnotation[]>;
   onHeight: (height: number) => void;
   onLink: (url: string) => void;
   onImage: (image: { src: string; alt?: string }) => void;
+  onSelection: (selection: SelectionInfo) => void;
+  onHighlight: (chapter: number) => void;
+  onNote: (chapter: number) => void;
 }) {
   const html = computed(() => {
     props.source.revision();
     return props.source.text(props.index);
+  });
+  const document = computed(() => {
+    const raw = html();
+    if (raw === undefined) return null;
+    try {
+      const parsed = TextView.parseHtml(
+        chapterHtml(props.format, props.chapter.title, raw),
+      );
+      return decorateDocument(parsed, props.annotations(), props.index);
+    } catch {
+      return { blocks: [] };
+    }
   });
 
   effect(() => {
@@ -251,15 +280,31 @@ function ChapterRow(props: {
       {html() === undefined ? (
         <View style={{ height: 1200 }} />
       ) : (
-        <TextView
-          class="w-full"
-          html={chapterHtml(props.format, props.chapter.title, html() ?? "")}
+        <View
+          testID={`chapter-select-${props.index}`}
           selectable
-          links="open"
-          styles={readingStyles(props.settings(), props.palette())}
-          onLinkPress={(event) => props.onLink(event.url)}
-          onImagePress={(event) => props.onImage(event.image)}
-        />
+          selectionMenu={[
+            { label: "高亮", onSelect: () => props.onHighlight(props.index) },
+            { label: "笔记", onSelect: () => props.onNote(props.index) },
+          ]}
+          onSelectionChange={(event) =>
+            props.onSelection({
+              chapter: props.index,
+              text: event.text,
+              start: event.start ?? null,
+            })
+          }
+        >
+          <TextView
+            class="w-full"
+            document={document()}
+            selectable
+            links="open"
+            styles={readingStyles(props.settings(), props.palette())}
+            onLinkPress={(event) => props.onLink(event.url)}
+            onImagePress={(event) => props.onImage(event.image)}
+          />
+        </View>
       )}
     </View>
   );
