@@ -136,6 +136,7 @@ function settings() {
     paragraphSpacing: 0.5,
     theme: "light" as const,
     mode: "paged" as const,
+    pageAnimation: "slide" as const,
   };
 }
 

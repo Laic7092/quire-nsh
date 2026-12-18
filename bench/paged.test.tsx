@@ -117,7 +117,7 @@ test("paged benchmark", async () => {
     const t1 = performance.now();
     const blocks = flattenDocument(
       document,
-      { fontSize: 18, lineHeight: 1.75, pageMargin: 22, paragraphSpacing: 0, theme: "light", mode: "paged" },
+      { fontSize: 18, lineHeight: 1.75, pageMargin: 22, paragraphSpacing: 0, theme: "light", mode: "paged", pageAnimation: "slide" },
       346,
     );
     const t2 = performance.now();

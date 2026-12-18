@@ -90,6 +90,9 @@ export type ReaderTheme = "light" | "sepia" | "dark";
 /** Seamless scrolling from chapter to chapter, or one page at a time. */
 export type ReaderMode = "scroll" | "paged";
 
+/** How paged mode turns from one page to the next. */
+export type PageAnimation = "slide" | "fade";
+
 export interface ReaderSettings {
   fontSize: number;
   lineHeight: number;
@@ -99,6 +102,8 @@ export interface ReaderSettings {
   paragraphSpacing: number;
   theme: ReaderTheme;
   mode: ReaderMode;
+  /** The stacked slide or the cross-fade used while turning pages. */
+  pageAnimation: PageAnimation;
 }
 
 export const DEFAULT_SETTINGS: ReaderSettings = {
@@ -108,4 +113,5 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   paragraphSpacing: 0,
   theme: "light",
   mode: "scroll",
+  pageAnimation: "slide",
 };

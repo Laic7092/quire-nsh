@@ -41,6 +41,7 @@ import { PALETTES, THEME_LABELS } from "./theme";
 import type {
   BookMeta,
   BookText,
+  PageAnimation,
   ReaderMode,
   ReaderSettings,
   ReaderTheme,
@@ -66,6 +67,11 @@ const MODE_LABELS: { mode: ReaderMode; label: string }[] = [
   { mode: "paged", label: "分页" },
 ];
 
+const PAGE_ANIMATION_LABELS: { animation: PageAnimation; label: string }[] = [
+  { animation: "slide", label: "滑动" },
+  { animation: "fade", label: "淡入淡出" },
+];
+
 export function Reader(props: ReaderProps) {
   const chapterCount = props.content.chapters.length;
   const startChapter = clamp(Math.round(props.initial.chapter), 0, chapterCount - 1);
@@ -73,7 +79,6 @@ export function Reader(props: ReaderProps) {
   const chapter = signal(startChapter);
   const fraction = signal(clamp(props.initial.fraction, 0, 1));
   const jump = signal<JumpRequest>({ chapter: startChapter, fraction: fraction(), seq: 0 });
-  const pageInfo = signal({ page: 0, pages: 1 });
   const tocOpen = signal(false);
   const settingsOpen = signal(false);
   const preview = signal<{ src: string; alt?: string } | null>(null);
@@ -215,7 +220,6 @@ export function Reader(props: ReaderProps) {
     jump.set({ chapter: target, fraction: place, seq: jump().seq + 1 });
     chapter.set(target);
     fraction.set(place);
-    pageInfo.set({ page: 0, pages: 1 });
     saveNow(target, place);
   }
 
@@ -308,24 +312,7 @@ export function Reader(props: ReaderProps) {
       testID="reader"
     >
       <View
-        class="flex-1"
-        style={{
-          // Paged pages stay inside the safe area with room for the page's
-          // head and tail. Scroll mode fills the whole screen; its list keeps
-          // a content inset so text starts clear of the notch but can scroll
-          // under the status bar and home indicator.
-          paddingTop: mode() === "paged" ? safeArea().top : 0,
-          paddingBottom: mode() === "paged" ? safeArea().bottom : 0,
-        }}
-      >
-      <View
         class="flex-1 overflow-hidden"
-        style={{
-          // Paged mode gives the page's head and tail room to the chrome;
-          // scrolling text runs the full height behind the floating pills.
-          paddingTop: mode() === "paged" ? 44 : 0,
-          paddingBottom: mode() === "paged" ? 50 : 0,
-        }}
         testID="reader-surface"
         onLayout={(event) => {
           const width = event.bounds.size.width;
@@ -339,13 +326,13 @@ export function Reader(props: ReaderProps) {
             <PagedReader
               chapters={props.content.chapters}
               source={source}
+              title={props.meta.title}
               format={props.content.format}
               start={() => ({ chapter: chapter(), fraction: fraction() })}
               jump={jump}
               settings={props.settings}
               palette={palette}
               onPosition={reportPosition}
-              onPageInfo={(page, pages) => pageInfo.set({ page, pages })}
               onLink={handleLink}
               onImage={(image) => preview.set(image)}
               onTurn={() => chrome.set(false)}
@@ -369,28 +356,6 @@ export function Reader(props: ReaderProps) {
           />
         </If>
       </View>
-      </View>
-
-      <If when={mode() === "paged"}>
-        <View
-          testID="reader-page-header"
-          class="absolute top-0 left-0 right-0 z-10 items-center pt-[env(safe-area-inset-top)]"
-          style={{ pointerEvents: "none" }}
-        >
-          <View
-            class="items-center justify-center"
-            style={{ height: 44, paddingHorizontal: 104, pointerEvents: "none" }}
-          >
-            <Text
-              class="text-xs"
-              allowFontScaling={false}
-              style={{ color: palette().muted, numberOfLines: 1 }}
-            >
-              {props.meta.title}
-            </Text>
-          </View>
-        </View>
-      </If>
 
       <If when={chrome()}>
         <View
@@ -431,43 +396,6 @@ export function Reader(props: ReaderProps) {
                 testID="reader-settings"
               />
             </View>
-          </View>
-        </View>
-      </If>
-
-      <If when={mode() === "paged"}>
-        <View
-          testID="reader-page-footer"
-          class="absolute bottom-0 left-0 right-0 z-10 items-center justify-center pb-[env(safe-area-inset-bottom)]"
-          style={{ pointerEvents: "none" }}
-        >
-          <View
-            class="flex-row items-center justify-center gap-2 px-3"
-            style={{ height: 50, pointerEvents: "none" }}
-          >
-            <Text
-              class="text-xs"
-              allowFontScaling={false}
-              style={{ color: palette().muted, flexShrink: 1, numberOfLines: 1 }}
-            >
-              {chapterTitle()}
-            </Text>
-            <Text
-              testID="reader-page"
-              class="text-xs"
-              allowFontScaling={false}
-              style={{ color: palette().muted }}
-            >
-              {`${pageInfo().page + 1} / ${pageInfo().pages}`}
-            </Text>
-            <Text
-              testID="reader-percent"
-              class="text-xs"
-              allowFontScaling={false}
-              style={{ color: palette().muted }}
-            >
-              {overallPercent()}%
-            </Text>
           </View>
         </View>
       </If>
@@ -670,6 +598,52 @@ export function Reader(props: ReaderProps) {
               </View>
             </View>
 
+            <If when={props.settings().mode === "paged"}>
+              <View class="gap-2">
+                <Text class="text-xs" style={{ color: palette().muted }}>
+                  翻页动画
+                </Text>
+                <View
+                  class="flex-row"
+                  style={{
+                    borderWidth: 1,
+                    borderColor: palette().border,
+                    borderRadius: 9,
+                    overflow: "hidden",
+                  }}
+                >
+                  <Each of={PAGE_ANIMATION_LABELS} key={(entry) => entry.animation}>
+                    {(entry) => (
+                      <View
+                        testID={`page-animation-${entry().animation}`}
+                        role="button"
+                        onPress={() => changeSettings({ pageAnimation: entry().animation })}
+                        class="flex-1 items-center py-2.5 active:opacity-75"
+                        style={{
+                          backgroundColor:
+                            props.settings().pageAnimation === entry().animation
+                              ? palette().accent
+                              : "transparent",
+                        }}
+                      >
+                        <Text
+                          class="text-sm"
+                          style={{
+                            color:
+                              props.settings().pageAnimation === entry().animation
+                                ? palette().accentForeground
+                                : palette().foreground,
+                          }}
+                        >
+                          {entry().label}
+                        </Text>
+                      </View>
+                    )}
+                  </Each>
+                </View>
+              </View>
+            </If>
+
             <View class="gap-2">
               <Text class="text-xs" style={{ color: palette().muted }}>
                 背景
@@ -808,8 +782,8 @@ export function Reader(props: ReaderProps) {
             </View>
 
             <Text class="text-xs leading-5" style={{ color: palette().muted }}>
-              分页时左右滑动翻页，点屏幕两侧也可以；点中间隐藏或显示工具栏。无缝滚动时上下滑动。
-              长按正文可以选中并复制。
+              分页时左右滑动翻页，点屏幕两侧也可以；点中间隐藏或显示工具栏。翻页动画可选滑动或淡入淡出。
+              无缝滚动时上下滑动。长按正文可以选中并复制。
             </Text>
           </View>
         </If>

@@ -15,6 +15,7 @@ import {
   type BookFormat,
   type BookMeta,
   type BookText,
+  type PageAnimation,
   type ReaderMode,
   type ReaderSettings,
   type ReaderTheme,
@@ -366,7 +367,11 @@ export async function loadSettings(): Promise<ReaderSettings> {
         : DEFAULT_SETTINGS.paragraphSpacing;
     const mode: ReaderMode =
       parsed.mode === "paged" || parsed.mode === "scroll" ? parsed.mode : DEFAULT_SETTINGS.mode;
-    return { fontSize, lineHeight, pageMargin, paragraphSpacing, theme, mode };
+    const pageAnimation: PageAnimation =
+      parsed.pageAnimation === "slide" || parsed.pageAnimation === "fade"
+        ? parsed.pageAnimation
+        : DEFAULT_SETTINGS.pageAnimation;
+    return { fontSize, lineHeight, pageMargin, paragraphSpacing, theme, mode, pageAnimation };
   } catch {
     return { ...DEFAULT_SETTINGS };
   }

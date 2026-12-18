@@ -8,15 +8,18 @@
 import {
   cleanup,
   computed,
+  createAnimatedValue,
   effect,
-  List,
+  safeArea,
+  Scroll,
   signal,
   Text,
   untracked,
   View,
   type Accessor,
-  type ListRef,
   type ScrollEvent,
+  type ScrollRef,
+  type ViewStyle,
 } from "nsh";
 import { TextView, type TextViewDocument } from "nsh/base";
 import { FlowFragmentView, MeasureFlowBlock } from "./FlowText";
@@ -43,6 +46,8 @@ import type { Palette } from "./theme";
 import type { BookFormat, ChapterInfo, ReaderSettings } from "./types";
 
 export interface PagedProps {
+  /** The book's title, printed in each page's head. */
+  title: string;
   chapters: ChapterInfo[];
   source: ChapterSource;
   format: BookFormat;
@@ -52,7 +57,6 @@ export interface PagedProps {
   settings: Accessor<ReaderSettings>;
   palette: Accessor<Palette>;
   onPosition: (position: PositionReport) => void;
-  onPageInfo: (page: number, pages: number) => void;
   onLink: (chapter: number) => void;
   onImage: (image: { src: string; alt?: string }) => void;
   /** A swipe or a scroll turned the page: hide the chrome. */
@@ -62,6 +66,9 @@ export interface PagedProps {
 
 /** Room around the page's text, inside one screen-wide page. */
 const PAGE_INSET = 10;
+/** Height of the page's head (book title) and tail (chapter, page, percent). */
+const HEADER_HEIGHT = 44;
+const FOOTER_HEIGHT = 50;
 /** Pages from the chapters around the current one stay in the list. */
 const KEEP_BEHIND = 6;
 interface ChapterLayout {
@@ -115,22 +122,54 @@ export function PagedReader(props: PagedProps) {
   const entries = signal<PageEntry[]>([]);
   const building = signal(true);
   const measureRequest = signal<MeasureRequest | null>(null);
+  // True while a swipe or a page-turn animation is in flight: neighbouring
+  // pages need their own head and tail while both are on screen.
+  const turning = signal(false);
+  // The horizontal paging scroll view writes its offset here on the UI thread;
+  // each page's native transform/opacity follows it without any JS work per
+  // frame. All pages after the current one sit stacked under it, so the
+  // current page slides away to reveal the next from underneath.
+  const scrollX = createAnimatedValue(0);
+  // Keep a small window of pages mounted around the current one. The native
+  // horizontal pager still lays out every page (through spacers), so its
+  // offsets never shift, while only the visible pages (and their
+  // neighbours) exist as views.
+  const pageWindow = computed(() => {
+    const list = entries();
+    if (list.length === 0) {
+      return { lo: 0, hi: 0, items: [] as { entry: PageEntry; index: number }[] };
+    }
+    const center = clamp(entryIndex(), 0, list.length - 1);
+    const lo = Math.max(0, center - 2);
+    const hi = Math.min(list.length, center + 3);
+    const items: { entry: PageEntry; index: number }[] = [];
+    for (let index = lo; index < hi; index += 1) {
+      items.push({ entry: list[index], index });
+    }
+    return { lo, hi, items };
+  });
 
   const sideMargin = computed(() => clamp(props.settings().pageMargin, 8, 48));
   const textWidth = computed(() => Math.max(1, areaWidth() - sideMargin() * 2));
   const pageHeight = computed(() => Math.max(1, areaHeight()));
+  const headerHeight = computed(() => safeArea().top + HEADER_HEIGHT);
+  const footerHeight = computed(() => safeArea().bottom + FOOTER_HEIGHT);
+  const textTop = computed(() => headerHeight() + PAGE_INSET);
   const bodyLine = computed(() => lineHeightOf(props.settings()));
   // The page's type area is a whole number of body lines: the bottom line
   // never lands in the line grid's remainder.
   const textHeight = computed(() => {
-    const available = Math.max(1, pageHeight() - PAGE_INSET * 2);
+    const available = Math.max(
+      1,
+      pageHeight() - headerHeight() - footerHeight() - PAGE_INSET * 2,
+    );
     const line = bodyLine();
     const rows = Math.floor(available / line);
     return rows > 0 ? rows * line : available;
   });
   const styles = computed(() => readingStyles(props.settings(), props.palette()));
 
-  let scrollRef: ListRef | null = null;
+  let scrollRef: ScrollRef | null = null;
   let lastSeq = props.jump().seq;
   let disposed = false;
   let generation = 0;
@@ -167,6 +206,38 @@ export function PagedReader(props: PagedProps) {
   // moved to the compensated offset, ignore stale scroll events.
   let adjustingOffset: number | null = null;
   let adjustingTimer: number | undefined;
+  // While the finger is down (or a page-turn animation is running), both
+  // pages on screen keep their own head and tail. A short idle fallback
+  // clears it if a programmatic scroll ends without onScrollEnd.
+  let dragging = false;
+  let turnTimer: number | undefined;
+
+  function clearTurnTimer() {
+    if (turnTimer !== undefined) {
+      clearTimeout(turnTimer);
+      turnTimer = undefined;
+    }
+  }
+
+  function beginTurning() {
+    clearTurnTimer();
+    turning.set(true);
+  }
+
+  function stopTurning() {
+    clearTurnTimer();
+    dragging = false;
+    turning.set(false);
+  }
+
+  function stopTurningSoon() {
+    clearTurnTimer();
+    if (dragging) return;
+    turnTimer = setTimeout(() => {
+      turnTimer = undefined;
+      turning.set(false);
+    }, 250);
+  }
 
   function fallbackMeasure(
     block: FlowBlock,
@@ -328,6 +399,8 @@ export function PagedReader(props: PagedProps) {
 
   function resetWindow() {
     generation += 1;
+    stopTurning();
+    scrollX.set(0);
     cancelMeasurements();
     activeLayouts.clear();
     pendingLayouts.clear();
@@ -350,7 +423,6 @@ export function PagedReader(props: PagedProps) {
     if (!entry) return;
     if (entry.chapter !== chapter()) chapter.set(entry.chapter);
     const total = Math.max(1, entry.layout.pages.length);
-    props.onPageInfo(entry.pageIndex, total);
     if (!sendPosition) return;
     const fraction = total > 1 ? entry.pageIndex / (total - 1) : 0;
     if (
@@ -400,6 +472,7 @@ export function PagedReader(props: PagedProps) {
     pendingScroll = { index, animated };
     if (!animated) {
       destination = null;
+      stopTurning();
       const width = areaWidth();
       if (width > 0) {
         adjustingOffset = index * width;
@@ -692,7 +765,7 @@ export function PagedReader(props: PagedProps) {
     const width = areaWidth();
     if (width <= 0) return;
     const index = clamp(target.index, 0, list.length - 1);
-    scrollRef.scrollToOffset({ offset: index * width, animated: target.animated });
+    scrollRef.scrollTo({ x: index * width, animated: target.animated });
   });
 
   function finishTimers() {
@@ -740,6 +813,69 @@ export function PagedReader(props: PagedProps) {
     return false;
   }
 
+  function pageStyle(index: number): ViewStyle {
+    const width = Math.max(1, areaWidth());
+    const offset = scrollX.sub(index * width);
+    const animation = props.settings().pageAnimation;
+    const base: ViewStyle = {
+      position: "relative",
+      width,
+      height: pageHeight(),
+      overflow: "hidden",
+      backgroundColor: props.palette().background,
+      // Only the page the reader is on takes input; pages stacked beneath
+      // it stay inert (and out of the accessibility tree).
+      pointerEvents: index === entryIndex() ? "auto" : "none",
+      // Earlier pages stay above later ones: the page being turned slides
+      // (or fades) over the page revealed beneath it.
+      zIndex: 100000 - index,
+    };
+    if (animation === "fade") {
+      return {
+        ...base,
+        // Every page sits at the same place; only the top page's opacity
+        // changes, cross-fading it with the opaque page underneath.
+        transform: [{ translateX: offset }],
+        opacity: offset.interpolate({
+          inputRange: [0, width],
+          outputRange: [1, 0],
+          extrapolate: "clamp",
+        }),
+      };
+    }
+    // Slide: pages at or after the current one are pinned to the viewport
+    // (offset <= 0), while earlier pages keep their natural place and move
+    // left with the screen. When the current page has moved halfway, the
+    // next page is revealed across the other half from beneath it.
+    const bound = width * 8;
+    return {
+      ...base,
+      transform: [
+        {
+          translateX: offset.interpolate({
+            inputRange: [-bound, 0],
+            outputRange: [-bound, 0],
+            extrapolate: "clamp",
+          }),
+        },
+      ],
+    };
+  }
+
+  function pagePercent(entry: PageEntry): number {
+    const total = Math.max(1, entry.layout.pages.length);
+    const fraction = total > 1 ? entry.pageIndex / (total - 1) : 0;
+    const chapters = Math.max(1, props.chapters.length);
+    const value = ((entry.chapter + fraction) / chapters) * 100;
+    return Math.min(100, Math.max(0, Math.round(value)));
+  }
+
+  /** At rest only the current page shows its furniture; while turning, the
+      pages on either side of it do too so both sides of a slide have it. */
+  function furnitureVisible(index: number): boolean {
+    return turning() ? Math.abs(index - entryIndex()) <= 1 : index === entryIndex();
+  }
+
   function onScrollEvent(event: ScrollEvent) {
     if (adjustingOffset !== null) {
       if (Math.abs(event.offset.x - adjustingOffset) <= 1) clearAdjust();
@@ -751,10 +887,12 @@ export function PagedReader(props: PagedProps) {
     if (width <= 0 || total === 0) return;
     const index = clamp(Math.round(event.offset.x / width), 0, total - 1);
     if (index !== entryIndex()) {
+      beginTurning();
       entryIndex.set(index);
       activeEntryId = list[index]?.id ?? null;
       reportEntry(index, true);
     }
+    stopTurningSoon();
   }
 
   function onScrollEnd(event: { offset: { x: number } }) {
@@ -771,8 +909,9 @@ export function PagedReader(props: PagedProps) {
     // Only snap when the scroll stopped between pages. Animating to the
     // offset it is already at can start another scroll-end cycle forever.
     if (Math.abs(event.offset.x - target) > 0.5) {
+      beginTurning();
       if (destination !== null) beginScrollAnimation();
-      scrollRef?.scrollToOffset({ offset: target, animated: true });
+      scrollRef?.scrollTo({ x: target, animated: true });
       return;
     }
     if (destination !== null) {
@@ -783,6 +922,7 @@ export function PagedReader(props: PagedProps) {
         reportEntry(index, true);
       }
     }
+    stopTurning();
     // Keep only a few chapters behind the reader in the list.
     const current = untracked(() => chapter());
     const keepLo = Math.max(0, current - KEEP_BEHIND);
@@ -802,11 +942,13 @@ export function PagedReader(props: PagedProps) {
     const target = clamp(index, 0, list.length - 1);
     if (animated) {
       destination = target;
+      beginTurning();
       beginScrollAnimation();
     } else {
       destination = null;
+      stopTurning();
     }
-    scrollRef?.scrollToOffset({ offset: target * width, animated });
+    scrollRef?.scrollTo({ x: target * width, animated });
   }
 
   /** The page a tap should turn from: the animation in flight, else the last scroll. */
@@ -864,6 +1006,7 @@ export function PagedReader(props: PagedProps) {
     if (interactionTimer !== undefined) clearTimeout(interactionTimer);
     if (scrollingTimer !== undefined) clearTimeout(scrollingTimer);
     if (adjustingTimer !== undefined) clearTimeout(adjustingTimer);
+    if (turnTimer !== undefined) clearTimeout(turnTimer);
   });
 
   return (
@@ -887,7 +1030,7 @@ export function PagedReader(props: PagedProps) {
           </View>
         }
       >
-        <List
+        <Scroll
           ref={(node) => {
             scrollRef = node;
           }}
@@ -897,74 +1040,203 @@ export function PagedReader(props: PagedProps) {
           pagingEnabled
           bounces={false}
           scrollbar={false}
-          estimatedItemSize={Math.max(1, areaWidth())}
-          each={entries()}
-          keyExtractor={(entry) => String(entry.id)}
+          scrollValue={scrollX}
           scrollEventThrottle={32}
           onScroll={onScrollEvent}
           onScrollEnd={onScrollEnd}
           onScrollDragStart={() => {
+            dragging = true;
             beginInteraction();
+            beginTurning();
             props.onTurn();
           }}
+          onScrollDragEnd={() => {
+            dragging = false;
+            stopTurningSoon();
+          }}
         >
-          {(entry, index) => (
+          <View
+            style={{
+              flexDirection: "row",
+              width: Math.max(1, entries().length * Math.max(1, areaWidth())),
+              height: pageHeight(),
+            }}
+          >
             <View
               style={{
-                width: Math.max(1, areaWidth()),
+                width: pageWindow().lo * Math.max(1, areaWidth()),
                 height: pageHeight(),
-                paddingHorizontal: sideMargin(),
-                paddingVertical: PAGE_INSET,
-                overflow: "hidden",
               }}
+            />
+            <Each
+              of={pageWindow().items}
+              key={(item) => String(item.entry.id)}
             >
-              <View
-                testID={index() === entryIndex() ? "page-text" : undefined}
-                selectable
-                style={{
-                  width: textWidth(),
-                  height: textHeight(),
-                  overflow: "hidden",
-                }}
-              >
-                <Each
-                  of={entry().page.fragments}
-                  key={(fragment, fragmentIndex) =>
-                    `${entry().chapter}:${entry().pageIndex}:${fragmentIndex}:${fragment.id}:${fragment.startLine}:${fragment.endLine}`
-                  }
+              {(item) => (
+                <View
+                  testID={item().index === entryIndex() ? "page-layer" : undefined}
+                  accessibilityElementsHidden={item().index !== entryIndex()}
+                  style={pageStyle(item().index)}
                 >
-                  {(fragment) => {
-                    const layout = entry().layout;
-                    const fragmentValue = fragment();
-                    const block = layout.byId.get(fragmentValue.id);
-                    const measured = layout.measured.get(fragmentValue.id);
-                    if (!block || !measured) return null;
-                    return (
-                      <FlowFragmentView
-                        fragment={fragmentValue}
-                        block={block}
-                        measured={measured}
-                        textWidth={textWidth()}
-                        palette={props.palette()}
-                        styles={styles()}
-                        onLink={(url) => {
-                          const target = linkTarget(
-                            props.chapters,
-                            props.chapters[entry().chapter],
-                            url,
-                            resolvePath,
-                          );
-                          if (target >= 0) props.onLink(target);
+                  <If when={furnitureVisible(item().index)}>
+                    <View
+                      testID={
+                        item().index === entryIndex() ? "reader-page-header" : undefined
+                      }
+                      style={{
+                        position: "absolute",
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        paddingTop: safeArea().top,
+                        alignItems: "center",
+                        pointerEvents: "none",
+                      }}
+                    >
+                      <View
+                        style={{
+                          height: HEADER_HEIGHT,
+                          alignItems: "center",
+                          justifyContent: "center",
+                          paddingHorizontal: 104,
                         }}
-                        onImage={(image) => props.onImage(image)}
-                      />
-                    );
-                  }}
-                </Each>
-              </View>
-            </View>
-          )}
-        </List>
+                      >
+                        <Text
+                          class="text-xs"
+                          allowFontScaling={false}
+                          style={{
+                            color: props.palette().muted,
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {props.title}
+                        </Text>
+                      </View>
+                    </View>
+                  </If>
+                  <View
+                    testID={item().index === entryIndex() ? "page-text" : undefined}
+                    selectable
+                    style={{
+                      position: "absolute",
+                      left: sideMargin(),
+                      top: textTop(),
+                      width: textWidth(),
+                      height: textHeight(),
+                      overflow: "hidden",
+                    }}
+                  >
+                    <Each
+                      of={item().entry.page.fragments}
+                      key={(fragment, fragmentIndex) =>
+                        `${item().entry.chapter}:${item().entry.pageIndex}:${fragmentIndex}:${fragment.id}:${fragment.startLine}:${fragment.endLine}`
+                      }
+                    >
+                      {(fragment) => {
+                        const layout = item().entry.layout;
+                        const fragmentValue = fragment();
+                        const block = layout.byId.get(fragmentValue.id);
+                        const measured = layout.measured.get(fragmentValue.id);
+                        if (!block || !measured) return null;
+                        return (
+                          <FlowFragmentView
+                            fragment={fragmentValue}
+                            block={block}
+                            measured={measured}
+                            textWidth={textWidth()}
+                            palette={props.palette()}
+                            styles={styles()}
+                            onLink={(url) => {
+                              const target = linkTarget(
+                                props.chapters,
+                                props.chapters[item().entry.chapter],
+                                url,
+                                resolvePath,
+                              );
+                              if (target >= 0) props.onLink(target);
+                            }}
+                            onImage={(image) => props.onImage(image)}
+                          />
+                        );
+                      }}
+                    </Each>
+                  </View>
+                  <If when={furnitureVisible(item().index)}>
+                    <View
+                      testID={
+                        item().index === entryIndex() ? "reader-page-footer" : undefined
+                      }
+                      style={{
+                        position: "absolute",
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        paddingBottom: safeArea().bottom,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        pointerEvents: "none",
+                      }}
+                    >
+                      <View
+                        style={{
+                          height: FOOTER_HEIGHT,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          gap: 8,
+                          paddingHorizontal: 12,
+                        }}
+                      >
+                        <Text
+                          class="text-xs"
+                          allowFontScaling={false}
+                          style={{
+                            color: props.palette().muted,
+                            flexShrink: 1,
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {props.chapters[item().entry.chapter]?.title ?? ""}
+                        </Text>
+                        <Text
+                          testID={
+                            item().index === entryIndex() ? "reader-page" : undefined
+                          }
+                          class="text-xs"
+                          allowFontScaling={false}
+                          style={{ color: props.palette().muted }}
+                        >
+                          {`${item().entry.pageIndex + 1} / ${Math.max(
+                            1,
+                            item().entry.layout.pages.length,
+                          )}`}
+                        </Text>
+                        <Text
+                          testID={
+                            item().index === entryIndex() ? "reader-percent" : undefined
+                          }
+                          class="text-xs"
+                          allowFontScaling={false}
+                          style={{ color: props.palette().muted }}
+                        >
+                          {`${pagePercent(item().entry)}%`}
+                        </Text>
+                      </View>
+                    </View>
+                  </If>
+                </View>
+              )}
+            </Each>
+            <View
+              style={{
+                width:
+                  Math.max(0, entries().length - pageWindow().hi) *
+                  Math.max(1, areaWidth()),
+                height: pageHeight(),
+              }}
+            />
+          </View>
+        </Scroll>
       </If>
 
       {/* Offscreen measuring pass: `<Text onTextLayout>` reports the native

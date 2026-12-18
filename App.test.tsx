@@ -365,6 +365,42 @@ test("opens the settings sheet", async () => {
   await app.press("id:settings-close");
 });
 
+test("chooses and keeps the page turn animation", async () => {
+  const app = await open("./App.tsx", {
+    storage: seedBook({ title: "动画之书", chapters: 4, chapter: 1, mode: "paged" }),
+  });
+  await app.waitFor("id:library");
+  await app.press("text:动画之书");
+  await app.waitFor("id:reader");
+  await app.wait(400);
+
+  await app.press("id:reader-settings");
+  await app.waitFor("id:settings-sheet");
+  expect(app.shows("id:page-animation-slide")).toBe(true);
+  expect(app.shows("id:page-animation-fade")).toBe(true);
+  await app.press("id:page-animation-fade");
+  await app.press("id:settings-close");
+  await app.wait(100);
+  const settings = JSON.parse(app.storage()["quire.settings"] ?? "{}") as {
+    pageAnimation?: string;
+  };
+  expect(settings.pageAnimation).toBe("fade");
+
+  // Turning a page still works with the cross-fade selected.
+  const first = pageLabel(app);
+  await app.press("id:reader-surface", { position: { x: 360, y: 400 } });
+  const turned = await waitForPage(app, (label) => label !== null && label !== first);
+  expect(turned).not.toBeNull();
+
+  // The animation choice belongs to paged mode.
+  await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
+  await app.waitFor("id:reader-settings");
+  await app.press("id:reader-settings");
+  await app.waitFor("id:settings-sheet");
+  await app.press("id:mode-scroll");
+  expect(app.shows("id:page-animation-slide")).toBe(false);
+});
+
 test("changes the page margin and paragraph spacing", async () => {
   const app = await open("./App.tsx", {
     storage: seedBook({ title: "边距之书", chapters: 4, chapter: 1, mode: "paged" }),
@@ -525,6 +561,36 @@ test("scroll mode fills the screen behind system insets", async () => {
   await app.wait(300);
   expect(app.layout("id:reader-surface")?.height).toBe(844);
   expect(app.layout("id:reader")?.height).toBe(844);
+});
+
+test("paged pages fill the screen and carry their own head and tail", async () => {
+  const app = await open("./App.tsx", {
+    storage: seedBook({ title: "整页之书", chapters: 3, chapter: 1, mode: "paged" }),
+    platform: "ios",
+    width: 390,
+    height: 844,
+    safeArea: { top: 47, bottom: 34, left: 0, right: 0 },
+  });
+  await app.waitFor("id:library");
+  await app.press("text:整页之书");
+  await app.waitFor("id:reader");
+  await app.wait(400);
+
+  expect(app.layout("id:reader-surface")?.height).toBe(844);
+  expect(app.layout("id:reader-scroll")?.height).toBe(844);
+  expect(app.layout("id:page-layer")?.height).toBe(844);
+  const header = app.layout("id:reader-page-header");
+  const footer = app.layout("id:reader-page-footer");
+  const text = app.layout("id:page-text");
+  expect(header).not.toBeNull();
+  expect(footer).not.toBeNull();
+  expect(text).not.toBeNull();
+  expect(header!.y).toBe(0);
+  expect(header!.height).toBeGreaterThanOrEqual(47 + 44);
+  expect(Math.round(footer!.y + footer!.height)).toBe(844);
+  expect(footer!.y).toBeLessThanOrEqual(844 - (34 + 50));
+  expect(text!.y).toBeGreaterThanOrEqual(header!.height);
+  expect(text!.y + text!.height).toBeLessThanOrEqual(footer!.y);
 });
 
 test("tapping the text hides the chrome in scroll mode", async () => {
