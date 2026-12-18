@@ -22,7 +22,9 @@ export function isApple(): boolean {
 /**
  * Apple platforms use the system Liquid Glass material (`glassEffect`), with
  * `backdropFilter` as the native blur fallback on systems before iOS 26.
- * Other platforms get the app's own translucent blur.
+ * Other platforms get the app's own translucent blur. Note: nsh 0.9 only
+ * forwards `interactive` glass on macOS 27+, so iOS press scale/bounce is
+ * provided by the controls' `active:scale-*` + spring transition classes.
  */
 export function glassTintSurface(
   tint: ColorValue,

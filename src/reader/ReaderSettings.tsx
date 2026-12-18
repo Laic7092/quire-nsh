@@ -52,7 +52,7 @@ function SegmentedControl<T extends string>(props: {
               role="button"
               accessibilityLabel={`${props.label} ${entry().label}`}
               onPress={() => props.onChange(entry().value)}
-              class="flex-1 items-center justify-center active:opacity-75"
+              class="flex-1 items-center justify-center transition-transform duration-150 ease-spring-[620,36] active:scale-[0.97] active:opacity-80 motion-reduce:active:scale-100"
               style={{
                 backgroundColor:
                   props.value === entry().value ? props.palette.accent : "transparent",
@@ -241,7 +241,7 @@ export function ReaderSettingsPanel(props: {
                   role="button"
                   accessibilityLabel={`背景 ${entry().label}`}
                   onPress={() => change({ theme: entry().theme as ReaderTheme })}
-                  class="flex-1 flex-row items-center justify-center gap-1.5 active:opacity-75"
+                  class="flex-1 flex-row items-center justify-center gap-1.5 transition-transform duration-150 ease-spring-[620,36] active:scale-[0.96] active:opacity-80 motion-reduce:active:scale-100"
                   style={{
                     height: 40,
                     borderRadius: 10,

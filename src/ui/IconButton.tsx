@@ -46,12 +46,11 @@ export function IconButton(props: {
       disabled={props.disabled ?? false}
       onPress={props.onPress}
       hitSlop={props.hitSlop ?? 8}
-      class="items-center justify-center active:opacity-70"
+      class="items-center justify-center transition-transform duration-150 ease-spring-[620,36] active:scale-[0.94] active:opacity-80 disabled:opacity-40 motion-reduce:active:scale-100"
       style={{
         width: size,
         height: size,
         borderRadius: size / 2,
-        opacity: props.disabled ? 0.4 : 1,
         ...defaultSurface,
       }}
     >
