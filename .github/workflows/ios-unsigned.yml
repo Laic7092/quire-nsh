@@ -11,6 +11,10 @@ permissions:
 
 env:
   NSH_VERSION: v0.9.0
+  CARGO_PROFILE_RUNNER_LTO: "false"
+  CARGO_PROFILE_RUNNER_OPT_LEVEL: "1"
+  CARGO_PROFILE_RUNNER_CODEGEN_UNITS: "16"
+  CARGO_PROFILE_RUNNER_STRIP: "none"
 
 jobs:
   build:
@@ -31,25 +35,13 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      - name: Configure fast CI Rust profile
-        run: |
-          set -euo pipefail
-          mkdir -p .cargo
-          cat > .cargo/config.toml <<'EOF'
-          [profile.dev]
-          opt-level = 0
-          debug = false
-          incremental = false
-          [profile.dev.package."*"]
-          opt-level = 0
-          [profile.runner]
-          opt-level = 0
-          lto = false
-          codegen-units = 256
-          strip = "none"
-          debug = false
-          incremental = false
-          EOF
+      - name: Restore iOS Rust target cache
+        uses: actions/cache/restore@v4
+        with:
+          path: target
+          key: macOS-rust-${{ hashFiles('nsh.lock', 'ext/quire-legado/Cargo.lock') }}
+          restore-keys: |
+            macOS-rust-
 
       - name: Install nsh
         run: |
