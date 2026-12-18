@@ -32,8 +32,58 @@ impl Legado {
         imp::import(text).await
     }
 
+    pub fn sources(json: String) -> Result<String, String> {
+        imp::sources(json)
+    }
+
+    pub fn rss_sources(json: String) -> Result<String, String> {
+        imp::rss_sources(json)
+    }
+
     pub async fn search(source_json: String, key: String, page: i32) -> Result<String, String> {
         imp::search(source_json, key, page).await
+    }
+
+    pub async fn explore(source_json: String, url: String) -> Result<String, String> {
+        imp::explore(source_json, url).await
+    }
+
+    pub async fn explore_page(
+        source_json: String,
+        url: String,
+        key: String,
+        page: i32,
+    ) -> Result<String, String> {
+        imp::explore_page(source_json, url, key, page).await
+    }
+
+    pub async fn rss_articles(source_json: String, sort_url: String) -> Result<String, String> {
+        imp::rss_articles(source_json, sort_url).await
+    }
+
+    pub async fn rss_content(source_json: String, article_json: String) -> Result<String, String> {
+        imp::rss_content(source_json, article_json).await
+    }
+
+    pub async fn cookie_header(source_json: String, url: String) -> Result<String, String> {
+        imp::cookie_header(source_json, url).await
+    }
+
+    pub async fn set_cookie(
+        source_json: String,
+        url: String,
+        cookie: String,
+    ) -> Result<String, String> {
+        imp::set_cookie(source_json, url, cookie).await
+    }
+
+    pub async fn eval(
+        source_json: String,
+        script: String,
+        input: String,
+        base_url: String,
+    ) -> Result<String, String> {
+        imp::eval(source_json, script, input, base_url).await
     }
 
     pub async fn info(source_json: String, book_url: String) -> Result<String, String> {
@@ -73,11 +123,53 @@ mod imp {
         fn legado_free(text: *mut c_char);
         fn legado_last_error(engine: *const LegadoEngine) -> *mut c_char;
         fn legado_import(engine: *mut LegadoEngine, text: *const c_char) -> *mut c_char;
+        fn legado_sources(json: *const c_char) -> *mut c_char;
+        fn legado_rss_sources(json: *const c_char) -> *mut c_char;
         fn legado_search(
             engine: *mut LegadoEngine,
             source_json: *const c_char,
             key: *const c_char,
             page: c_int,
+        ) -> *mut c_char;
+        fn legado_explore(
+            engine: *mut LegadoEngine,
+            source_json: *const c_char,
+            url: *const c_char,
+        ) -> *mut c_char;
+        fn legado_explore_page(
+            engine: *mut LegadoEngine,
+            source_json: *const c_char,
+            url: *const c_char,
+            key: *const c_char,
+            page: c_int,
+        ) -> *mut c_char;
+        fn legado_rss_articles(
+            engine: *mut LegadoEngine,
+            source_json: *const c_char,
+            sort_url: *const c_char,
+        ) -> *mut c_char;
+        fn legado_rss_content(
+            engine: *mut LegadoEngine,
+            source_json: *const c_char,
+            article_json: *const c_char,
+        ) -> *mut c_char;
+        fn legado_cookie_header(
+            engine: *mut LegadoEngine,
+            source_json: *const c_char,
+            url: *const c_char,
+        ) -> *mut c_char;
+        fn legado_set_cookie(
+            engine: *mut LegadoEngine,
+            source_json: *const c_char,
+            url: *const c_char,
+            cookie: *const c_char,
+        ) -> *mut c_char;
+        fn legado_eval(
+            engine: *mut LegadoEngine,
+            source_json: *const c_char,
+            script: *const c_char,
+            input: *const c_char,
+            base_url: *const c_char,
         ) -> *mut c_char;
         fn legado_info(
             engine: *mut LegadoEngine,
@@ -123,6 +215,9 @@ mod imp {
         }
         config.insert("userNs".into(), serde_json::Value::String("quire".into()));
         config.insert("timeoutSecs".into(), serde_json::Value::from(30));
+        // Books sources talk to sites directly, like Legado on Android. Following
+        // a stale desktop HTTP_PROXY env var made source requests hang forever.
+        config.insert("direct".into(), serde_json::Value::Bool(true));
         let config = CString::new(serde_json::Value::Object(config).to_string())
             .map_err(|_| "bad config".to_string())?;
         let engine = unsafe { legado_open(config.as_ptr()) };
@@ -199,12 +294,131 @@ mod imp {
         .await
     }
 
+    pub fn sources(json: String) -> Result<String, String> {
+        let json = cstring(&json, "json")?;
+        let answer = unsafe { legado_sources(json.as_ptr()) };
+        unsafe { take_answer(std::ptr::null_mut(), answer) }
+    }
+
+    pub fn rss_sources(json: String) -> Result<String, String> {
+        let json = cstring(&json, "json")?;
+        let answer = unsafe { legado_rss_sources(json.as_ptr()) };
+        unsafe { take_answer(std::ptr::null_mut(), answer) }
+    }
+
     pub async fn search(source_json: String, key: String, page: i32) -> Result<String, String> {
         run(move || {
             let handle = handle()?;
             let source = cstring(&source_json, "source")?;
             let key = cstring(&key, "key")?;
             let answer = unsafe { legado_search(handle.0, source.as_ptr(), key.as_ptr(), page) };
+            unsafe { take_answer(handle.0, answer) }
+        })
+        .await
+    }
+
+    pub async fn explore(source_json: String, url: String) -> Result<String, String> {
+        run(move || {
+            let handle = handle()?;
+            let source = cstring(&source_json, "source")?;
+            let url = cstring(&url, "url")?;
+            let answer = unsafe { legado_explore(handle.0, source.as_ptr(), url.as_ptr()) };
+            unsafe { take_answer(handle.0, answer) }
+        })
+        .await
+    }
+
+    pub async fn explore_page(
+        source_json: String,
+        url: String,
+        key: String,
+        page: i32,
+    ) -> Result<String, String> {
+        run(move || {
+            let handle = handle()?;
+            let source = cstring(&source_json, "source")?;
+            let url = cstring(&url, "url")?;
+            let key = cstring(&key, "key")?;
+            let answer = unsafe {
+                legado_explore_page(handle.0, source.as_ptr(), url.as_ptr(), key.as_ptr(), page)
+            };
+            unsafe { take_answer(handle.0, answer) }
+        })
+        .await
+    }
+
+    pub async fn rss_articles(source_json: String, sort_url: String) -> Result<String, String> {
+        run(move || {
+            let handle = handle()?;
+            let source = cstring(&source_json, "source")?;
+            let sort_url = cstring(&sort_url, "sort_url")?;
+            let answer = unsafe {
+                legado_rss_articles(handle.0, source.as_ptr(), sort_url.as_ptr())
+            };
+            unsafe { take_answer(handle.0, answer) }
+        })
+        .await
+    }
+
+    pub async fn rss_content(source_json: String, article_json: String) -> Result<String, String> {
+        run(move || {
+            let handle = handle()?;
+            let source = cstring(&source_json, "source")?;
+            let article = cstring(&article_json, "article")?;
+            let answer = unsafe {
+                legado_rss_content(handle.0, source.as_ptr(), article.as_ptr())
+            };
+            unsafe { take_answer(handle.0, answer) }
+        })
+        .await
+    }
+
+    pub async fn cookie_header(source_json: String, url: String) -> Result<String, String> {
+        run(move || {
+            let handle = handle()?;
+            let source = cstring(&source_json, "source")?;
+            let url = cstring(&url, "url")?;
+            let answer = unsafe {
+                legado_cookie_header(handle.0, source.as_ptr(), url.as_ptr())
+            };
+            unsafe { take_answer(handle.0, answer) }
+        })
+        .await
+    }
+
+    pub async fn set_cookie(
+        source_json: String,
+        url: String,
+        cookie: String,
+    ) -> Result<String, String> {
+        run(move || {
+            let handle = handle()?;
+            let source = cstring(&source_json, "source")?;
+            let url = cstring(&url, "url")?;
+            let cookie = cstring(&cookie, "cookie")?;
+            let answer = unsafe {
+                legado_set_cookie(handle.0, source.as_ptr(), url.as_ptr(), cookie.as_ptr())
+            };
+            unsafe { take_answer(handle.0, answer) }
+        })
+        .await
+    }
+
+    pub async fn eval(
+        source_json: String,
+        script: String,
+        input: String,
+        base_url: String,
+    ) -> Result<String, String> {
+        run(move || {
+            let handle = handle()?;
+            let source = cstring(&source_json, "source")?;
+            let script = cstring(&script, "script")?;
+            let input = cstring(&input, "input")?;
+            let base_url = cstring(&base_url, "base_url")?;
+            let answer = unsafe {
+                legado_eval(handle.0, source.as_ptr(), script.as_ptr(), input.as_ptr(), base_url.as_ptr())
+            };
             unsafe { take_answer(handle.0, answer) }
         })
         .await
@@ -267,7 +481,57 @@ mod imp {
         err()
     }
 
+    pub fn sources(_json: String) -> Result<String, String> {
+        err()
+    }
+
+    pub fn rss_sources(_json: String) -> Result<String, String> {
+        err()
+    }
+
     pub async fn search(_source_json: String, _key: String, _page: i32) -> Result<String, String> {
+        err()
+    }
+
+    pub async fn explore(_source_json: String, _url: String) -> Result<String, String> {
+        err()
+    }
+
+    pub async fn explore_page(
+        _source_json: String,
+        _url: String,
+        _key: String,
+        _page: i32,
+    ) -> Result<String, String> {
+        err()
+    }
+
+    pub async fn rss_articles(_source_json: String, _sort_url: String) -> Result<String, String> {
+        err()
+    }
+
+    pub async fn rss_content(_source_json: String, _article_json: String) -> Result<String, String> {
+        err()
+    }
+
+    pub async fn cookie_header(_source_json: String, _url: String) -> Result<String, String> {
+        err()
+    }
+
+    pub async fn set_cookie(
+        _source_json: String,
+        _url: String,
+        _cookie: String,
+    ) -> Result<String, String> {
+        err()
+    }
+
+    pub async fn eval(
+        _source_json: String,
+        _script: String,
+        _input: String,
+        _base_url: String,
+    ) -> Result<String, String> {
         err()
     }
 

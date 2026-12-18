@@ -7,6 +7,9 @@ import { colorScheme, Storage } from "nsh";
 import { mkdir, readFile, readdir, rmdir, unlink, writeFile } from "fs/promises";
 import { parseEpub } from "./epub";
 import { decodeBytes, fromBase64, toBase64 } from "./text";
+import { sha256Hex } from "./hash";
+import { packBook } from "./pack";
+import { findDuplicateBook } from "./dedupe";
 import { parseTxt } from "./txt";
 import { fetchOnlineChapterHtml } from "./legado/search";
 import {
@@ -648,7 +651,22 @@ export async function saveOnlineBook(input: {
 }
 
 /** Parses a picked file and stores it, giving back what the shelf shows of it. */
-export async function importBook(name: string, bytes: Uint8Array): Promise<BookMeta> {
+export class DuplicateBookError extends Error {
+  book: BookMeta;
+  contentHash: string;
+  constructor(book: BookMeta, contentHash: string) {
+    super(`《${book.title}》已经在书架里了`);
+    this.name = "DuplicateBookError";
+    this.book = book;
+    this.contentHash = contentHash;
+  }
+}
+
+export async function importBook(
+  name: string,
+  bytes: Uint8Array,
+  existingBooks: BookMeta[] = [],
+): Promise<BookMeta> {
   const format = formatOf(name);
   if (!format) throw new Error("只支持 EPUB 和 TXT 文件");
   const fallbackTitle = titleOf(name);
@@ -664,6 +682,16 @@ export async function importBook(name: string, bytes: Uint8Array): Promise<BookM
   if (content.chapters.length === 0) throw new Error("这本书里没有能读的内容");
   if (!content.title.trim()) content.title = fallbackTitle;
 
+  const contentHash = await sha256Hex(packBook(content));
+  const sourceHash = await sha256Hex(bytes);
+  const existing = findDuplicateBook(existingBooks, {
+    title: content.title,
+    author: content.author,
+    contentHash,
+    sourceHash,
+  });
+  if (existing) throw new DuplicateBookError(existing, contentHash);
+
   const id = newId();
   await saveBook(id, content);
 
@@ -678,6 +706,8 @@ export async function importBook(name: string, bytes: Uint8Array): Promise<BookM
     percent: 0,
     local: true,
     cloud: false,
+    contentHash,
+    sourceHash,
     ...(content.cover ? { cover: { key: content.cover.key, mime: content.cover.mime } } : {}),
   };
 }

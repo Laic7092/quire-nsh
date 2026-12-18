@@ -474,6 +474,7 @@ export function Reader(props: ReaderProps) {
       }}
       statusBar={{
         foreground: props.settings().theme === "dark" ? "light" : "dark",
+        hidden: !chrome(),
         animated: true,
       }}
       style={{ flex: 1, backgroundColor: palette().background }}

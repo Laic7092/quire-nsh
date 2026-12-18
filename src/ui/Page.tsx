@@ -8,12 +8,13 @@ import {
   type Accessor,
   type HeaderItem,
   type JSX,
+  type ScreenAnimation,
   type ViewStyle,
 } from "nsh";
 import { NavPage } from "nsh/base";
 import backIcon from "../icons/back.svg";
 import { IconButton } from "./IconButton";
-import { isMobile } from "./surface";
+import { isIOS, isMobile } from "./surface";
 
 export interface DesktopBack {
   label: string;
@@ -26,6 +27,7 @@ export function Page(props: {
   testID?: string;
   largeTitle?: boolean;
   headerVisible?: boolean;
+  animation?: ScreenAnimation;
   iosHeaderItems?: HeaderItem[];
   /** The same actions on Android and as the iOS fallback; also shown on the desktop header. */
   actions?: JSX.Element;
@@ -77,10 +79,10 @@ export function Page(props: {
           </View>
         )
         : undefined;
-  const ios =
-    props.iosHeaderItems && props.iosHeaderItems.length > 0
-      ? { headerRightItems: props.iosHeaderItems }
-      : undefined;
+  const nativeHeaderItems = isIOS() && (props.iosHeaderItems?.length ?? 0) > 0;
+  const ios = nativeHeaderItems
+    ? { headerRightItems: props.iosHeaderItems }
+    : undefined;
   return (
     <NavPage
       title={props.title}
@@ -88,8 +90,9 @@ export function Page(props: {
       headerLargeTitle={props.largeTitle ?? true}
       headerVisible={props.headerVisible ?? true}
       headerShadowVisible={false}
+      animation={props.animation}
       ios={ios}
-      headerRight={mobile ? props.actions : undefined}
+      headerRight={mobile && !nativeHeaderItems ? props.actions : undefined}
       header={header}
       onDismiss={props.onDismiss}
       statusBar={props.statusBar}

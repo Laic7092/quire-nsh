@@ -10,6 +10,39 @@ export interface BookSourceEntry {
   addedAt: number;
 }
 
+export interface RssSourceEntry {
+  id: string;
+  name: string;
+  url: string;
+  group: string;
+  enabled: boolean;
+  json: string;
+  addedAt: number;
+}
+
+export interface ExploreCategory {
+  title: string;
+  url: string;
+}
+
+export interface RssArticle {
+  origin?: string;
+  sort?: string;
+  title: string;
+  order?: number;
+  link: string;
+  pubDate?: string | null;
+  description?: string | null;
+  content?: string | null;
+  image?: string | null;
+  fallback?: boolean;
+}
+
+export interface RssPage {
+  articles: RssArticle[];
+  nextUrl: string;
+}
+
 export interface SourceBook {
   name: string;
   author: string;
@@ -54,5 +87,6 @@ export interface SourceDetail {
 
 export interface ImportedSources {
   objects: { bookSourceName?: unknown; bookSourceUrl?: unknown; bookSourceGroup?: unknown }[];
+  rssSources?: { sourceName?: unknown; sourceUrl?: unknown; sourceGroup?: unknown }[];
   unknown: number;
 }

@@ -1,60 +1,275 @@
-// Book sources page: orchestrates source management, cross-source search,
-// book details and the WebView fallback. Each part lives in its own module.
+// Book sources page: cross-source search, book-source discover categories,
+// RSS subscriptions and source management.
 
-import { effect, Image, List, signal, Text, token, View, type HeaderItem } from "nsh";
-import { Input } from "nsh/base";
+import {
+  computed,
+  effect,
+  Image,
+  List,
+  Scroll,
+  signal,
+  Text,
+  token,
+  View,
+  type HeaderItem,
+} from "nsh";
+import { Input, Tab, Tabs, TextView } from "nsh/base";
 import closeIcon from "./icons/close.svg";
 import globeIcon from "./icons/globe.svg";
 import plusIcon from "./icons/plus.svg";
 import searchIcon from "./icons/search.svg";
-import settingsIcon from "./icons/settings.svg";
 import stopIcon from "./icons/stop.svg";
-import { BookDetailDialog } from "./discover/BookDetailDialog";
+import tocIcon from "./icons/toc.svg";
+import { PickerMenu } from "./discover/PickerMenu";
 import { SourceImportDialog } from "./discover/SourceImportDialog";
 import { SourceManageDialog } from "./discover/SourceManageDialog";
 import { SourceWebView, type WebPage } from "./discover/SourceWebView";
 import { engineAvailable } from "./legado/engine";
-import { cancelSearch, fetchSourceDetail, searchSources } from "./legado/search";
-import { loadSources, searchUrlFor } from "./legado/sources";
+import { categoriesFor, loadExplorePage } from "./legado/explore";
+import {
+  loadRssArticleContent,
+  loadRssArticles,
+  rssCategoriesFor,
+  rssContentHtml,
+} from "./legado/rss";
+import {
+  cancelSearch,
+  fetchSourceDetail,
+  normalizeSearchText,
+  rankSearchHits,
+  searchSources,
+} from "./legado/search";
+import {
+  loadRssSources,
+  loadSources,
+  seedSourceVariable,
+} from "./legado/sources";
 import type {
   BookSourceEntry,
-  SourceDetail,
+  ExploreCategory,
+  RssArticle,
+  RssSourceEntry,
   SourceSearchHit,
 } from "./legado/types";
-import { saveOnlineBook } from "./store";
 import { messageOf } from "./theme";
 import { Card } from "./ui/Card";
 import { EmptyState } from "./ui/EmptyState";
 import { IconButton } from "./ui/IconButton";
 import { Page } from "./ui/Page";
+import { Sheet } from "./ui/Sheet";
 import type { BookMeta } from "./types";
 
 export interface DiscoverPageProps {
   onAdded: (book: BookMeta) => void;
+  onOpenDetail: (hit: SourceSearchHit) => void;
+}
+
+type DiscoverMode = "search" | "explore" | "rss";
+
+function isExactHit(hit: SourceSearchHit, normalizedQuery: string): boolean {
+  if (!normalizedQuery) return false;
+  return (
+    normalizeSearchText(hit.name) === normalizedQuery ||
+    normalizeSearchText(hit.author) === normalizedQuery
+  );
+}
+
+function ToggleChip(props: {
+  label: string;
+  selected: boolean;
+  onPress: () => void;
+  testID?: string;
+}) {
+  return (
+    <View
+      testID={props.testID}
+      role="button"
+      accessibilityLabel={props.label}
+      onPress={props.onPress}
+      class="rounded-full border px-3 py-1.5 active:opacity-70"
+      style={{
+        borderColor: props.selected ? token("primary") : token("border"),
+        backgroundColor: props.selected ? token("primary") : token("card"),
+      }}
+    >
+      <Text
+        class="text-xs font-medium"
+        style={{ color: props.selected ? token("primary-foreground") : token("foreground") }}
+      >
+        {props.label}
+      </Text>
+    </View>
+  );
+}
+
+function SearchHitCard(props: {
+  hit: SourceSearchHit;
+  testID: string;
+  onPress: () => void;
+}) {
+  return (
+    <Card
+      testID={props.testID}
+      role="button"
+      accessibilityLabel={`查看《${props.hit.name}》`}
+      onPress={props.onPress}
+      style={{ flexDirection: "row", gap: 12, padding: 12 }}
+    >
+      <View
+        class="items-center justify-center overflow-hidden rounded-lg bg-muted"
+        style={{ width: 44, height: 60 }}
+      >
+        <If
+          when={props.hit.coverUrl ?? undefined}
+          else={
+            <Image
+              src={globeIcon}
+              style={{ width: 20, height: 20, tintColor: token("muted-foreground") }}
+              fadeDuration={0}
+            />
+          }
+        >
+          {(src) => (
+            <Image
+              src={src()}
+              fadeDuration={0}
+              style={{ width: 44, height: 60, objectFit: "cover" }}
+            />
+          )}
+        </If>
+      </View>
+      <View class="flex-1 gap-1">
+        <Text class="text-base font-medium text-foreground" style={{ numberOfLines: 1 }}>
+          {props.hit.name}
+        </Text>
+        <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+          {props.hit.author || "佚名"} · {props.hit.sourceName}
+        </Text>
+        <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>
+          {props.hit.intro || props.hit.lastChapter || "没有简介"}
+        </Text>
+      </View>
+    </Card>
+  );
+}
+
+function RssArticleCard(props: {
+  article: RssArticle;
+  testID: string;
+  onPress: () => void;
+}) {
+  return (
+    <Card
+      testID={props.testID}
+      role="button"
+      accessibilityLabel={`阅读 ${props.article.title}`}
+      onPress={props.onPress}
+      style={{ flexDirection: "row", gap: 12, padding: 12 }}
+    >
+      <View class="flex-1 gap-1">
+        <Text class="text-base font-medium text-foreground" style={{ numberOfLines: 2 }}>
+          {props.article.title || "未命名文章"}
+        </Text>
+        <If when={(props.article.description ?? "").length > 0}>
+          <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>
+            {props.article.description ?? ""}
+          </Text>
+        </If>
+        <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+          {props.article.pubDate || props.article.sort || "订阅文章"}
+        </Text>
+      </View>
+      <If when={props.article.image ?? undefined}>
+        {(src) => (
+          <Image
+            src={src()}
+            fadeDuration={0}
+            style={{ width: 56, height: 56, borderRadius: 8, objectFit: "cover" }}
+          />
+        )}
+      </If>
+    </Card>
+  );
 }
 
 export function DiscoverPage(props: DiscoverPageProps) {
   const available = engineAvailable();
   const sources = signal<BookSourceEntry[]>([]);
+  const rssSources = signal<RssSourceEntry[]>([]);
+  const mode = signal<DiscoverMode>("search");
+
   const query = signal("");
+  const searchedQuery = signal("");
+  const exactOnly = signal(false);
   const searching = signal(false);
   const stopped = signal(false);
   const hits = signal<SourceSearchHit[]>([]);
   const searchNote = signal("");
   const importOpen = signal(false);
   const manageOpen = signal(false);
-  const detailOpen = signal(false);
-  const detailHit = signal<SourceSearchHit | null>(null);
-  const detail = signal<SourceDetail | null>(null);
-  const detailBusy = signal(false);
-  const detailError = signal("");
-  const added = signal(false);
   const web = signal<WebPage | null>(null);
+
+  const exploreSourceId = signal("");
+  const exploreCategoryUrl = signal("");
+  const exploreHits = signal<SourceSearchHit[]>([]);
+  const explorePage = signal(1);
+  const exploreBusy = signal(false);
+  const exploreNote = signal("");
+  const exploreHasMore = signal(true);
+  let exploreSeq = 0;
+
+  const rssSourceId = signal("");
+  const rssSortUrl = signal("");
+  const rssArticles = signal<RssArticle[]>([]);
+  const rssNextUrl = signal("");
+  const rssBusy = signal(false);
+  const rssNote = signal("");
+  let rssSeq = 0;
+
+  const articleOpen = signal(false);
+  const articleTarget = signal<RssArticle | null>(null);
+  const articleSource = signal<RssSourceEntry | null>(null);
+  const articleContent = signal("");
+  const articleBusy = signal(false);
+  const articleError = signal("");
+
   let cancelled = false;
 
+  const rankedHits = computed(() => rankSearchHits(hits(), searchedQuery()));
+  const visibleHits = computed(() => {
+    const list = rankedHits();
+    if (!exactOnly()) return list;
+    const key = normalizeSearchText(searchedQuery());
+    return list.filter((hit) => isExactHit(hit, key));
+  });
+
+  const exploreSources = computed(() =>
+    sources().filter((source) => source.enabled && categoriesFor(source).length > 0),
+  );
+  const exploreSource = computed(() =>
+    exploreSources().find((source) => source.id === exploreSourceId()) ?? null,
+  );
+  const exploreCategories = computed(() => {
+    const source = exploreSource();
+    return source ? categoriesFor(source) : [];
+  });
+  const activeRss = computed(() => rssSources().filter((source) => source.enabled));
+  const rssSource = computed(() =>
+    activeRss().find((source) => source.id === rssSourceId()) ?? null,
+  );
+  const rssCategories = computed(() => {
+    const source = rssSource();
+    return source ? rssCategoriesFor(source) : [];
+  });
+
   effect(() => {
-    void loadSources().then((list) => {
-      if (!cancelled) sources.set(list);
+    void Promise.all([loadSources(), loadRssSources()]).then(([list, rssList]) => {
+      if (cancelled) return;
+      sources.set(list);
+      rssSources.set(rssList);
+      for (const source of list) void seedSourceVariable(source);
+      if (mode() === "explore") void startExplore();
+      if (mode() === "rss") void startRss();
     });
     return () => {
       cancelled = true;
@@ -63,7 +278,22 @@ export function DiscoverPage(props: DiscoverPageProps) {
   });
 
   async function reloadSources() {
-    sources.set(await loadSources());
+    const [bookList, rssList] = await Promise.all([loadSources(), loadRssSources()]);
+    sources.set(bookList);
+    rssSources.set(rssList);
+    if (mode() === "explore") await startExplore();
+    if (mode() === "rss") await startRss();
+  }
+
+  function switchMode(next: DiscoverMode) {
+    if (next === mode()) return;
+    if (searching() && next !== "search") {
+      stopped.set(true);
+      cancelSearch();
+    }
+    mode.set(next);
+    if (next === "explore") void startExplore();
+    if (next === "rss") void startRss();
   }
 
   async function search() {
@@ -80,20 +310,42 @@ export function DiscoverPage(props: DiscoverPageProps) {
     }
     searching.set(true);
     stopped.set(false);
+    searchedQuery.set(key);
     hits.set([]);
     searchNote.set(`正在搜索 ${active.length} 个书源…`);
+    const exactQuery = normalizeSearchText(key);
     let shouldStop = false;
     const timer = setTimeout(() => {
       if (!cancelled && searching() && hits().length === 0) searchNote.set("还在搜索…");
     }, 4000);
     try {
-      const result = await searchSources(key, () => shouldStop || cancelled);
+      const result = await searchSources(
+        key,
+        () => shouldStop || cancelled,
+        (batch, progress) => {
+          if (cancelled || shouldStop) return;
+          if (batch.length > 0) hits.set([...hits(), ...batch]);
+          const exact = hits().filter((hit) => isExactHit(hit, exactQuery)).length;
+          const failed = progress.failed > 0 ? `，${progress.failed} 个失败` : "";
+          const found = hits().length;
+          searchNote.set(
+            `已搜索 ${progress.done}/${progress.total} 个书源 · ${found} 个结果${
+              exact > 0 ? `（精确 ${exact}）` : ""
+            }${failed}`,
+          );
+        },
+      );
       if (cancelled) return;
-      hits.set(result.hits);
+      const exact = hits().filter((hit) => isExactHit(hit, exactQuery)).length;
       const failed = result.failed > 0 ? `，${result.failed} 个书源失败` : "";
-      if (shouldStop) searchNote.set(`已停止，找到 ${result.hits.length} 个结果${failed}`);
-      else if (result.hits.length === 0) searchNote.set(`没有找到结果${failed}`);
-      else searchNote.set(`找到 ${result.hits.length} 个结果${failed}`);
+      const exactNote = exact > 0 ? `，其中精确匹配 ${exact} 个` : "";
+      if (shouldStop) {
+        searchNote.set(`已停止，找到 ${result.hits.length} 个结果${exactNote}${failed}`);
+      } else if (result.hits.length === 0) {
+        searchNote.set(`没有找到结果${failed}`);
+      } else {
+        searchNote.set(`找到 ${result.hits.length} 个结果${exactNote}${failed}`);
+      }
     } catch (error) {
       if (!cancelled) searchNote.set(messageOf(error));
     } finally {
@@ -108,64 +360,177 @@ export function DiscoverPage(props: DiscoverPageProps) {
     cancelSearch();
   }
 
-  async function openDetail(hit: SourceSearchHit) {
-    detailHit.set(hit);
-    detail.set(null);
-    detailError.set("");
-    added.set(false);
-    detailOpen.set(true);
-    detailBusy.set(true);
-    try {
-      const result = await fetchSourceDetail(hit.sourceId, hit);
-      if (detailHit()?.bookUrl === hit.bookUrl) detail.set(result);
-    } catch (error) {
-      detailError.set(messageOf(error));
-    }
-    detailBusy.set(false);
-  }
-
-  async function addDetail() {
-    const hit = detailHit();
-    const info = detail();
-    if (!hit || !info || added()) return;
-    detailBusy.set(true);
-    try {
-      const book = await saveOnlineBook({
-        name: info.book.name || hit.name,
-        author: info.book.author || hit.author,
-        online: {
-          sourceId: hit.sourceId,
-          bookUrl: info.book.bookUrl || hit.bookUrl,
-          ...(info.book.tocUrl ? { tocUrl: info.book.tocUrl } : {}),
-          ...(info.book.coverUrl || hit.coverUrl
-            ? { coverUrl: (info.book.coverUrl || hit.coverUrl) ?? undefined }
-            : {}),
-          ...(info.book.intro || hit.intro
-            ? { intro: info.book.intro || hit.intro || undefined }
-            : {}),
-        },
-        chapters: info.chapters.map((chapter) => ({
-          title: chapter.title || "未命名章节",
-          url: chapter.url,
-        })),
-      });
-      added.set(true);
-      props.onAdded(book);
-    } catch (error) {
-      detailError.set(messageOf(error));
-    }
-    detailBusy.set(false);
-  }
-
   function openWeb(url: string, title: string, note = "") {
     web.set({ url, title, note });
+  }
+
+  async function startExplore() {
+    const list = exploreSources();
+    if (list.length === 0) {
+      exploreHits.set([]);
+      exploreNote.set(
+        sources().length === 0
+          ? "还没有书源，点右上角加号导入"
+          : "没有启用带发现页（exploreUrl）的书源",
+      );
+      return;
+    }
+    const source = list.find((item) => item.id === exploreSourceId()) ?? list[0];
+    exploreSourceId.set(source.id);
+    const cats = categoriesFor(source);
+    const category = cats.find((item) => item.url === exploreCategoryUrl()) ?? cats[0];
+    if (!category) {
+      exploreHits.set([]);
+      exploreNote.set("这个书源没有发现分类");
+      return;
+    }
+    exploreCategoryUrl.set(category.url);
+    await loadExplore(source, category, 1);
+  }
+
+  async function loadExplore(
+    source: BookSourceEntry,
+    category: ExploreCategory,
+    page: number,
+  ) {
+    const seq = ++exploreSeq;
+    exploreBusy.set(true);
+    exploreNote.set(`正在加载「${category.title}」…`);
+    try {
+      const list = await loadExplorePage(source, category, page);
+      if (seq !== exploreSeq) return;
+      explorePage.set(page);
+      exploreHasMore.set(list.length > 0);
+      exploreHits.set(page === 1 ? list : [...exploreHits(), ...list]);
+      exploreNote.set(
+        list.length > 0
+          ? `第 ${page} 页 · ${list.length} 本`
+          : page === 1
+            ? "这个分类还没有书"
+            : "没有更多了",
+      );
+    } catch (error) {
+      if (seq !== exploreSeq) return;
+      exploreNote.set(messageOf(error));
+    } finally {
+      if (seq === exploreSeq) exploreBusy.set(false);
+    }
+  }
+
+  function selectExploreSource(source: BookSourceEntry) {
+    exploreSourceId.set(source.id);
+    const category = categoriesFor(source)[0];
+    if (!category) {
+      exploreHits.set([]);
+      exploreNote.set("这个书源没有发现分类");
+      return;
+    }
+    exploreCategoryUrl.set(category.url);
+    void loadExplore(source, category, 1);
+  }
+
+  function selectExploreCategory(category: ExploreCategory) {
+    const source = exploreSource();
+    if (!source) return;
+    exploreCategoryUrl.set(category.url);
+    void loadExplore(source, category, 1);
+  }
+
+  function loadMoreExplore() {
+    const source = exploreSource();
+    const category = exploreCategories().find(
+      (item) => item.url === exploreCategoryUrl(),
+    );
+    if (!source || !category || exploreBusy() || !exploreHasMore()) return;
+    void loadExplore(source, category, explorePage() + 1);
+  }
+
+  async function startRss() {
+    const list = activeRss();
+    if (list.length === 0) {
+      rssArticles.set([]);
+      rssNextUrl.set("");
+      rssNote.set(
+        rssSources().length === 0
+          ? "还没有订阅源，可以在导入书源里一起导入"
+          : "没有启用的订阅源",
+      );
+      return;
+    }
+    const source = list.find((item) => item.id === rssSourceId()) ?? list[0];
+    rssSourceId.set(source.id);
+    const cats = rssCategoriesFor(source);
+    const sort = cats.find((item) => item.url === rssSortUrl())?.url ?? "";
+    rssSortUrl.set(sort);
+    await loadRss(source, sort, false);
+  }
+
+  async function loadRss(source: RssSourceEntry, sortUrl: string, more: boolean) {
+    const seq = ++rssSeq;
+    rssBusy.set(true);
+    rssNote.set(more ? "正在加载下一页…" : "正在读取订阅…");
+    try {
+      const page = await loadRssArticles(source, sortUrl);
+      if (seq !== rssSeq) return;
+      rssArticles.set(more ? [...rssArticles(), ...page.articles] : page.articles);
+      rssNextUrl.set(page.nextUrl);
+      rssNote.set(
+        page.articles.length > 0
+          ? `${rssArticles().length} 篇文章`
+          : more
+            ? "没有更多文章"
+            : "这个订阅源没有文章",
+      );
+    } catch (error) {
+      if (seq !== rssSeq) return;
+      rssNote.set(messageOf(error));
+    } finally {
+      if (seq === rssSeq) rssBusy.set(false);
+    }
+  }
+
+  function selectRssSource(source: RssSourceEntry) {
+    rssSourceId.set(source.id);
+    const sort = rssCategoriesFor(source)[0]?.url ?? "";
+    rssSortUrl.set(sort);
+    void loadRss(source, sort, false);
+  }
+
+  function selectRssSort(url: string) {
+    const source = rssSource();
+    if (!source) return;
+    rssSortUrl.set(url);
+    void loadRss(source, url, false);
+  }
+
+  function loadMoreRss() {
+    const source = rssSource();
+    const next = rssNextUrl();
+    if (!source || !next || rssBusy()) return;
+    void loadRss(source, next, true);
+  }
+
+  async function openArticle(source: RssSourceEntry, article: RssArticle) {
+    articleSource.set(source);
+    articleTarget.set(article);
+    articleContent.set("");
+    articleError.set("");
+    articleOpen.set(true);
+    articleBusy.set(true);
+    try {
+      const content = await loadRssArticleContent(source, article);
+      if (articleTarget()?.link === article.link) articleContent.set(content);
+    } catch (error) {
+      articleError.set(messageOf(error));
+    }
+    articleBusy.set(false);
   }
 
   const headerActions = (
     <View class="flex-row items-center gap-1">
       <IconButton
         testID="discover-manage"
-        icon={settingsIcon}
+        icon={tocIcon}
         label="管理书源"
         onPress={() => manageOpen.set(true)}
       />
@@ -181,7 +546,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
   const iosHeaderItems = (): HeaderItem[] => [
     {
       key: "discover-manage",
-      symbol: "slider.horizontal.3",
+      symbol: "list.bullet.rectangle",
       label: "管理书源",
       onPress: () => manageOpen.set(true),
     },
@@ -197,19 +562,47 @@ export function DiscoverPage(props: DiscoverPageProps) {
     <Page
       title="发现"
       largeTitle
+      animation="none"
       iosHeaderItems={iosHeaderItems()}
       actions={headerActions}
       desktopSubtitle="搜索网络书源"
     >
       <View class="flex-1 bg-background" testID="discover-page">
-        <List
-          class="flex-1"
-          testID="discover-results"
-          each={hits()}
-          keyExtractor={(hit, index) => `${hit.sourceId}:${hit.bookUrl}:${index}`}
-          contentStyle={{ paddingHorizontal: 16, paddingBottom: 32, gap: 8 }}
-          header={
-            <View class="gap-3 pb-3 pt-3">
+        <View class="gap-2 px-4 pb-2 pt-2">
+          <Tabs
+            orientation="horizontal"
+            class="flex-row rounded-xl border border-border bg-muted p-1"
+            indicatorClass="inset-y-1 rounded-lg bg-card"
+            accessibilityLabel="发现方式"
+          >
+            <Tab
+              testID="discover-mode-search"
+              selected={mode() === "search"}
+              onPress={() => switchMode("search")}
+              class="flex-1 items-center justify-center rounded-lg py-1.5"
+            >
+              <Text class="text-sm font-medium text-foreground">搜索</Text>
+            </Tab>
+            <Tab
+              testID="discover-mode-explore"
+              selected={mode() === "explore"}
+              onPress={() => switchMode("explore")}
+              class="flex-1 items-center justify-center rounded-lg py-1.5"
+            >
+              <Text class="text-sm font-medium text-foreground">发现</Text>
+            </Tab>
+            <Tab
+              testID="discover-mode-rss"
+              selected={mode() === "rss"}
+              onPress={() => switchMode("rss")}
+              class="flex-1 items-center justify-center rounded-lg py-1.5"
+            >
+              <Text class="text-sm font-medium text-foreground">订阅</Text>
+            </Tab>
+          </Tabs>
+
+          <If when={mode() === "search"}>
+            <View class="gap-2">
               <View class="flex-row items-center gap-2">
                 <Input
                   testID="discover-search-input"
@@ -218,6 +611,12 @@ export function DiscoverPage(props: DiscoverPageProps) {
                   onChange={(event) => query.set(event.value)}
                   onSubmit={() => void search()}
                   class="flex-1 rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground"
+                />
+                <ToggleChip
+                  testID="discover-exact"
+                  label="精确匹配"
+                  selected={exactOnly()}
+                  onPress={() => exactOnly.set(!exactOnly())}
                 />
                 <If
                   when={searching()}
@@ -244,75 +643,224 @@ export function DiscoverPage(props: DiscoverPageProps) {
               <Text testID="discover-search-note" class="text-xs text-muted-foreground">
                 {available
                   ? searchNote() || `${sources().filter((s) => s.enabled).length} 个书源已启用`
-                  : "当前平台暂不支持书源引擎，可在书源管理里用 WebView 打开书源页面"}
+                  : "当前平台暂不支持书源引擎"}
               </Text>
-              <If when={!available}>
-                <Card style={{ padding: 16 }}>
-                  <Text class="text-sm leading-5 text-muted-foreground">
-                    书源搜索在 iOS、Android 和桌面端可用；网页端可以在书源管理里用 WebView 打开书源页面。
-                  </Text>
-                </Card>
-              </If>
             </View>
-          }
-          separator={<View style={{ height: 8 }} />}
-          empty={
-            <EmptyState
-              testID="discover-empty"
-              style={{ paddingVertical: 40 }}
-              note={
-                sources().length === 0
-                  ? "还没有书源，点右上角加号导入"
-                  : "搜索后会在这里列出结果"
-              }
-            />
-          }
-        >
-          {(hit, index) => (
-            <Card
-              testID={`discover-result-${index()}`}
-              role="button"
-              accessibilityLabel={`查看《${hit().name}》`}
-              onPress={() => void openDetail(hit())}
-              style={{ flexDirection: "row", gap: 12, padding: 12 }}
-            >
-              <View
-                class="items-center justify-center overflow-hidden rounded-lg bg-muted"
-                style={{ width: 44, height: 60 }}
-              >
-                <If
-                  when={hit().coverUrl ?? undefined}
-                  else={
-                    <Image
-                      src={globeIcon}
-                      style={{ width: 20, height: 20, tintColor: token("muted-foreground") }}
-                      fadeDuration={0}
-                    />
-                  }
-                >
-                  {(src) => (
-                    <Image
-                      src={src()}
-                      fadeDuration={0}
-                      style={{ width: 44, height: 60, objectFit: "cover" }}
-                    />
-                  )}
-                </If>
+          </If>
+
+          <If when={mode() === "explore"}>
+            <View class="gap-2">
+              <View class="flex-row gap-2">
+                <PickerMenu
+                  testID="explore-source-menu"
+                  label="书源"
+                  value={exploreSourceId()}
+                  options={exploreSources().map((source) => ({
+                    id: source.id,
+                    label: source.name,
+                  }))}
+                  placeholder="没有可用书源"
+                  disabled={exploreSources().length === 0}
+                  onChange={(id) => {
+                    const source = exploreSources().find((item) => item.id === id);
+                    if (source) selectExploreSource(source);
+                  }}
+                />
+                <PickerMenu
+                  testID="explore-category-menu"
+                  label="分类"
+                  value={exploreCategoryUrl()}
+                  options={exploreCategories().map((category) => ({
+                    id: category.url,
+                    label: category.title,
+                  }))}
+                  placeholder="暂无分类"
+                  disabled={exploreCategories().length === 0}
+                  onChange={(url) => {
+                    const category = exploreCategories().find((item) => item.url === url);
+                    if (category) selectExploreCategory(category);
+                  }}
+                />
               </View>
-              <View class="flex-1 gap-1">
-                <Text class="text-base font-medium text-foreground" style={{ numberOfLines: 1 }}>
-                  {hit().name}
-                </Text>
-                <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
-                  {hit().author || "佚名"} · {hit().sourceName}
-                </Text>
-                <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>
-                  {hit().intro || hit().lastChapter || "没有简介"}
-                </Text>
+              <Text testID="discover-explore-note" class="text-xs text-muted-foreground">
+                {exploreNote() || "选择书源和分类后查看推荐书籍"}
+              </Text>
+            </View>
+          </If>
+
+          <If when={mode() === "rss"}>
+            <View class="gap-2">
+              <View class="flex-row gap-2">
+                <PickerMenu
+                  testID="rss-source-menu"
+                  label="订阅源"
+                  value={rssSourceId()}
+                  options={activeRss().map((source) => ({
+                    id: source.id,
+                    label: source.name,
+                  }))}
+                  placeholder={rssSources().length === 0 ? "暂无订阅源" : "没有启用"}
+                  disabled={activeRss().length === 0}
+                  onChange={(id) => {
+                    const source = activeRss().find((item) => item.id === id);
+                    if (source) selectRssSource(source);
+                  }}
+                />
+                <PickerMenu
+                  testID="rss-sort-menu"
+                  label="分类"
+                  value={rssSortUrl() === "" ? "__all__" : rssSortUrl()}
+                  options={[
+                    { id: "__all__", label: "全部" },
+                    ...rssCategories().map((category) => ({
+                      id: category.url,
+                      label: category.title,
+                    })),
+                  ]}
+                  disabled={rssSource() === null}
+                  onChange={(id) => selectRssSort(id === "__all__" ? "" : id)}
+                />
               </View>
-            </Card>
-          )}
-        </List>
+              <Text testID="discover-rss-note" class="text-xs text-muted-foreground">
+                {rssNote() || "选择订阅源查看文章"}
+              </Text>
+            </View>
+          </If>
+        </View>
+
+        <If when={mode() === "search"}>
+          <List
+            class="flex-1"
+            testID="discover-results"
+            each={visibleHits()}
+            keyExtractor={(hit, index) => `${hit.sourceId}:${hit.bookUrl}:${index}`}
+            contentStyle={{ paddingHorizontal: 16, paddingBottom: 32, gap: 8 }}
+            separator={<View style={{ height: 8 }} />}
+            footer={
+              <If when={hits().length > 0 && exactOnly() && visibleHits().length === 0}>
+                <EmptyState
+                  testID="discover-exact-empty"
+                  style={{ paddingVertical: 32 }}
+                  note="没有精确匹配书名或作者的结果，关闭「精确匹配」可查看全部"
+                />
+              </If>
+            }
+            empty={
+              <EmptyState
+                testID="discover-empty"
+                style={{ paddingVertical: 40 }}
+                note={
+                  sources().length === 0
+                    ? "还没有书源，点右上角加号导入"
+                    : "搜索后会在这里列出结果"
+                }
+              />
+            }
+          >
+            {(hit, index) => (
+              <SearchHitCard
+                hit={hit()}
+                testID={`discover-result-${index()}`}
+                onPress={() => props.onOpenDetail(hit())}
+              />
+            )}
+          </List>
+        </If>
+
+        <If when={mode() === "explore"}>
+          <List
+            class="flex-1"
+            testID="discover-explore-results"
+            each={exploreHits()}
+            keyExtractor={(hit, index) => `${hit.sourceId}:${hit.bookUrl}:${index}`}
+            contentStyle={{ paddingHorizontal: 16, paddingBottom: 32, gap: 8 }}
+            onLoadMore={loadMoreExplore}
+            separator={<View style={{ height: 8 }} />}
+            footer={
+              <If when={exploreHits().length > 0}>
+                <View class="items-center py-3">
+                  <Text class="text-xs text-muted-foreground">
+                    {exploreBusy()
+                      ? "正在加载…"
+                      : exploreHasMore()
+                        ? "继续上滑加载更多"
+                        : "没有更多了"}
+                  </Text>
+                </View>
+              </If>
+            }
+            empty={
+              <EmptyState
+                testID="discover-explore-empty"
+                style={{ paddingVertical: 40 }}
+                note={
+                  exploreBusy()
+                    ? "正在加载…"
+                    : exploreSources().length === 0
+                      ? "没有启用的书源带发现页"
+                      : "选择上面的分类加载书籍"
+                }
+              />
+            }
+          >
+            {(hit, index) => (
+              <SearchHitCard
+                hit={hit()}
+                testID={`discover-explore-result-${index()}`}
+                onPress={() => props.onOpenDetail(hit())}
+              />
+            )}
+          </List>
+        </If>
+
+        <If when={mode() === "rss"}>
+          <List
+            class="flex-1"
+            testID="discover-rss-results"
+            each={rssArticles()}
+            keyExtractor={(article, index) => `${article.link}:${index}`}
+            contentStyle={{ paddingHorizontal: 16, paddingBottom: 32, gap: 8 }}
+            onLoadMore={loadMoreRss}
+            separator={<View style={{ height: 8 }} />}
+            footer={
+              <If when={rssArticles().length > 0}>
+                <View class="items-center py-3">
+                  <Text class="text-xs text-muted-foreground">
+                    {rssBusy()
+                      ? "正在加载…"
+                      : rssNextUrl().length > 0
+                        ? "继续上滑加载更多"
+                        : "没有更多了"}
+                  </Text>
+                </View>
+              </If>
+            }
+            empty={
+              <EmptyState
+                testID="discover-rss-empty"
+                style={{ paddingVertical: 40 }}
+                note={
+                  rssBusy()
+                    ? "正在加载…"
+                    : rssSources().length === 0
+                      ? "还没有订阅源，可以在导入书源里一起导入"
+                      : "选择上面的订阅源加载文章"
+                }
+              />
+            }
+          >
+            {(article, index) => (
+              <RssArticleCard
+                article={article()}
+                testID={`discover-rss-article-${index()}`}
+                onPress={() => {
+                  const source = rssSource();
+                  if (source) void openArticle(source, article());
+                }}
+              />
+            )}
+          </List>
+        </If>
 
         <SourceImportDialog
           open={importOpen}
@@ -323,35 +871,82 @@ export function DiscoverPage(props: DiscoverPageProps) {
         <SourceManageDialog
           open={manageOpen}
           sources={sources}
+          rssSources={rssSources}
           onOpenChange={(open) => manageOpen.set(open)}
           onSourcesChange={(list) => sources.set(list)}
-          onOpenWeb={(source) => {
-            manageOpen.set(false);
-            openWeb(
-              searchUrlFor(source, query()),
-              source.name,
-              query().trim() ? `搜索「${query().trim()}」` : "书源页面",
-            );
-          }}
+          onRssSourcesChange={(list) => rssSources.set(list)}
         />
 
-        <BookDetailDialog
-          open={detailOpen}
-          hit={detailHit}
-          detail={detail}
-          busy={detailBusy}
-          error={detailError}
-          added={added}
-          onOpenChange={(open) => detailOpen.set(open)}
-          onAdd={() => void addDetail()}
-          onOpenWeb={() => {
-            const url = detail()?.book.bookUrl || detailHit()?.bookUrl;
-            if (!url) return;
-            const title = detail()?.book.name || detailHit()?.name || "书源页面";
-            detailOpen.set(false);
-            openWeb(url, title);
-          }}
-        />
+        <Sheet
+          open={articleOpen()}
+          onOpenChange={(open) => articleOpen.set(open)}
+          title={articleTarget()?.title || "文章"}
+          closeLabel="关闭"
+          closeTestID="rss-article-close"
+          onClose={() => articleOpen.set(false)}
+          height="tall"
+        >
+          <View testID="rss-article-sheet" class="flex-1">
+            <If when={articleBusy()}>
+              <Text class="p-4 text-sm text-muted-foreground">正在读取正文…</Text>
+            </If>
+            <If when={articleError().length > 0}>
+              <Text testID="rss-article-error" class="p-4 text-sm text-destructive">
+                {articleError()}
+              </Text>
+            </If>
+            <Scroll class="flex-1">
+              <View class="gap-3 p-4">
+                <Text class="text-xs text-muted-foreground">
+                  {articleTarget()?.pubDate || articleTarget()?.sort || ""}
+                </Text>
+                <If when={articleContent().length > 0}>
+                  <TextView
+                    testID="rss-article-content"
+                    class="w-full"
+                    html={rssContentHtml(articleContent())}
+                    selectable
+                    links="open"
+                    styles={{
+                      root: {
+                        fontSize: 15,
+                        lineHeight: 25,
+                        color: token("foreground"),
+                      },
+                    }}
+                  />
+                </If>
+                <If when={articleContent().length === 0 && !articleBusy() && articleError().length === 0}>
+                  <Text class="text-sm text-muted-foreground">
+                    {articleTarget()?.description || "这篇订阅文章没有正文"}
+                  </Text>
+                </If>
+              </View>
+            </Scroll>
+            <If
+              when={
+                !articleBusy() &&
+                articleContent().length === 0 &&
+                (articleTarget()?.link ?? "").length > 0
+              }
+            >
+              <View class="flex-row justify-end border-t border-border p-4">
+                <IconButton
+                  testID="rss-article-web"
+                  icon={globeIcon}
+                  label="在网页中打开"
+                  tone="muted"
+                  onPress={() => {
+                    const article = articleTarget();
+                    if (!article?.link) return;
+                    articleOpen.set(false);
+                    openWeb(article.link, article.title || "文章");
+                  }}
+                />
+              </View>
+            </If>
+          </View>
+        </Sheet>
 
         <SourceWebView page={web} onClose={() => web.set(null)} />
       </View>

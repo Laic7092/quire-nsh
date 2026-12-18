@@ -19,22 +19,26 @@ export function SourceImportDialog(props: {
     if (busy()) return;
     const value = text().trim();
     if (!value) {
-      note.set("先粘贴书源 JSON 或分享链接");
+      note.set("先粘贴书源/订阅源 JSON 或分享链接");
       return;
     }
     busy.set(true);
     note.set("");
     try {
       const result = await importBookSources(value);
-      if (result.added > 0) props.onImported();
+      if (result.added > 0 || result.rssAdded > 0) props.onImported();
+      const parts: string[] = [];
+      if (result.added > 0) parts.push(`${result.added} 个书源`);
+      if (result.rssAdded > 0) parts.push(`${result.rssAdded} 个订阅源`);
+      const skipped = result.skipped + result.rssSkipped;
       note.set(
-        result.added > 0
-          ? `导入 ${result.added} 个书源${result.skipped > 0 ? `，跳过 ${result.skipped} 个已有` : ""}`
-          : result.skipped > 0
-            ? `这 ${result.skipped} 个书源已经导入过了`
-            : "没有找到书源规则",
+        parts.length > 0
+          ? `导入 ${parts.join("、")}${skipped > 0 ? `，跳过 ${skipped} 个已有` : ""}`
+          : skipped > 0
+            ? `这 ${skipped} 个来源已经导入过了`
+            : "没有找到书源或订阅源规则",
       );
-      if (result.added > 0) text.set("");
+      if (result.added > 0 || result.rssAdded > 0) text.set("");
     } catch (error) {
       note.set(messageOf(error));
     }
@@ -54,14 +58,14 @@ export function SourceImportDialog(props: {
         <Input
           testID="source-import-input"
           value={text()}
-          placeholder="粘贴书源 JSON、链接或分享文本"
+          placeholder="粘贴书源/订阅源 JSON、链接或分享文本"
           multiline
           onChange={(event: { value: string }) => text.set(event.value)}
           class="rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground"
           style={{ minHeight: 140 }}
         />
         <Text testID="source-import-note" class="text-xs text-muted-foreground">
-          {note() || "支持单个书源、书源数组和带 src 的分享链接"}
+          {note() || "支持书源、订阅源、数组和带 src 的分享链接"}
         </Text>
         <View class="flex-row items-center justify-end gap-2">
           <IconButton

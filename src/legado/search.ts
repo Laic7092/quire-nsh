@@ -7,6 +7,7 @@ import {
   fetchToc,
   searchSource,
 } from "./engine";
+import { bodyToHtml } from "./body";
 import { loadSources } from "./sources";
 import type {
   EngineBook,
@@ -16,38 +17,81 @@ import type {
   SourceSearchHit,
 } from "./types";
 import type { OnlineBookRef } from "../types";
-import { escapeHtml } from "../text";
+
+export interface SearchProgress {
+  total: number;
+  done: number;
+  failed: number;
+}
+
+export function normalizeSearchText(text: string): string {
+  return text.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+/** 0 = exact book name, 1 = exact author, 2 = partial name, 3 = partial author, 4 = other. */
+export function searchHitScore(hit: Pick<SourceSearchHit, "name" | "author">, query: string): number {
+  const q = normalizeSearchText(query);
+  if (!q) return 4;
+  const name = normalizeSearchText(hit.name || "");
+  const author = normalizeSearchText(hit.author || "");
+  if (name === q) return 0;
+  if (author === q) return 1;
+  if (name.includes(q)) return 2;
+  if (author.includes(q)) return 3;
+  return 4;
+}
+
+/** Exact matches are ranked first, keeping source order for equal scores. */
+export function rankSearchHits(hits: SourceSearchHit[], query: string): SourceSearchHit[] {
+  if (!normalizeSearchText(query)) return hits;
+  return hits
+    .map((hit, index) => ({ hit, index, score: searchHitScore(hit, query) }))
+    .sort((a, b) => a.score - b.score || a.index - b.index)
+    .map((entry) => entry.hit);
+}
 
 export async function searchSources(
   query: string,
   shouldStop: () => boolean,
+  onBatch?: (batch: SourceSearchHit[], progress: SearchProgress) => void,
 ): Promise<{ hits: SourceSearchHit[]; failed: number; done: number }> {
   const active = (await loadSources()).filter((source) => source.enabled);
   const hits: SourceSearchHit[] = [];
   const seen = new Set<string>();
   let failed = 0;
+  let completed = 0;
   const next = { index: 0 };
   const worker = async () => {
     while (!shouldStop()) {
       const index = next.index++;
       const source = active[index];
       if (!source) return;
+      let batch: SourceSearchHit[] = [];
       try {
         const list = await searchSource(source.json, query, 1);
-        for (const raw of list) {
-          const book = raw as unknown as SourceBook;
-          if (!book.name || !book.bookUrl || seen.has(book.bookUrl)) continue;
-          seen.add(book.bookUrl);
-          hits.push({ ...book, sourceId: source.id, sourceName: source.name });
+        if (!shouldStop()) {
+          batch = [];
+          for (const raw of list) {
+            const book = raw as unknown as SourceBook;
+            if (!book.name || !book.bookUrl || seen.has(book.bookUrl)) continue;
+            seen.add(book.bookUrl);
+            const hit = { ...book, sourceId: source.id, sourceName: source.name };
+            hits.push(hit);
+            batch.push(hit);
+          }
         }
       } catch {
         if (!shouldStop()) failed += 1;
+      }
+      completed += 1;
+      if (!shouldStop()) {
+        onBatch?.(batch, { total: active.length, done: completed, failed });
       }
     }
   };
   const workers = Math.min(4, active.length);
   await Promise.all(Array.from({ length: workers }, () => worker()));
-  return { hits, failed, done: active.length - failed };
+  return { hits, failed, done: completed - failed };
 }
 
 export function cancelSearch(): void {
@@ -71,16 +115,6 @@ export async function fetchSourceDetail(
   return { book: engineBook, chapters };
 }
 
-function paragraphsOf(text: string): string {
-  return text
-    .replace(/\r\n?/g, "\n")
-    .split(/\n+/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .map((line) => `<p>${escapeHtml(line)}</p>`)
-    .join("");
-}
-
 /** Fetches one chapter's text from its source and turns it into reader HTML. */
 export async function fetchOnlineChapterHtml(
   online: OnlineBookRef,
@@ -102,5 +136,5 @@ export async function fetchOnlineChapterHtml(
   };
   const chapter: EngineChapter = { title: chapterTitle, url: chapterUrl, index };
   const raw = await fetchChapterText(source.json, book, chapter);
-  return paragraphsOf(raw);
+  return bodyToHtml(raw);
 }

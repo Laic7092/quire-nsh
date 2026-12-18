@@ -16,7 +16,6 @@ import {
   saveBook,
   saveCachedCover,
 } from "./store";
-import { fromBase64, toBase64 } from "./text";
 import {
   DEFAULT_SETTINGS,
   type BookContent,
@@ -38,6 +37,11 @@ import {
   NUTSTORE_SERVER,
   type DavConfig,
 } from "./webdav";
+import { sha256Hex } from "./hash";
+import { packBook, unpackBook } from "./pack";
+
+export { sha256Hex } from "./hash";
+export { packBook, unpackBook } from "./pack";
 
 const SYNC_KEY = "quire.sync";
 
@@ -235,6 +239,10 @@ function parseBookMeta(value: unknown): BookMeta | null {
       ? { key: row.cover.key, mime: row.cover.mime }
       : undefined;
   const hash = typeof row.hash === "string" && row.hash ? row.hash : undefined;
+  const contentHash =
+    typeof row.contentHash === "string" && row.contentHash ? row.contentHash : undefined;
+  const sourceHash =
+    typeof row.sourceHash === "string" && row.sourceHash ? row.sourceHash : undefined;
   const cloud = row.cloud === true || (row.cloud === undefined && !!hash);
   return {
     id: row.id,
@@ -247,6 +255,8 @@ function parseBookMeta(value: unknown): BookMeta | null {
     percent: Math.min(100, Math.max(0, numberOr(row.percent, 0))),
     ...(cover ? { cover } : {}),
     ...(hash ? { hash } : {}),
+    ...(contentHash ? { contentHash } : {}),
+    ...(sourceHash ? { sourceHash } : {}),
     ...(typeof row.bytes === "number" && Number.isFinite(row.bytes) ? { bytes: row.bytes } : {}),
     cloud,
   };
@@ -411,91 +421,6 @@ export function mergeCatalogs(local: SyncCatalog, remote: SyncCatalog | null): M
   };
 }
 
-interface PackedBook {
-  version: number;
-  title: string;
-  author: string;
-  format: BookFormat;
-  toc: BookText["toc"];
-  chapters: { title: string; src?: string; html: string }[];
-  images: { key: string; mime: string; data: string }[];
-  cover?: { key: string; mime: string };
-}
-
-/** One book as bytes ready to upload: chapters, images and cover together. */
-export function packBook(content: BookContent): Uint8Array {
-  const images = (content.images ?? []).map((image) => ({
-    key: image.key,
-    mime: image.mime,
-    data: toBase64(image.data),
-  }));
-  // An old single-JSON book may carry its cover outside `images`; keep it in
-  // the pack so the cover survives a round trip.
-  if (content.cover && !images.some((image) => image.key === content.cover!.key)) {
-    images.push({
-      key: content.cover.key,
-      mime: content.cover.mime,
-      data: toBase64(content.cover.data),
-    });
-  }
-  const packed: PackedBook = {
-    version: 1,
-    title: content.title,
-    author: content.author,
-    format: content.format,
-    toc: content.toc,
-    chapters: content.chapters.map((chapter) => ({
-      title: chapter.title,
-      ...(chapter.src ? { src: chapter.src } : {}),
-      html: chapter.html,
-    })),
-    images,
-    ...(content.cover ? { cover: { key: content.cover.key, mime: content.cover.mime } } : {}),
-  };
-  return new TextEncoder().encode(JSON.stringify(packed));
-}
-
-export function unpackBook(bytes: Uint8Array): BookContent | null {
-  try {
-    const packed = JSON.parse(new TextDecoder().decode(bytes)) as Partial<PackedBook>;
-    if (!packed || !Array.isArray(packed.chapters) || packed.chapters.length === 0) return null;
-    const images: BookImage[] = (packed.images ?? []).map((image) => ({
-      key: String(image.key),
-      mime: String(image.mime ?? "image/jpeg"),
-      data: fromBase64(String(image.data ?? "")),
-    }));
-    let cover: BookImage | undefined;
-    if (packed.cover && typeof packed.cover.key === "string") {
-      const found = images.find((image) => image.key === packed.cover!.key);
-      const mime = typeof packed.cover.mime === "string" ? packed.cover.mime : found?.mime ?? "image/jpeg";
-      if (found) cover = { key: found.key, mime, data: found.data };
-    }
-    return {
-      title: String(packed.title ?? ""),
-      author: String(packed.author ?? ""),
-      format: packed.format === "epub" ? "epub" : "txt",
-      chapters: packed.chapters.map((chapter) => ({
-        title: String(chapter.title ?? ""),
-        ...(chapter.src ? { src: String(chapter.src) } : {}),
-        html: String(chapter.html ?? ""),
-      })),
-      toc: Array.isArray(packed.toc) ? packed.toc : [],
-      images,
-      ...(cover ? { cover } : {}),
-    };
-  } catch {
-    return null;
-  }
-}
-
-export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes as unknown as BufferSource);
-  const view = new Uint8Array(digest);
-  let hex = "";
-  for (let i = 0; i < view.length; i++) hex += view[i].toString(16).padStart(2, "0");
-  return hex;
-}
-
 function catalogOf(input: SyncInput): SyncCatalog {
   return {
     version: 1,
@@ -520,6 +445,8 @@ function cleanBook(book: BookMeta): BookMeta {
     percent: book.percent,
     ...(book.cover ? { cover: { key: book.cover.key, mime: book.cover.mime } } : {}),
     ...(hasCloudCopy(book) && book.hash ? { hash: book.hash, cloud: true } : {}),
+    ...(book.contentHash ? { contentHash: book.contentHash } : {}),
+    ...(book.sourceHash ? { sourceHash: book.sourceHash } : {}),
     ...(book.bytes !== undefined ? { bytes: book.bytes } : {}),
   };
 }

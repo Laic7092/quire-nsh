@@ -5,6 +5,8 @@ import { Application } from "nsh/desktop";
 import { CenterDialog } from "./src/ui/Overlay";
 import { Page } from "./src/ui/Page";
 import { DiscoverPage } from "./src/DiscoverPage";
+import { BookDetailPage } from "./src/discover/BookDetailPage";
+import type { SourceSearchHit } from "./src/legado/types";
 import { pickImportBatch, readDroppedItems, readOpenedPaths } from "./src/importing";
 import { Library } from "./src/Library";
 import { Reader } from "./src/Reader";
@@ -43,6 +45,7 @@ import {
   saveSettings,
   saveShelfView,
   deleteContent,
+  DuplicateBookError,
 } from "./src/store";
 import {
   DEFAULT_SETTINGS,
@@ -66,6 +69,7 @@ type Route =
   | { name: "reader"; id: string }
   | { name: "sync" }
   | { name: "discover" }
+  | { name: "book-detail"; hit: SourceSearchHit }
   | { name: "stats" };
 
 const SHELF_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5v-15"/><path d="M9 7h7"/><path d="M9 11h5"/></svg>`;
@@ -197,11 +201,16 @@ function App() {
     busy.set("正在导入…");
     const added: BookMeta[] = [];
     const failures: string[] = [];
+    const duplicates: string[] = [];
+    const existing = [...books()];
     for (const entry of entries) {
       try {
-        added.push(await importBook(entry.name, entry.bytes));
+        const book = await importBook(entry.name, entry.bytes, existing);
+        added.push(book);
+        existing.unshift(book);
       } catch (e) {
-        failures.push(`${entry.name}：${messageOf(e)}`);
+        if (e instanceof DuplicateBookError) duplicates.push(`${entry.name}：${e.message}`);
+        else failures.push(`${entry.name}：${messageOf(e)}`);
       }
     }
 
@@ -215,6 +224,13 @@ function App() {
       }
     }
     busy.set(null);
+    if (duplicates.length > 0) {
+      await AlertDialog.show({
+        title: "已经在书架里了",
+        description: duplicates.join("\n"),
+        actions: [{ id: "ok", label: "好" }],
+      });
+    }
     if (failures.length > 0) {
       reportError(failures.join("\n"));
     }
@@ -581,7 +597,22 @@ function App() {
                 );
               }
               if (route.name === "discover") {
-                return <DiscoverPage onAdded={handleOnlineBookAdded} />;
+                return (
+                  <DiscoverPage
+                    onAdded={handleOnlineBookAdded}
+                    onOpenDetail={(hit) => nav.push({ name: "book-detail", hit })}
+                  />
+                );
+              }
+              if (route.name === "book-detail") {
+                return (
+                  <BookDetailPage
+                    hit={route.hit}
+                    books={books}
+                    onAdded={handleOnlineBookAdded}
+                    onBack={() => nav.pop()}
+                  />
+                );
               }
               if (route.name === "stats") {
                 return <StatsPage books={books} onOpen={(book) => void handleOpen(book)} />;

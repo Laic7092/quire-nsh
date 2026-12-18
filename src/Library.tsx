@@ -577,6 +577,7 @@ export function Library(props: LibraryProps) {
     <Page
       title="书架"
       largeTitle
+      animation="none"
       iosHeaderItems={iosHeaderItems()}
       actions={headerActions}
       desktopSubtitle={summary}

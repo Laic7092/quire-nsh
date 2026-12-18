@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import { Storage } from "nsh";
-import { deleteContent, loadBook, loadChapter, loadCover, saveBook } from "./store";
+import { deleteContent, DuplicateBookError, importBook, loadBook, loadChapter, loadCover, saveBook } from "./store";
 import type { BookContent } from "./types";
 
 const BOOK: BookContent = {
@@ -51,4 +51,21 @@ test("reads a book stored as one JSON by an older version", async () => {
   expect(await loadChapter("old1", 0)).toContain("<p>一</p>");
   await deleteContent("old1");
   expect(await Storage.getItem("quire.book.old1")).toBeNull();
+});
+
+test("refuses a duplicate import before writing another copy", async () => {
+  const bytes = new TextEncoder().encode("第一章 开始\n风从海上来。\n\n第二章 继续\n船往前开。");
+  const first = await importBook("第一份.txt", bytes, []);
+  expect(typeof first.contentHash).toBe("string");
+
+  let duplicate: unknown = null;
+  try {
+    await importBook("改名再导入.txt", bytes, [first]);
+  } catch (error) {
+    duplicate = error;
+  }
+  expect(duplicate instanceof DuplicateBookError).toBe(true);
+  expect((duplicate as DuplicateBookError).book.id).toBe(first.id);
+
+  await deleteContent(first.id);
 });

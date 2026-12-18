@@ -898,6 +898,7 @@ export function PagedReader(props: PagedProps) {
     // `offset` is 0 at rest for the page `index`; positive when the pager is
     // before it, negative once the pager has passed it.
     const offset = position.add(index * width);
+    const dark = props.palette().background === "#131316";
     const base: ViewStyle = {
       position: "absolute",
       left: 0,
@@ -924,6 +925,23 @@ export function PagedReader(props: PagedProps) {
         zIndex: 300,
         opacity: 1,
         transform: [{ translateX: offset }],
+        boxShadow: turning()
+          ? [
+              {
+                x: 0,
+                y: 0,
+                blur: 0,
+                spread: 1,
+                color: dark ? "rgba(255, 255, 255, 0.14)" : "rgba(0, 0, 0, 0.10)",
+              },
+              {
+                x: 0,
+                y: 0,
+                blur: 28,
+                color: dark ? "rgba(0, 0, 0, 0.55)" : "rgba(0, 0, 0, 0.28)",
+              },
+            ]
+          : undefined,
       };
     }
     if (!neighbor) {
@@ -936,8 +954,8 @@ export function PagedReader(props: PagedProps) {
     }
     // The next page fades in as the current page slides away to reveal it;
     // the previous page does the same when dragging back. In the slide
-    // animation the neighbours stay pinned under the moving page; in fade
-    // they sit over the opaque current page and cross-fade in.
+    // animation the neighbours also drift a small fraction of the way with the
+    // moving page, like Apple Books; in fade they stay put.
     let progress;
     if (index === active + 1) {
       // `offset` runs width -> 0 as the current page turns forward.
@@ -963,7 +981,7 @@ export function PagedReader(props: PagedProps) {
       ...base,
       zIndex: animation === "fade" ? 300 : 200,
       opacity: progress,
-      transform: [{ translateX: animation === "fade" ? 0 : 0 }],
+      transform: [{ translateX: animation === "fade" ? 0 : offset.mul(0.12) }],
     };
   }
 

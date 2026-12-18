@@ -87,6 +87,10 @@ export interface BookMeta {
   cover?: BookCover;
   /** SHA-256 of the synced content pack; absent until the book is synced. */
   hash?: string;
+  /** SHA-256 of this book's packed content, set at import for duplicate checks. */
+  contentHash?: string;
+  /** SHA-256 of the original imported file bytes. */
+  sourceHash?: string;
   /** Size of the content pack in bytes. */
   bytes?: number;
   /** Whether the content files are on this device; absent on old rows means yes. */

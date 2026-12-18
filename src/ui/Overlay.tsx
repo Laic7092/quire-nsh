@@ -39,7 +39,8 @@ export function FullscreenDialog(props: {
       onOpenChange={(event) => props.onOpenChange(event.open)}
       presentation="fullScreen"
       statusBar={{ hidden: props.statusBarHidden ?? false }}
-      style={{ backgroundColor: background }}
+      class="flex-1"
+      style={{ flex: 1, backgroundColor: background }}
     >
       {props.children}
     </Dialog>

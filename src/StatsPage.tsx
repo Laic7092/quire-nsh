@@ -517,6 +517,7 @@ export function StatsPage(props: StatsPageProps) {
     <Page
       title="阅读统计"
       largeTitle
+      animation="none"
       testID="stats-page"
       iosHeaderItems={iosHeaderItems()}
       actions={headerActions}
