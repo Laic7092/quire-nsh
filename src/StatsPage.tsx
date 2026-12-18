@@ -7,7 +7,6 @@ import {
   effect,
   Easing,
   Image,
-  platform,
   Scroll,
   signal,
   Text,
@@ -16,9 +15,11 @@ import {
   View,
   windowSize,
   type Accessor,
+  type HeaderItem,
   type ImageAsset,
+  type JSX,
 } from "nsh";
-import { AlertDialog, NavPage, Progress } from "nsh/base";
+import { AlertDialog, Progress } from "nsh/base";
 import { Area, Bar, Grid, Line, Pie, Plot } from "nsh/base/plot";
 import { Haptics } from "nsh/mobile";
 import calendarIcon from "./icons/calendar.svg";
@@ -49,6 +50,11 @@ import {
   type ReadingStats,
 } from "./stats";
 import type { BookMeta } from "./types";
+import { Card } from "./ui/Card";
+import { EmptyState } from "./ui/EmptyState";
+import { IconButton } from "./ui/IconButton";
+import { Page } from "./ui/Page";
+import { isMobile } from "./ui/surface";
 
 export interface StatsPageProps {
   books: Accessor<BookMeta[]>;
@@ -72,13 +78,7 @@ interface Achievement {
 }
 
 const FORMAT_NAMES = ["EPUB", "TXT", "在线"] as const;
-const HEAT_COLORS = [
-  "rgba(120,120,128,0.10)",
-  "rgba(120,120,128,0.28)",
-  "rgba(120,120,128,0.48)",
-  "rgba(120,120,128,0.70)",
-  "rgba(120,120,128,0.92)",
-];
+const HEAT_LEVELS = [0.10, 0.28, 0.48, 0.70, 0.92];
 const CHART_MOTION = {
   appear: { duration: 650, easing: Easing.out(Easing.cubic) },
   update: { duration: 380, easing: Easing.out(Easing.cubic) },
@@ -86,7 +86,6 @@ const CHART_MOTION = {
   exit: { duration: 100 },
 };
 const GRID_STYLE = {
-  stroke: "rgba(120,120,128,0.25)",
   strokeWidth: 1,
   strokeDasharray: "3 4",
 };
@@ -106,11 +105,7 @@ function formatPercent(percent: number): string {
 
 function StatCard(props: { data: StatCardData }) {
   return (
-    <View
-      testID={`stat-card-${props.data.key}`}
-      class="border border-border bg-card"
-      style={{ borderRadius: 18, padding: 14, gap: 10 }}
-    >
+    <Card testID={`stat-card-${props.data.key}`} style={{ padding: 14, gap: 10 }}>
       <View class="flex-row items-center" style={{ gap: 8 }}>
         <View
           class="items-center justify-center"
@@ -143,32 +138,64 @@ function StatCard(props: { data: StatCardData }) {
           {props.data.hint}
         </Text>
       </View>
-    </View>
+    </Card>
   );
 }
 
 function ChartEmpty(props: { icon: ImageAsset; title: string; note: string }) {
   return (
-    <View class="items-center justify-center" style={{ height: 150, gap: 8 }}>
-      <View
-        class="items-center justify-center"
-        style={{ width: 42, height: 42, borderRadius: 14, backgroundColor: token("muted") }}
-      >
-        <Image
-          src={props.icon}
-          accessibilityElementsHidden
-          style={{ width: 20, height: 20, tintColor: token("muted-foreground") }}
-          fadeDuration={0}
-        />
+    <EmptyState
+      style={{ height: 150, gap: 8 }}
+      icon={
+        <View
+          class="items-center justify-center"
+          style={{ width: 42, height: 42, borderRadius: 14, backgroundColor: token("muted") }}
+        >
+          <Image
+            src={props.icon}
+            accessibilityElementsHidden
+            style={{ width: 20, height: 20, tintColor: token("muted-foreground") }}
+            fadeDuration={0}
+          />
+        </View>
+      }
+      title={props.title}
+      note={props.note}
+    />
+  );
+}
+
+function CardHeader(props: { title: string; note: string; children?: JSX.Element }) {
+  return (
+    <View class="flex-row items-center" style={{ gap: 8 }}>
+      <View class="flex-1" style={{ gap: 2 }}>
+        <Text class="text-base font-semibold text-foreground">{props.title}</Text>
+        <Text class="text-xs text-muted-foreground">{props.note}</Text>
       </View>
-      <Text class="text-sm font-medium text-foreground">{props.title}</Text>
-      <Text class="text-xs text-muted-foreground">{props.note}</Text>
+      {props.children}
     </View>
   );
 }
 
+function ChartTooltip(props: { visible: boolean; text: string }) {
+  return (
+    <If when={props.visible}>
+      <View
+        style={{
+          backgroundColor: token("foreground"),
+          borderRadius: 10,
+          paddingHorizontal: 10,
+          paddingVertical: 6,
+        }}
+      >
+        <Text style={{ color: token("background"), fontSize: 11 }}>{props.text}</Text>
+      </View>
+    </If>
+  );
+}
+
 export function StatsPage(props: StatsPageProps) {
-  const mobile = platform.os === "ios" || platform.os === "android";
+  const mobile = isMobile();
   const wide = computed(() => windowSize().width >= 720);
   const stats = signal<ReadingStats>(emptyStats());
   const range = signal<7 | 30>(7);
@@ -462,45 +489,40 @@ export function StatsPage(props: StatsPageProps) {
       : activityPoints().filter((_, index) => index % 6 === 0 || index === activityPoints().length - 1),
   );
 
+  const hasStats = () => summary().totalSeconds > 0 || summary().totalPages > 0;
+  const iosHeaderItems = (): HeaderItem[] =>
+    hasStats()
+      ? [
+          {
+            key: "stats-reset",
+            symbol: "arrow.counterclockwise",
+            label: "重置阅读统计",
+            onPress: () => void confirmReset(),
+          },
+        ]
+      : [];
+  const headerActions = (
+    <If when={hasStats()}>
+      <IconButton
+        testID="stats-reset"
+        icon={refreshIcon}
+        label="重置阅读统计"
+        tone="muted"
+        onPress={() => void confirmReset()}
+      />
+    </If>
+  );
+
   return (
-    <NavPage
+    <Page
       title="阅读统计"
-      headerLargeTitle
-      headerVisible={mobile}
-      style={{ flex: 1, backgroundColor: token("background") }}
+      largeTitle
       testID="stats-page"
+      iosHeaderItems={iosHeaderItems()}
+      actions={headerActions}
+      desktopSubtitle="阅读统计 · 数据仅保存在本机"
     >
       <View class="flex-1" style={{ backgroundColor: token("background") }}>
-        <If when={!mobile}>
-          <View class="flex-row items-center gap-2 border-b border-border px-5 py-2">
-            <Image
-              src={statsIcon}
-              accessibilityElementsHidden
-              style={{ width: 16, height: 16, tintColor: token("muted-foreground") }}
-              fadeDuration={0}
-            />
-            <Text class="flex-1 text-xs text-muted-foreground">阅读统计 · 数据仅保存在本机</Text>
-            <If when={summary().totalSeconds > 0 || summary().totalPages > 0}>
-              <View
-                testID="stats-reset"
-                role="button"
-                accessibilityLabel="重置阅读统计"
-                hitSlop={8}
-                onPress={() => void confirmReset()}
-                class="items-center justify-center active:opacity-55"
-                style={{ width: 28, height: 28, borderRadius: 14 }}
-              >
-                <Image
-                  src={refreshIcon}
-                  accessibilityElementsHidden
-                  style={{ width: 17, height: 17, tintColor: token("muted-foreground") }}
-                  fadeDuration={0}
-                />
-              </View>
-            </If>
-          </View>
-        </If>
-
         <Scroll class="flex-1">
           <View
             style={{
@@ -514,21 +536,14 @@ export function StatsPage(props: StatsPageProps) {
             }}
           >
             {/* Hero report card */}
-            <View
-              class="overflow-hidden border border-border bg-card"
-              style={{
-                borderRadius: 24,
-                padding: 20,
-                gap: 16,
-              }}
-            >
+            <Card style={{ overflow: "hidden", padding: 20, gap: 16 }}>
               <View class="flex-row items-start" style={{ gap: 12 }}>
                 <View class="flex-1" style={{ gap: 5 }}>
                   <Text
                     class="text-muted-foreground"
                     style={{ fontSize: 11, letterSpacing: 1.1 }}
                   >
-                    READING REPORT · {formatToday()}
+                    阅读报告 · {formatToday()}
                   </Text>
                   <Text
                     class="font-bold text-foreground"
@@ -652,7 +667,7 @@ export function StatsPage(props: StatsPageProps) {
                   </View>
                 </View>
               </View>
-            </View>
+            </Card>
 
             {/* Key numbers */}
             <View
@@ -668,19 +683,15 @@ export function StatsPage(props: StatsPageProps) {
             </View>
 
             {/* Activity chart */}
-            <View
-              class="border border-border bg-card"
-              style={{ borderRadius: 20, padding: 16, gap: 12 }}
-            >
-              <View class="flex-row items-center" style={{ gap: 8 }}>
-                <View class="flex-1" style={{ gap: 2 }}>
-                  <Text class="text-base font-semibold text-foreground">阅读时长</Text>
-                  <Text class="text-xs text-muted-foreground">
-                    {summary().peakMinutes > 0
-                      ? `日均 ${summary().averageMinutes} 分钟 · 最投入 ${formatHour(summary().topHour)}`
-                      : "每次阅读都会自动累计"}
-                  </Text>
-                </View>
+            <Card style={{ padding: 16, gap: 12 }}>
+              <CardHeader
+                title="阅读时长"
+                note={
+                  summary().peakMinutes > 0
+                    ? `日均 ${summary().averageMinutes} 分钟 · 最投入 ${formatHour(summary().topHour)}`
+                    : "每次阅读都会自动累计"
+                }
+              >
                 <View
                   class="flex-row items-center"
                   style={{
@@ -721,7 +732,7 @@ export function StatsPage(props: StatsPageProps) {
                     )}
                   </Each>
                 </View>
-              </View>
+              </CardHeader>
 
               <If
                 when={summary().totalSeconds > 0}
@@ -749,24 +760,11 @@ export function StatsPage(props: StatsPageProps) {
                     accessibilityLabel={`最近 ${range()} 天阅读时长`}
                     accessibilityValue={{ text: activityTip() }}
                     tooltipContent={
-                      <If when={hoverDay() !== null}>
-                        <View
-                          style={{
-                            backgroundColor: token("foreground"),
-                            borderRadius: 10,
-                            paddingHorizontal: 10,
-                            paddingVertical: 6,
-                          }}
-                        >
-                          <Text style={{ color: token("background"), fontSize: 11 }}>
-                            {activityTip()}
-                          </Text>
-                        </View>
-                      </If>
+                      <ChartTooltip visible={hoverDay() !== null} text={activityTip()} />
                     }
                     style={{ height: 168, width: "100%" }}
                   >
-                    <Grid style={GRID_STYLE} />
+                    <Grid style={{ ...GRID_STYLE, stroke: token("border") }} />
                     <Bar
                       value="value"
                       cornerRadii={range() === 7 ? 8 : 3}
@@ -786,7 +784,7 @@ export function StatsPage(props: StatsPageProps) {
                   </View>
                 </View>
               </If>
-            </View>
+            </Card>
 
             {/* Trend, format and hour cards */}
             <View
@@ -796,14 +794,8 @@ export function StatsPage(props: StatsPageProps) {
                 gap: 16,
               }}
             >
-              <View
-                class="border border-border bg-card"
-                style={{ borderRadius: 20, padding: 16, gap: 12 }}
-              >
-                <View style={{ gap: 2 }}>
-                  <Text class="text-base font-semibold text-foreground">专注趋势</Text>
-                  <Text class="text-xs text-muted-foreground">最近 14 天 · 分钟</Text>
-                </View>
+              <Card style={{ padding: 16, gap: 12 }}>
+                <CardHeader title="专注趋势" note="最近 14 天 · 分钟" />
                 <If
                   when={summary().totalSeconds > 0}
                   else={
@@ -830,24 +822,11 @@ export function StatsPage(props: StatsPageProps) {
                       accessibilityLabel="最近 14 天阅读趋势"
                       accessibilityValue={{ text: trendTip() }}
                       tooltipContent={
-                        <If when={hoverTrend() !== null}>
-                          <View
-                            style={{
-                              backgroundColor: token("foreground"),
-                              borderRadius: 10,
-                              paddingHorizontal: 10,
-                              paddingVertical: 6,
-                            }}
-                          >
-                            <Text style={{ color: token("background"), fontSize: 11 }}>
-                              {trendTip()}
-                            </Text>
-                          </View>
-                        </If>
+                        <ChartTooltip visible={hoverTrend() !== null} text={trendTip()} />
                       }
                       style={{ height: 138, width: "100%" }}
                     >
-                      <Grid style={GRID_STYLE} />
+                      <Grid style={{ ...GRID_STYLE, stroke: token("border") }} />
                       <Area curve="natural" style={{ fill: token("muted") }} />
                       <Line
                         curve="natural"
@@ -863,18 +842,13 @@ export function StatsPage(props: StatsPageProps) {
                     </Plot>
                   </View>
                 </If>
-              </View>
+              </Card>
 
-              <View
-                class="border border-border bg-card"
-                style={{ borderRadius: 20, padding: 16, gap: 12 }}
-              >
-                <View style={{ gap: 2 }}>
-                  <Text class="text-base font-semibold text-foreground">书架构成</Text>
-                  <Text class="text-xs text-muted-foreground">
-                    共 {librarySummary().total} 本 · 已读完 {librarySummary().finished} 本
-                  </Text>
-                </View>
+              <Card style={{ padding: 16, gap: 12 }}>
+                <CardHeader
+                  title="书架构成"
+                  note={`共 ${librarySummary().total} 本 · 已读完 ${librarySummary().finished} 本`}
+                />
                 <View class="flex-row items-center" style={{ gap: 12 }}>
                   <View testID="stats-format-chart" style={{ width: 122, height: 122 }}>
                     <Plot
@@ -896,20 +870,7 @@ export function StatsPage(props: StatsPageProps) {
                       accessibilityLabel="书架格式构成"
                       accessibilityValue={{ text: formatTip() }}
                       tooltipContent={
-                        <If when={hoverFormat() !== null}>
-                          <View
-                            style={{
-                              backgroundColor: token("foreground"),
-                              borderRadius: 10,
-                              paddingHorizontal: 10,
-                              paddingVertical: 6,
-                            }}
-                          >
-                            <Text style={{ color: token("background"), fontSize: 11 }}>
-                              {formatTip()}
-                            </Text>
-                          </View>
-                        </If>
+                        <ChartTooltip visible={hoverFormat() !== null} text={formatTip()} />
                       }
                       style={{ width: 122, height: 122 }}
                     >
@@ -966,23 +927,18 @@ export function StatsPage(props: StatsPageProps) {
                     </Each>
                   </View>
                 </View>
-              </View>
+              </Card>
             </View>
 
-            <View
-              class="border border-border bg-card"
-              style={{ borderRadius: 20, padding: 16, gap: 12 }}
-            >
-              <View class="flex-row items-center" style={{ gap: 8 }}>
-                <View class="flex-1" style={{ gap: 2 }}>
-                  <Text class="text-base font-semibold text-foreground">阅读时段</Text>
-                  <Text class="text-xs text-muted-foreground">
-                    {summary().peakMinutes > 0
-                      ? `最常在 ${formatHour(summary().topHour)} 阅读 · ${summary().peakMinutes} 分钟`
-                      : "记录你最投入的阅读时间"}
-                  </Text>
-                </View>
-              </View>
+            <Card style={{ padding: 16, gap: 12 }}>
+              <CardHeader
+                title="阅读时段"
+                note={
+                  summary().peakMinutes > 0
+                    ? `最常在 ${formatHour(summary().topHour)} 阅读 · ${summary().peakMinutes} 分钟`
+                    : "记录你最投入的阅读时间"
+                }
+              />
               <If
                 when={summary().totalSeconds > 0}
                 else={
@@ -1009,24 +965,11 @@ export function StatsPage(props: StatsPageProps) {
                     accessibilityLabel="各时段阅读时长"
                     accessibilityValue={{ text: hourTip() }}
                     tooltipContent={
-                      <If when={hoverHour() !== null}>
-                        <View
-                          style={{
-                            backgroundColor: token("foreground"),
-                            borderRadius: 10,
-                            paddingHorizontal: 10,
-                            paddingVertical: 6,
-                          }}
-                        >
-                          <Text style={{ color: token("background"), fontSize: 11 }}>
-                            {hourTip()}
-                          </Text>
-                        </View>
-                      </If>
+                      <ChartTooltip visible={hoverHour() !== null} text={hourTip()} />
                     }
                     style={{ height: 118, width: "100%" }}
                   >
-                    <Grid style={GRID_STYLE} />
+                    <Grid style={{ ...GRID_STYLE, stroke: token("border") }} />
                     <Bar
                       value="value"
                       cornerRadii={4}
@@ -1043,35 +986,29 @@ export function StatsPage(props: StatsPageProps) {
                   </View>
                 </View>
               </If>
-            </View>
+            </Card>
 
             {/* Heatmap */}
-            <View
-              class="border border-border bg-card"
-              style={{ borderRadius: 20, padding: 16, gap: 12 }}
-            >
-              <View class="flex-row items-center" style={{ gap: 8 }}>
-                <View class="flex-1" style={{ gap: 2 }}>
-                  <Text class="text-base font-semibold text-foreground">阅读热力图</Text>
-                  <Text class="text-xs text-muted-foreground">最近 12 周 · 每一格是一天</Text>
-                </View>
+            <Card style={{ padding: 16, gap: 12 }}>
+              <CardHeader title="阅读热力图" note="最近 12 周 · 每一格是一天">
                 <View class="flex-row items-center" style={{ gap: 3 }}>
                   <Text class="text-xs text-muted-foreground">少</Text>
-                  <Each of={HEAT_COLORS} key={(color) => color}>
-                    {(color) => (
+                  <Each of={HEAT_LEVELS} key={(level) => level}>
+                    {(level) => (
                       <View
                         style={{
                           width: 9,
                           height: 9,
                           borderRadius: 3,
-                          backgroundColor: color(),
+                          backgroundColor: token("primary"),
+                          opacity: level(),
                         }}
                       />
                     )}
                   </Each>
                   <Text class="text-xs text-muted-foreground">多</Text>
                 </View>
-              </View>
+              </CardHeader>
               <View
                 testID="stats-heatmap"
                 style={{
@@ -1090,46 +1027,23 @@ export function StatsPage(props: StatsPageProps) {
                       style={{
                         aspectRatio: 1,
                         borderRadius: 4,
-                        backgroundColor: HEAT_COLORS[cell().level],
+                        backgroundColor: token("primary"),
+                        opacity: HEAT_LEVELS[cell().level],
                       }}
                     />
                   )}
                 </Each>
               </View>
-            </View>
+            </Card>
 
             {/* Achievements */}
-            <View
-              class="border border-border bg-card"
-              style={{ borderRadius: 20, padding: 16, gap: 12 }}
-            >
-              <View class="flex-row items-center" style={{ gap: 8 }}>
-                <View class="flex-1" style={{ gap: 2 }}>
-                  <Text class="text-base font-semibold text-foreground">成就徽章</Text>
-                  <Text class="text-xs text-muted-foreground">
-                    已解锁{" "}
-                    {achievements().filter((item) => item.unlocked).length} / {achievements().length}
-                  </Text>
-                </View>
-                <If when={mobile && (summary().totalSeconds > 0 || summary().totalPages > 0)}>
-                  <View
-                    testID="stats-reset"
-                    role="button"
-                    accessibilityLabel="重置阅读统计"
-                    hitSlop={8}
-                    onPress={() => void confirmReset()}
-                    class="items-center justify-center active:opacity-55"
-                    style={{ width: 30, height: 30, borderRadius: 15 }}
-                  >
-                    <Image
-                      src={refreshIcon}
-                      accessibilityElementsHidden
-                      style={{ width: 17, height: 17, tintColor: token("muted-foreground") }}
-                      fadeDuration={0}
-                    />
-                  </View>
-                </If>
-              </View>
+            <Card style={{ padding: 16, gap: 12 }}>
+              <CardHeader
+                title="成就徽章"
+                note={`已解锁 ${
+                  achievements().filter((item) => item.unlocked).length
+                } / ${achievements().length}`}
+              />
               <View
                 style={{
                   display: "grid",
@@ -1190,17 +1104,11 @@ export function StatsPage(props: StatsPageProps) {
                   )}
                 </Each>
               </View>
-            </View>
+            </Card>
 
             {/* Per-book records */}
-            <View
-              class="border border-border bg-card"
-              style={{ borderRadius: 20, padding: 16, gap: 12 }}
-            >
-              <View style={{ gap: 2 }}>
-                <Text class="text-base font-semibold text-foreground">阅读排行</Text>
-                <Text class="text-xs text-muted-foreground">按累计阅读时长排序</Text>
-              </View>
+            <Card style={{ padding: 16, gap: 12 }}>
+              <CardHeader title="阅读排行" note="按累计阅读时长排序" />
               <If
                 when={topBooks().length > 0}
                 else={
@@ -1308,7 +1216,7 @@ export function StatsPage(props: StatsPageProps) {
                   </Each>
                 </View>
               </If>
-            </View>
+            </Card>
 
             <Text class="text-xs text-muted-foreground" style={{ textAlign: "center" }}>
               所有统计只保存在这台设备 · 打开书就会自动记录
@@ -1316,7 +1224,7 @@ export function StatsPage(props: StatsPageProps) {
           </View>
         </Scroll>
       </View>
-    </NavPage>
+    </Page>
   );
 }
 

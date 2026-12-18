@@ -78,6 +78,13 @@ export function coverColor(title: string): string {
   return COVER_COLORS[Math.abs(hash) % COVER_COLORS.length];
 }
 
+/** Neutral fill behind small controls on reading surfaces. */
+export const SOFT_CONTROL_SURFACE = "rgba(127, 127, 127, 0.12)";
+
+/** Paper-style title on a generated cover and its lift off the shelf. */
+export const COVER_TITLE_COLOR = "#f4efe6";
+export const COVER_SHADOW = { x: 0, y: 3, blur: 6, color: "#0000002e" };
+
 export function formatPercent(percent: number): string {
   if (percent <= 0) return "未读";
   if (percent >= 99.95) return "已读完";

@@ -1,0 +1,56 @@
+// The app's one round icon button: same size, press target, tone and
+// accessibility on every screen.
+
+import { Image, token, View, type ColorValue, type ImageAsset, type ViewStyle } from "nsh";
+
+export function IconButton(props: {
+  icon: ImageAsset;
+  label: string;
+  onPress: () => void;
+  testID?: string;
+  disabled?: boolean;
+  size?: number;
+  iconSize?: number;
+  tone?: "plain" | "primary" | "muted";
+  color?: ColorValue;
+  surface?: ViewStyle;
+  hitSlop?: number;
+}) {
+  const size = props.size ?? 44;
+  const iconSize = props.iconSize ?? (size < 36 ? 16 : size < 44 ? 18 : 22);
+  const tone = props.tone ?? "plain";
+  const primary = tone === "primary";
+  const iconColor =
+    props.color ??
+    (primary
+      ? token("primary-foreground")
+      : tone === "muted"
+        ? token("muted-foreground")
+        : token("foreground"));
+  return (
+    <View
+      testID={props.testID}
+      role="button"
+      accessibilityLabel={props.label}
+      disabled={props.disabled ?? false}
+      onPress={props.onPress}
+      hitSlop={props.hitSlop ?? 8}
+      class="items-center justify-center active:opacity-70"
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        opacity: props.disabled ? 0.4 : 1,
+        ...(primary ? { backgroundColor: token("primary") } : null),
+        ...props.surface,
+      }}
+    >
+      <Image
+        src={props.icon}
+        accessibilityElementsHidden
+        style={{ width: iconSize, height: iconSize, tintColor: iconColor }}
+        fadeDuration={0}
+      />
+    </View>
+  );
+}

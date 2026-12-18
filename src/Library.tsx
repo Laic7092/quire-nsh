@@ -1,8 +1,9 @@
 // The shelf: a grid of covers or a list of books, with what is known of
 // each one, and a way to bring more in.
 
-import { computed, effect, Image, List, platform, signal, Text, token, View, windowSize, type Accessor, type ImageAsset } from "nsh";
-import { ContextMenu, Menu, MenuButton, MenuItem, NavPage, type MenuButtonItem } from "nsh/base";
+import { computed, effect, Image, List, signal, Text, token, View, windowSize, type Accessor, type HeaderItem } from "nsh";
+import { ContextMenu, Menu, MenuButton, MenuItem, type MenuButtonItem } from "nsh/base";
+import type { MenuItem as SystemMenuItem } from "nsh/desktop";
 import checkIcon from "./icons/check.svg";
 import cloudIcon from "./icons/cloud.svg";
 import cloudOffIcon from "./icons/cloud-off.svg";
@@ -12,8 +13,12 @@ import syncIcon from "./icons/sync.svg";
 import { sortShelfBooks } from "./shelf";
 import { loadCover } from "./store";
 import { hasCloudCopy } from "./sync";
-import { coverColor, formatPercent } from "./theme";
+import { COVER_SHADOW, COVER_TITLE_COLOR, coverColor, formatPercent } from "./theme";
 import type { BookMeta, ShelfLayout, ShelfView } from "./types";
+import { EmptyState } from "./ui/EmptyState";
+import { IconButton } from "./ui/IconButton";
+import { Page } from "./ui/Page";
+import { isMobile } from "./ui/surface";
 
 export interface LibraryProps {
   books: Accessor<BookMeta[]>;
@@ -85,30 +90,75 @@ function fileName(uri: string): string {
   }
 }
 
-function HeaderAction(props: {
-  icon: ImageAsset;
+const BOOK_MENU_POPUP = "min-w-40 rounded-xl border border-border bg-card p-1 shadow-lg";
+
+interface DisplayChoice {
+  id: string;
   label: string;
-  onPress: () => void;
-  testID?: string;
-}) {
-  return (
-    <View
-      testID={props.testID}
-      role="button"
-      accessibilityLabel={props.label}
-      onPress={props.onPress}
-      hitSlop={8}
-      class="items-center justify-center active:opacity-55"
-      style={{ width: 36, height: 36, borderRadius: 18 }}
-    >
-      <Image
-        src={props.icon}
-        accessibilityElementsHidden
-        style={{ width: 22, height: 22, tintColor: token("primary") }}
-        fadeDuration={0}
-      />
-    </View>
-  );
+  patch: Partial<ShelfView>;
+}
+
+const DISPLAY_SECTIONS: { id: "layout" | "sort"; label: string; choices: DisplayChoice[] }[] = [
+  {
+    id: "layout",
+    label: "显示",
+    choices: [
+      { id: "layout-grid", label: "网格", patch: { layout: "grid" } },
+      { id: "layout-list", label: "列表", patch: { layout: "list" } },
+    ],
+  },
+  {
+    id: "sort",
+    label: "排序",
+    choices: [
+      { id: "sort-recent", label: "最近阅读", patch: { sort: "recent" } },
+      { id: "sort-title", label: "书名", patch: { sort: "title" } },
+      { id: "sort-author", label: "作者名", patch: { sort: "author" } },
+      { id: "sort-manual", label: "手动", patch: { sort: "manual" } },
+    ],
+  },
+];
+
+function choicePatch(id: string): Partial<ShelfView> | undefined {
+  for (const section of DISPLAY_SECTIONS) {
+    const choice = section.choices.find((entry) => entry.id === id);
+    if (choice) return choice.patch;
+  }
+  return undefined;
+}
+
+function choiceSelected(view: ShelfView, patch: Partial<ShelfView>): boolean {
+  if (patch.layout !== undefined) return view.layout === patch.layout;
+  return patch.sort !== undefined && view.sort === patch.sort;
+}
+
+function displayMenuItems(view: ShelfView): MenuButtonItem[] {
+  return DISPLAY_SECTIONS.map((section) => ({
+    id: section.id,
+    label: section.label,
+    inline: true,
+    singleSelection: true,
+    items: section.choices.map((choice) => ({
+      id: choice.id,
+      label: choice.label,
+      checked: choiceSelected(view, choice.patch),
+    })),
+  }));
+}
+
+function nativeDisplayMenuItems(
+  view: ShelfView,
+  choose: (patch: Partial<ShelfView>) => void,
+): SystemMenuItem[] {
+  return DISPLAY_SECTIONS.map((section) => ({
+    label: section.label,
+    inline: true,
+    submenu: section.choices.map((choice) => ({
+      label: choice.label,
+      checked: choiceSelected(view, choice.patch),
+      onSelect: () => choose(choice.patch),
+    })),
+  }));
 }
 
 function DisplayOption(props: {
@@ -139,47 +189,16 @@ function DisplayOption(props: {
   );
 }
 
-function displayMenuItems(view: ShelfView): MenuButtonItem[] {
-  return [
-    {
-      id: "layout",
-      label: "显示",
-      inline: true,
-      singleSelection: true,
-      items: [
-        { id: "layout-grid", label: "网格", checked: view.layout === "grid" },
-        { id: "layout-list", label: "列表", checked: view.layout === "list" },
-      ],
-    },
-    {
-      id: "sort",
-      label: "排序",
-      inline: true,
-      singleSelection: true,
-      items: [
-        { id: "sort-recent", label: "最近阅读", checked: view.sort === "recent" },
-        { id: "sort-title", label: "书名", checked: view.sort === "title" },
-        { id: "sort-author", label: "作者名", checked: view.sort === "author" },
-        { id: "sort-manual", label: "手动", checked: view.sort === "manual" },
-      ],
-    },
-  ];
-}
-
 function DisplayMenu(props: { view: Accessor<ShelfView>; onChange: (view: ShelfView) => void }) {
   const choose = (patch: Partial<ShelfView>) => props.onChange({ ...props.view(), ...patch });
   const select = (id: string) => {
-    if (id === "layout-grid") choose({ layout: "grid" });
-    else if (id === "layout-list") choose({ layout: "list" });
-    else if (id === "sort-recent") choose({ sort: "recent" });
-    else if (id === "sort-title") choose({ sort: "title" });
-    else if (id === "sort-author") choose({ sort: "author" });
-    else if (id === "sort-manual") choose({ sort: "manual" });
+    const patch = choicePatch(id);
+    if (patch) choose(patch);
   };
 
   // iOS / Android use the system menu (UIMenu / popup menu). The web has
   // no native menu for an arbitrary view, so it keeps the drawn popup.
-  if (platform.os === "ios" || platform.os === "android") {
+  if (isMobile()) {
     return (
       <MenuButton
         testID="shelf-display"
@@ -187,8 +206,8 @@ function DisplayMenu(props: { view: Accessor<ShelfView>; onChange: (view: ShelfV
         title="显示与排序"
         accessibilityLabel="显示与排序"
         onSelect={(event) => select(event.id)}
-        class="items-center justify-center active:opacity-55"
-        style={{ width: 36, height: 36, borderRadius: 18 }}
+        class="items-center justify-center active:opacity-70"
+        style={{ width: 44, height: 44, borderRadius: 22 }}
       >
         <Image
           src={moreIcon}
@@ -203,7 +222,7 @@ function DisplayMenu(props: { view: Accessor<ShelfView>; onChange: (view: ShelfV
   return (
     <Menu
       trigger={
-        <HeaderAction
+        <IconButton
           testID="shelf-display"
           icon={moreIcon}
           label="显示与排序"
@@ -212,43 +231,47 @@ function DisplayMenu(props: { view: Accessor<ShelfView>; onChange: (view: ShelfV
       }
       popupClass="min-w-52 rounded-xl border border-border bg-card p-1 shadow-lg"
     >
-      <Text class="px-3 pb-1 pt-2 text-xs text-muted-foreground">显示</Text>
+      <Text class="px-3 pb-1 pt-2 text-xs text-muted-foreground">
+        {DISPLAY_SECTIONS[0].label}
+      </Text>
       <DisplayOption
-        label="网格"
-        selected={props.view().layout === "grid"}
+        label={DISPLAY_SECTIONS[0].choices[0].label}
+        selected={choiceSelected(props.view(), DISPLAY_SECTIONS[0].choices[0].patch)}
         testID="shelf-layout-grid"
-        onPress={() => choose({ layout: "grid" })}
+        onPress={() => choose(DISPLAY_SECTIONS[0].choices[0].patch)}
       />
       <DisplayOption
-        label="列表"
-        selected={props.view().layout === "list"}
+        label={DISPLAY_SECTIONS[0].choices[1].label}
+        selected={choiceSelected(props.view(), DISPLAY_SECTIONS[0].choices[1].patch)}
         testID="shelf-layout-list"
-        onPress={() => choose({ layout: "list" })}
+        onPress={() => choose(DISPLAY_SECTIONS[0].choices[1].patch)}
       />
-      <Text class="px-3 pb-1 pt-3 text-xs text-muted-foreground">排序</Text>
+      <Text class="px-3 pb-1 pt-3 text-xs text-muted-foreground">
+        {DISPLAY_SECTIONS[1].label}
+      </Text>
       <DisplayOption
-        label="最近阅读"
-        selected={props.view().sort === "recent"}
+        label={DISPLAY_SECTIONS[1].choices[0].label}
+        selected={choiceSelected(props.view(), DISPLAY_SECTIONS[1].choices[0].patch)}
         testID="shelf-sort-recent"
-        onPress={() => choose({ sort: "recent" })}
+        onPress={() => choose(DISPLAY_SECTIONS[1].choices[0].patch)}
       />
       <DisplayOption
-        label="书名"
-        selected={props.view().sort === "title"}
+        label={DISPLAY_SECTIONS[1].choices[1].label}
+        selected={choiceSelected(props.view(), DISPLAY_SECTIONS[1].choices[1].patch)}
         testID="shelf-sort-title"
-        onPress={() => choose({ sort: "title" })}
+        onPress={() => choose(DISPLAY_SECTIONS[1].choices[1].patch)}
       />
       <DisplayOption
-        label="作者名"
-        selected={props.view().sort === "author"}
+        label={DISPLAY_SECTIONS[1].choices[2].label}
+        selected={choiceSelected(props.view(), DISPLAY_SECTIONS[1].choices[2].patch)}
         testID="shelf-sort-author"
-        onPress={() => choose({ sort: "author" })}
+        onPress={() => choose(DISPLAY_SECTIONS[1].choices[2].patch)}
       />
       <DisplayOption
-        label="手动"
-        selected={props.view().sort === "manual"}
+        label={DISPLAY_SECTIONS[1].choices[3].label}
+        selected={choiceSelected(props.view(), DISPLAY_SECTIONS[1].choices[3].patch)}
         testID="shelf-sort-manual"
-        onPress={() => choose({ sort: "manual" })}
+        onPress={() => choose(DISPLAY_SECTIONS[1].choices[3].patch)}
       />
     </Menu>
   );
@@ -287,7 +310,7 @@ function CoverFallback(props: { book: BookMeta; titleSize: number; pad: number }
           fontSize: props.titleSize,
           lineHeight: Math.round(props.titleSize * 1.25),
           fontWeight: "600",
-          color: "#f4efe6",
+          color: COVER_TITLE_COLOR,
           textAlign: "center",
           numberOfLines: 3,
         }}
@@ -295,6 +318,26 @@ function CoverFallback(props: { book: BookMeta; titleSize: number; pad: number }
         {props.book.title}
       </Text>
     </View>
+  );
+}
+
+function BookMenuItems(props: { book: Accessor<BookMeta>; actions: ShelfActions }) {
+  return (
+    <Each of={menuItems(props.book())} key={(item) => item.id}>
+      {(item) => (
+        <MenuItem
+          destructive={Boolean(item().destructive)}
+          onSelect={() => handleMenuSelect(item().id, props.book(), props.actions)}
+          class={
+            item().destructive
+              ? "rounded-lg px-3 py-2 data-destructive:text-destructive active:bg-muted"
+              : "rounded-lg px-3 py-2 active:bg-muted"
+          }
+        >
+          <Text class="text-sm">{item().label}</Text>
+        </MenuItem>
+      )}
+    </Each>
   );
 }
 
@@ -311,7 +354,7 @@ function BookTile(props: BookCellProps) {
         <ContextMenu
           items={menuItems(props.book())}
           onSelect={(event) => handleMenuSelect(event.id, props.book(), props)}
-          popupClass="min-w-40 rounded-xl border border-border bg-card p-1 shadow-lg"
+          popupClass={BOOK_MENU_POPUP}
           trigger={
             <View
               testID={`book-${props.book().id}`}
@@ -331,7 +374,7 @@ function BookTile(props: BookCellProps) {
                       height,
                       backgroundColor: coverColor(props.book().title),
                       borderRadius: 8,
-                      boxShadow: [{ x: 0, y: 3, blur: 6, color: "#0000002e" }],
+                      boxShadow: [COVER_SHADOW],
                     }}
                   >
                     <CoverFallback book={props.book()} titleSize={props.titleSize} pad={props.pad} />
@@ -355,29 +398,7 @@ function BookTile(props: BookCellProps) {
             </View>
           }
         >
-          <If when={props.book().local !== false && !hasCloudCopy(props.book())}>
-            <MenuItem
-              onSelect={() => props.onBackup(props.book())}
-              class="rounded-lg px-3 py-2 active:bg-muted"
-            >
-              <Text class="text-sm">备份到云端</Text>
-            </MenuItem>
-          </If>
-          <If when={props.book().local !== false && hasCloudCopy(props.book())}>
-            <MenuItem
-              onSelect={() => props.onRelease(props.book())}
-              class="rounded-lg px-3 py-2 active:bg-muted"
-            >
-              <Text class="text-sm">释放本机内容</Text>
-            </MenuItem>
-          </If>
-          <MenuItem
-            destructive
-            onSelect={() => props.onDelete(props.book())}
-            class="rounded-lg px-3 py-2 data-destructive:text-destructive active:bg-muted"
-          >
-            <Text class="text-sm">删除</Text>
-          </MenuItem>
+          <BookMenuItems book={props.book} actions={props} />
         </ContextMenu>
       </View>
       <View class="flex-row items-center" style={{ width, gap: 5 }}>
@@ -403,7 +424,7 @@ function BookRow(props: BookCellProps) {
     <ContextMenu
       items={menuItems(props.book())}
       onSelect={(event) => handleMenuSelect(event.id, props.book(), props)}
-      popupClass="min-w-40 rounded-xl border border-border bg-card p-1 shadow-lg"
+      popupClass={BOOK_MENU_POPUP}
       trigger={
         <View
           testID={`book-${props.book().id}`}
@@ -420,7 +441,7 @@ function BookRow(props: BookCellProps) {
               height: rowCoverHeight,
               backgroundColor: cover() ? "transparent" : coverColor(props.book().title),
               borderRadius: 8,
-              boxShadow: cover() ? [] : [{ x: 0, y: 3, blur: 6, color: "#0000002e" }],
+              boxShadow: cover() ? [] : [COVER_SHADOW],
             }}
           >
             <If
@@ -460,29 +481,7 @@ function BookRow(props: BookCellProps) {
         </View>
       }
     >
-      <If when={props.book().local !== false && !hasCloudCopy(props.book())}>
-        <MenuItem
-          onSelect={() => props.onBackup(props.book())}
-          class="rounded-lg px-3 py-2 active:bg-muted"
-        >
-          <Text class="text-sm">备份到云端</Text>
-        </MenuItem>
-      </If>
-      <If when={props.book().local !== false && hasCloudCopy(props.book())}>
-        <MenuItem
-          onSelect={() => props.onRelease(props.book())}
-          class="rounded-lg px-3 py-2 active:bg-muted"
-        >
-          <Text class="text-sm">释放本机内容</Text>
-        </MenuItem>
-      </If>
-      <MenuItem
-        destructive
-        onSelect={() => props.onDelete(props.book())}
-        class="rounded-lg px-3 py-2 data-destructive:text-destructive active:bg-muted"
-      >
-        <Text class="text-sm">删除</Text>
-      </MenuItem>
+      <BookMenuItems book={props.book} actions={props} />
     </ContextMenu>
   );
 }
@@ -537,42 +536,50 @@ export function Library(props: LibraryProps) {
     onBackup: props.onBackup,
     onRelease: props.onRelease,
   });
+  const choose = (patch: Partial<ShelfView>) => props.onChangeView({ ...props.view(), ...patch });
+  // iOS draws real UIBarButtonItems (Liquid Glass on iOS 26): an ellipsis
+  // menu for display and sorting, then the sync and import actions.
+  const iosHeaderItems = (): HeaderItem[] => [
+    {
+      key: "shelf-display",
+      symbol: "ellipsis.circle",
+      label: "显示与排序",
+      menu: nativeDisplayMenuItems(props.view(), choose),
+    },
+    {
+      key: "sync-open",
+      symbol: "icloud.and.arrow.up",
+      label: "同步与备份",
+      onPress: props.onSync,
+    },
+    {
+      key: "import",
+      symbol: "plus",
+      label: "导入书籍",
+      onPress: props.onImport,
+    },
+  ];
+
+  const headerActions = (
+    <View class="flex-row items-center gap-1">
+      <DisplayMenu view={props.view} onChange={props.onChangeView} />
+      <IconButton
+        testID="sync-open"
+        icon={syncIcon}
+        label="同步与备份"
+        onPress={props.onSync}
+      />
+      <IconButton testID="import" icon={plusIcon} label="导入书籍" onPress={props.onImport} />
+    </View>
+  );
 
   return (
-    <NavPage
+    <Page
       title="书架"
-      headerLargeTitle
-      headerRight={
-        platform.os === "ios" || platform.os === "android" ? (
-          <View class="flex-row items-center gap-1">
-            <DisplayMenu view={props.view} onChange={props.onChangeView} />
-            <HeaderAction
-              testID="sync-open"
-              icon={syncIcon}
-              label="同步与备份"
-              onPress={props.onSync}
-            />
-            <HeaderAction testID="import" icon={plusIcon} label="导入书籍" onPress={props.onImport} />
-          </View>
-        ) : undefined
-      }
-      header={
-        platform.os === "ios" || platform.os === "android" ? undefined : (
-          <View class="flex-row items-center gap-2 border-b border-border px-5 py-2">
-            <View class="flex-1">
-              <Text class="text-xs text-muted-foreground">{summary()}</Text>
-            </View>
-            <DisplayMenu view={props.view} onChange={props.onChangeView} />
-            <HeaderAction
-              testID="sync-open"
-              icon={syncIcon}
-              label="同步与备份"
-              onPress={props.onSync}
-            />
-            <HeaderAction testID="import" icon={plusIcon} label="导入书籍" onPress={props.onImport} />
-          </View>
-        )
-      }
+      largeTitle
+      iosHeaderItems={iosHeaderItems()}
+      actions={headerActions}
+      desktopSubtitle={summary}
       style={{ flex: 1 }}
     >
       <View
@@ -603,43 +610,35 @@ export function Library(props: LibraryProps) {
               : { paddingHorizontal: 12, paddingBottom: 40 }
           }
           header={
-            (platform.os === "ios" || platform.os === "android") && count() > 0 ? (
+            isMobile() && count() > 0 ? (
               <View testID="library-summary" class="px-2 pt-2 pb-3">
                 <Text class="text-xs text-muted-foreground">{summary()}</Text>
               </View>
             ) : undefined
           }
           empty={
-            <View
-              class="items-center justify-center gap-5 px-10"
-              style={{ minHeight: Math.max(320, windowSize().height - 180) }}
-            >
-              <Text class="text-6xl">📖</Text>
-              <View class="items-center gap-1.5">
-                <Text class="text-lg font-medium text-foreground">书架还是空的</Text>
-                <Text class="text-center text-sm text-muted-foreground">
-                  导入一本 EPUB 或 TXT，就可以开始阅读了。
-                </Text>
-              </View>
-              <View
-                testID="import-empty"
-                role="button"
-                accessibilityLabel="导入书籍"
-                onPress={props.onImport}
-                class="items-center justify-center active:opacity-80"
-                style={{ width: 56, height: 56, borderRadius: 28, backgroundColor: token("primary") }}
-              >
-                <Image
-                  src={plusIcon}
-                  accessibilityElementsHidden
-                  style={{ width: 24, height: 24, tintColor: token("primary-foreground") }}
-                  fadeDuration={0}
-                />
-              </View>
-              <Text class="text-center text-xs text-muted-foreground">
-                支持中文 TXT 的 UTF-8 / GBK 编码，EPUB 2 与 EPUB 3
-              </Text>
-            </View>
+            <EmptyState
+              style={{ minHeight: Math.max(320, windowSize().height - 180), gap: 20 }}
+              icon={<Text class="text-6xl">📖</Text>}
+              title="书架还是空的"
+              note="导入一本 EPUB 或 TXT，就可以开始阅读了。"
+              action={
+                <View class="items-center gap-4">
+                  <IconButton
+                    testID="import-empty"
+                    icon={plusIcon}
+                    label="导入书籍"
+                    tone="primary"
+                    size={56}
+                    iconSize={24}
+                    onPress={props.onImport}
+                  />
+                  <Text class="text-center text-xs text-muted-foreground">
+                    支持中文 TXT 的 UTF-8 / GBK 编码，EPUB 2 与 EPUB 3
+                  </Text>
+                </View>
+              }
+            />
           }
           onViewableItemsChange={(info) => {
             for (const token of info.viewableItems) ensureCover(token.item);
@@ -673,6 +672,6 @@ export function Library(props: LibraryProps) {
           )}
         </List>
       </View>
-    </NavPage>
+    </Page>
   );
 }

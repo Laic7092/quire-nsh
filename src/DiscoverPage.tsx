@@ -1,15 +1,14 @@
 // Book sources page: orchestrates source management, cross-source search,
 // book details and the WebView fallback. Each part lives in its own module.
 
-import { effect, Image, platform, List, signal, Text, token, View } from "nsh";
-import { Input, NavPage } from "nsh/base";
+import { effect, Image, List, signal, Text, token, View, type HeaderItem } from "nsh";
+import { Input } from "nsh/base";
 import closeIcon from "./icons/close.svg";
 import globeIcon from "./icons/globe.svg";
 import plusIcon from "./icons/plus.svg";
 import searchIcon from "./icons/search.svg";
 import settingsIcon from "./icons/settings.svg";
 import stopIcon from "./icons/stop.svg";
-import { ActionIcon } from "./discover/ActionIcon";
 import { BookDetailDialog } from "./discover/BookDetailDialog";
 import { SourceImportDialog } from "./discover/SourceImportDialog";
 import { SourceManageDialog } from "./discover/SourceManageDialog";
@@ -24,6 +23,10 @@ import type {
 } from "./legado/types";
 import { saveOnlineBook } from "./store";
 import { messageOf } from "./theme";
+import { Card } from "./ui/Card";
+import { EmptyState } from "./ui/EmptyState";
+import { IconButton } from "./ui/IconButton";
+import { Page } from "./ui/Page";
 import type { BookMeta } from "./types";
 
 export interface DiscoverPageProps {
@@ -31,7 +34,6 @@ export interface DiscoverPageProps {
 }
 
 export function DiscoverPage(props: DiscoverPageProps) {
-  const mobile = platform.os === "ios" || platform.os === "android";
   const available = engineAvailable();
   const sources = signal<BookSourceEntry[]>([]);
   const query = signal("");
@@ -161,13 +163,13 @@ export function DiscoverPage(props: DiscoverPageProps) {
 
   const headerActions = (
     <View class="flex-row items-center gap-1">
-      <ActionIcon
+      <IconButton
         testID="discover-manage"
         icon={settingsIcon}
         label="管理书源"
         onPress={() => manageOpen.set(true)}
       />
-      <ActionIcon
+      <IconButton
         testID="discover-import"
         icon={plusIcon}
         label="导入书源"
@@ -175,63 +177,31 @@ export function DiscoverPage(props: DiscoverPageProps) {
       />
     </View>
   );
+  // Real UIBarButtonItems on iOS (Liquid Glass on iOS 26).
+  const iosHeaderItems = (): HeaderItem[] => [
+    {
+      key: "discover-manage",
+      symbol: "slider.horizontal.3",
+      label: "管理书源",
+      onPress: () => manageOpen.set(true),
+    },
+    {
+      key: "discover-import",
+      symbol: "plus",
+      label: "导入书源",
+      onPress: () => importOpen.set(true),
+    },
+  ];
 
   return (
-    <NavPage
+    <Page
       title="发现"
-      headerLargeTitle
-      headerVisible={mobile}
-      headerRight={mobile ? headerActions : undefined}
-      header={
-        mobile ? undefined : (
-          <View class="flex-row items-center gap-2 border-b border-border px-5 py-2">
-            <View class="flex-1" />
-            {headerActions}
-          </View>
-        )
-      }
-      style={{ flex: 1 }}
+      largeTitle
+      iosHeaderItems={iosHeaderItems()}
+      actions={headerActions}
+      desktopSubtitle="搜索网络书源"
     >
       <View class="flex-1 bg-background" testID="discover-page">
-        <View class="gap-3 px-4 pb-3 pt-3">
-          <View class="flex-row items-center gap-2">
-            <Input
-              testID="discover-search-input"
-              value={query()}
-              placeholder="搜索书名或作者"
-              onChange={(event) => query.set(event.value)}
-              onSubmit={() => void search()}
-              class="flex-1 rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
-            />
-            <If
-              when={searching()}
-              else={
-                <ActionIcon
-                  testID="discover-search-submit"
-                  icon={searchIcon}
-                  label="搜索"
-                  primary
-                  disabled={!available}
-                  onPress={() => void search()}
-                />
-              }
-            >
-              <ActionIcon
-                testID="discover-search-stop"
-                icon={stopIcon}
-                label={stopped() ? "正在停止" : "停止搜索"}
-                disabled={stopped()}
-                onPress={stopSearch}
-              />
-            </If>
-          </View>
-          <Text testID="discover-search-note" class="text-xs text-muted-foreground">
-            {available
-              ? searchNote() || `${sources().filter((s) => s.enabled).length} 个书源已启用`
-              : "当前平台暂不支持书源引擎，可在书源管理里用 WebView 打开书源页面"}
-          </Text>
-        </View>
-
         <List
           class="flex-1"
           testID="discover-results"
@@ -239,32 +209,72 @@ export function DiscoverPage(props: DiscoverPageProps) {
           keyExtractor={(hit, index) => `${hit.sourceId}:${hit.bookUrl}:${index}`}
           contentStyle={{ paddingHorizontal: 16, paddingBottom: 32, gap: 8 }}
           header={
-            !available ? (
-              <View class="mb-2 rounded-xl border border-border bg-card p-4">
-                <Text class="text-sm leading-5 text-muted-foreground">
-                  书源搜索在 iOS、Android 和桌面端可用；网页端可以在书源管理里用 WebView 打开书源页面。
-                </Text>
+            <View class="gap-3 pb-3 pt-3">
+              <View class="flex-row items-center gap-2">
+                <Input
+                  testID="discover-search-input"
+                  value={query()}
+                  placeholder="搜索书名或作者"
+                  onChange={(event) => query.set(event.value)}
+                  onSubmit={() => void search()}
+                  class="flex-1 rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground"
+                />
+                <If
+                  when={searching()}
+                  else={
+                    <IconButton
+                      testID="discover-search-submit"
+                      icon={searchIcon}
+                      label="搜索"
+                      tone="primary"
+                      disabled={!available}
+                      onPress={() => void search()}
+                    />
+                  }
+                >
+                  <IconButton
+                    testID="discover-search-stop"
+                    icon={stopIcon}
+                    label={stopped() ? "正在停止" : "停止搜索"}
+                    disabled={stopped()}
+                    onPress={stopSearch}
+                  />
+                </If>
               </View>
-            ) : undefined
+              <Text testID="discover-search-note" class="text-xs text-muted-foreground">
+                {available
+                  ? searchNote() || `${sources().filter((s) => s.enabled).length} 个书源已启用`
+                  : "当前平台暂不支持书源引擎，可在书源管理里用 WebView 打开书源页面"}
+              </Text>
+              <If when={!available}>
+                <Card style={{ padding: 16 }}>
+                  <Text class="text-sm leading-5 text-muted-foreground">
+                    书源搜索在 iOS、Android 和桌面端可用；网页端可以在书源管理里用 WebView 打开书源页面。
+                  </Text>
+                </Card>
+              </If>
+            </View>
           }
           separator={<View style={{ height: 8 }} />}
           empty={
-            <View testID="discover-empty" class="items-center gap-2 py-10">
-              <Text class="text-sm text-muted-foreground">
-                {sources().length === 0
+            <EmptyState
+              testID="discover-empty"
+              style={{ paddingVertical: 40 }}
+              note={
+                sources().length === 0
                   ? "还没有书源，点右上角加号导入"
-                  : "搜索后会在这里列出结果"}
-              </Text>
-            </View>
+                  : "搜索后会在这里列出结果"
+              }
+            />
           }
         >
           {(hit, index) => (
-            <View
+            <Card
               testID={`discover-result-${index()}`}
               role="button"
               accessibilityLabel={`查看《${hit().name}》`}
               onPress={() => void openDetail(hit())}
-              class="flex-row gap-3 rounded-xl border border-border bg-card p-3 active:opacity-80"
+              style={{ flexDirection: "row", gap: 12, padding: 12 }}
             >
               <View
                 class="items-center justify-center overflow-hidden rounded-lg bg-muted"
@@ -300,7 +310,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
                   {hit().intro || hit().lastChapter || "没有简介"}
                 </Text>
               </View>
-            </View>
+            </Card>
           )}
         </List>
 
@@ -345,6 +355,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
 
         <SourceWebView page={web} onClose={() => web.set(null)} />
       </View>
-    </NavPage>
+    </Page>
   );
 }

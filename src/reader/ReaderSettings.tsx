@@ -1,0 +1,332 @@
+// The reading-settings sheet content: mode, page turn, paper color and the
+// four reading measurements, all drawn with the active reading palette.
+
+import { Text, View, type Accessor } from "nsh";
+import minusIcon from "../icons/minus.svg";
+import plusIcon from "../icons/plus.svg";
+import { PALETTES, SOFT_CONTROL_SURFACE, THEME_LABELS, type Palette } from "../theme";
+import type { PageAnimation, ReaderMode, ReaderSettings, ReaderTheme } from "../types";
+import { IconButton } from "../ui/IconButton";
+import { TextButton } from "../ui/TextButton";
+
+const MODE_LABELS: { mode: ReaderMode; label: string }[] = [
+  { mode: "scroll", label: "无缝滚动" },
+  { mode: "paged", label: "分页" },
+];
+
+const PAGE_ANIMATION_LABELS: { animation: PageAnimation; label: string }[] = [
+  { animation: "slide", label: "滑动" },
+  { animation: "fade", label: "淡入淡出" },
+];
+
+const LINE_HEIGHT_STEPS = [1.5, 1.75, 2.0, 2.3];
+
+function SegmentedControl<T extends string>(props: {
+  label: string;
+  options: { value: T; label: string }[];
+  value: T;
+  testIDPrefix: string;
+  palette: Palette;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <View class="flex-1" style={{ gap: 6 }}>
+      <Text class="text-xs" style={{ color: props.palette.muted }}>
+        {props.label}
+      </Text>
+      <View
+        class="flex-row"
+        style={{
+          height: 36,
+          borderWidth: 1,
+          borderColor: props.palette.border,
+          borderRadius: 10,
+          overflow: "hidden",
+        }}
+      >
+        <Each of={props.options} key={(entry) => entry.value}>
+          {(entry) => (
+            <View
+              testID={`${props.testIDPrefix}-${entry().value}`}
+              role="button"
+              accessibilityLabel={`${props.label} ${entry().label}`}
+              onPress={() => props.onChange(entry().value)}
+              class="flex-1 items-center justify-center active:opacity-75"
+              style={{
+                backgroundColor:
+                  props.value === entry().value ? props.palette.accent : "transparent",
+              }}
+            >
+              <Text
+                class="text-sm"
+                style={{
+                  color:
+                    props.value === entry().value
+                      ? props.palette.accentForeground
+                      : props.palette.foreground,
+                }}
+              >
+                {entry().label}
+              </Text>
+            </View>
+          )}
+        </Each>
+      </View>
+    </View>
+  );
+}
+
+function SettingCard(props: {
+  label: string;
+  value: string;
+  decreaseLabel: string;
+  increaseLabel: string;
+  onDecrease: () => void;
+  onIncrease: () => void;
+  testIDPrefix: string;
+  palette: Palette;
+  valueWidth?: number;
+  valueTestID?: string;
+  onValuePress?: () => void;
+}) {
+  const p = props.palette;
+  return (
+    <View
+      class="flex-1"
+      style={{
+        padding: 10,
+        gap: 8,
+        borderRadius: 12,
+        backgroundColor: p.card,
+        borderWidth: 1,
+        borderColor: p.border,
+      }}
+    >
+      <Text class="text-xs" style={{ color: p.muted }}>
+        {props.label}
+      </Text>
+      <View class="flex-row items-center justify-between">
+        <IconButton
+          icon={minusIcon}
+          label={props.decreaseLabel}
+          color={p.foreground}
+          onPress={props.onDecrease}
+          size={30}
+          surface={{ backgroundColor: SOFT_CONTROL_SURFACE }}
+          testID={`${props.testIDPrefix}-smaller`}
+        />
+        <If
+          when={props.onValuePress}
+          else={
+            <Text
+              testID={props.valueTestID}
+              class="text-sm font-medium"
+              style={{
+                color: p.foreground,
+                width: props.valueWidth,
+                textAlign: "center",
+              }}
+            >
+              {props.value}
+            </Text>
+          }
+        >
+          {(press) => (
+            <TextButton
+              label={props.value}
+              accessibilityLabel={props.label}
+              color={p.foreground}
+              onPress={press()}
+              testID={props.valueTestID}
+            />
+          )}
+        </If>
+        <IconButton
+          icon={plusIcon}
+          label={props.increaseLabel}
+          color={p.foreground}
+          onPress={props.onIncrease}
+          size={30}
+          surface={{ backgroundColor: SOFT_CONTROL_SURFACE }}
+          testID={`${props.testIDPrefix}-larger`}
+        />
+      </View>
+    </View>
+  );
+}
+
+export function ReaderSettingsPanel(props: {
+  settings: Accessor<ReaderSettings>;
+  palette: Accessor<Palette>;
+  onChange: (patch: Partial<ReaderSettings>) => void;
+}) {
+  const p = () => props.palette();
+  const settings = () => props.settings();
+
+  function change(patch: Partial<ReaderSettings>) {
+    props.onChange(patch);
+  }
+
+  function stepFontSize(delta: number) {
+    const next = Math.min(28, Math.max(13, settings().fontSize + delta));
+    change({ fontSize: next });
+  }
+
+  function cycleLineHeight() {
+    const current = settings().lineHeight;
+    const index = LINE_HEIGHT_STEPS.findIndex((value) => Math.abs(value - current) < 0.01);
+    change({ lineHeight: LINE_HEIGHT_STEPS[(index + 1) % LINE_HEIGHT_STEPS.length] });
+  }
+
+  function stepLineHeight(delta: number) {
+    const current = settings().lineHeight;
+    const index = LINE_HEIGHT_STEPS.findIndex((value) => Math.abs(value - current) < 0.01);
+    const next = LINE_HEIGHT_STEPS[
+      Math.min(LINE_HEIGHT_STEPS.length - 1, Math.max(0, (index < 0 ? 0 : index) + delta))
+    ];
+    change({ lineHeight: next });
+  }
+
+  function stepPageMargin(delta: number) {
+    change({ pageMargin: Math.min(48, Math.max(8, settings().pageMargin + delta)) });
+  }
+
+  function stepParagraphSpacing(delta: number) {
+    const next = Math.round((settings().paragraphSpacing + delta) * 100) / 100;
+    change({ paragraphSpacing: Math.min(2, Math.max(0, next)) });
+  }
+
+  return (
+    <View testID="settings-sheet">
+      <View style={{ padding: 16, gap: 14 }}>
+        <View class="flex-row" style={{ gap: 10 }}>
+          <SegmentedControl
+            label="翻页方式"
+            options={MODE_LABELS.map((entry) => ({ value: entry.mode, label: entry.label }))}
+            value={settings().mode}
+            testIDPrefix="mode"
+            palette={p()}
+            onChange={(mode) => change({ mode })}
+          />
+
+          <If when={settings().mode === "paged"}>
+            <SegmentedControl
+              label="翻页动画"
+              options={PAGE_ANIMATION_LABELS.map((entry) => ({
+                value: entry.animation,
+                label: entry.label,
+              }))}
+              value={settings().pageAnimation}
+              testIDPrefix="page-animation"
+              palette={p()}
+              onChange={(pageAnimation) => change({ pageAnimation })}
+            />
+          </If>
+        </View>
+
+        <View class="flex-row items-center" style={{ gap: 10 }}>
+          <Text class="text-xs" style={{ color: p().muted, width: 28 }}>
+            背景
+          </Text>
+          <View class="flex-1 flex-row" style={{ gap: 8 }}>
+            <Each of={THEME_LABELS} key={(entry) => entry.theme}>
+              {(entry) => (
+                <View
+                  testID={`theme-${entry().theme}`}
+                  role="button"
+                  accessibilityLabel={`背景 ${entry().label}`}
+                  onPress={() => change({ theme: entry().theme as ReaderTheme })}
+                  class="flex-1 flex-row items-center justify-center gap-1.5 active:opacity-75"
+                  style={{
+                    height: 40,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor:
+                      settings().theme === entry().theme ? p().accent : p().border,
+                    backgroundColor:
+                      settings().theme === entry().theme ? `${p().accent}14` : "transparent",
+                  }}
+                >
+                  <View
+                    style={{
+                      width: 16,
+                      height: 16,
+                      borderRadius: 8,
+                      backgroundColor: PALETTES[entry().theme].background,
+                      borderWidth: 1,
+                      borderColor: PALETTES[entry().theme].border,
+                    }}
+                  />
+                  <Text
+                    class="text-xs"
+                    style={{
+                      color:
+                        settings().theme === entry().theme
+                          ? p().accent
+                          : p().foreground,
+                    }}
+                  >
+                    {entry().label}
+                  </Text>
+                </View>
+              )}
+            </Each>
+          </View>
+        </View>
+
+        <View style={{ gap: 8 }}>
+          <View class="flex-row" style={{ gap: 10 }}>
+            <SettingCard
+              label="字号"
+              value={`${settings().fontSize}`}
+              valueWidth={28}
+              decreaseLabel="缩小字号"
+              increaseLabel="放大字号"
+              onDecrease={() => stepFontSize(-1)}
+              onIncrease={() => stepFontSize(1)}
+              testIDPrefix="font"
+              palette={p()}
+            />
+            <SettingCard
+              label="行距"
+              value={`${settings().lineHeight.toFixed(2).replace(/0$/, "")} 倍`}
+              decreaseLabel="减小行距"
+              increaseLabel="增大行距"
+              onDecrease={() => stepLineHeight(-1)}
+              onIncrease={() => stepLineHeight(1)}
+              onValuePress={cycleLineHeight}
+              valueTestID="line-height"
+              testIDPrefix="line-height"
+              palette={p()}
+            />
+          </View>
+
+          <View class="flex-row" style={{ gap: 10 }}>
+            <SettingCard
+              label="页边距"
+              value={`${settings().pageMargin}`}
+              valueWidth={32}
+              decreaseLabel="减小页边距"
+              increaseLabel="增大页边距"
+              onDecrease={() => stepPageMargin(-2)}
+              onIncrease={() => stepPageMargin(2)}
+              testIDPrefix="margin"
+              palette={p()}
+            />
+            <SettingCard
+              label="段间距"
+              value={`${settings().paragraphSpacing.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")} 行`}
+              valueWidth={50}
+              decreaseLabel="减小段间距"
+              increaseLabel="增大段间距"
+              onDecrease={() => stepParagraphSpacing(-0.25)}
+              onIncrease={() => stepParagraphSpacing(0.25)}
+              testIDPrefix="spacing"
+              palette={p()}
+            />
+          </View>
+        </View>
+      </View>
+    </View>
+  );
+}

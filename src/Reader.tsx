@@ -9,7 +9,6 @@ import {
   Image,
   lifecycle,
   List,
-  platform,
   safeArea,
   Scroll,
   setColorScheme,
@@ -21,12 +20,11 @@ import {
   type ImageAsset,
   type ViewStyle,
 } from "nsh";
-import { Dialog, Input, NavPage, TextView } from "nsh/base";
+import { Input, TextView } from "nsh/base";
 import bookmarkIcon from "./icons/bookmark.svg";
 import checkIcon from "./icons/check.svg";
 import closeIcon from "./icons/close.svg";
 import backIcon from "./icons/back.svg";
-import minusIcon from "./icons/minus.svg";
 import plusIcon from "./icons/plus.svg";
 import searchIcon from "./icons/search.svg";
 import settingsIcon from "./icons/settings.svg";
@@ -38,6 +36,12 @@ import {
   type BookAnnotation,
   type SelectionInfo,
 } from "./annotations";
+import { IconButton } from "./ui/IconButton";
+import { FullscreenDialog } from "./ui/Overlay";
+import { Page } from "./ui/Page";
+import { Sheet } from "./ui/Sheet";
+import { glassSurface, isMobile } from "./ui/surface";
+import { ReaderSettingsPanel } from "./reader/ReaderSettings";
 import { PagedReader } from "./Paged";
 import { SeamlessReader } from "./Seamless";
 import {
@@ -50,12 +54,10 @@ import {
 } from "./reading";
 import { loadChapter } from "./store";
 import { recordReading } from "./stats";
-import { PALETTES, THEME_LABELS } from "./theme";
+import { PALETTES } from "./theme";
 import type {
   BookMeta,
   BookText,
-  PageAnimation,
-  ReaderMode,
   ReaderSettings,
   ReaderTheme,
   ReadingProgress,
@@ -81,16 +83,6 @@ export interface ReaderProps {
   /** The system popped the page (a swipe back or the back key), already handled by the stack. */
   onDismiss: () => void;
 }
-
-const MODE_LABELS: { mode: ReaderMode; label: string }[] = [
-  { mode: "scroll", label: "无缝滚动" },
-  { mode: "paged", label: "分页" },
-];
-
-const PAGE_ANIMATION_LABELS: { animation: PageAnimation; label: string }[] = [
-  { animation: "slide", label: "滑动" },
-  { animation: "fade", label: "淡入淡出" },
-];
 
 export function Reader(props: ReaderProps) {
   const chapterCount = props.content.chapters.length;
@@ -142,41 +134,7 @@ export function Reader(props: ReaderProps) {
   };
 
   const mode = computed(() => props.settings().mode);
-  // Liquid Glass is iOS 26's; earlier systems get the plain card pill.
-  const liquidGlass = platform.os === "ios" && parseInt(platform.version, 10) >= 26;
   const palette = computed(() => PALETTES[props.settings().theme]);
-  // The chrome floats: glass capsules and 44pt round buttons instead of bars.
-  // iOS 26 gets the real system material; elsewhere a translucent blur keeps
-  // the same glass-like surface.
-  function chromeSurface(interactive = false): ViewStyle {
-    const p = palette();
-    const dark = props.settings().theme === "dark";
-    const fallback = {
-      borderWidth: liquidGlass ? 0 : 1,
-      borderColor: dark ? "rgba(255, 255, 255, 0.14)" : p.border,
-      backgroundColor: liquidGlass
-        ? "transparent"
-        : dark
-          ? "rgba(26, 26, 30, 0.82)"
-          : "rgba(255, 255, 255, 0.80)",
-      backdropFilter: "blur(18px)",
-      boxShadow: liquidGlass
-        ? []
-        : [
-            {
-              x: 0,
-              y: 2,
-              blur: 12,
-              color: dark ? "rgba(0, 0, 0, 0.45)" : "rgba(0, 0, 0, 0.12)",
-            },
-          ],
-    };
-    if (!liquidGlass) return fallback;
-    return {
-      ...fallback,
-      glassEffect: interactive ? "regular interactive" : "regular",
-    };
-  }
   const overallPercent = computed(() => {
     const value = ((chapter() + fraction()) / chapterCount) * 100;
     return Math.min(100, Math.max(0, Math.round(value)));
@@ -286,7 +244,7 @@ export function Reader(props: ReaderProps) {
 
   // iOS and Android draw their controls, alerts and status bar for the
   // appearance in place: follow the reading theme, not just the palette.
-  const mobile = platform.os === "ios" || platform.os === "android";
+  const mobile = isMobile();
   effect(() => {
     if (mobile) setColorScheme(props.settings().theme === "dark" ? "dark" : "light");
   });
@@ -505,72 +463,11 @@ export function Reader(props: ReaderProps) {
     props.onSettings({ ...props.settings(), ...patch });
   }
 
-  function stepFontSize(delta: number) {
-    const next = Math.min(28, Math.max(13, props.settings().fontSize + delta));
-    changeSettings({ fontSize: next });
-  }
-
-  function cycleLineHeight() {
-    const steps = [1.5, 1.75, 2.0, 2.3];
-    const current = props.settings().lineHeight;
-    const index = steps.findIndex((value) => Math.abs(value - current) < 0.01);
-    changeSettings({ lineHeight: steps[(index + 1) % steps.length] });
-  }
-
-  function stepLineHeight(delta: number) {
-    const steps = [1.5, 1.75, 2.0, 2.3];
-    const current = props.settings().lineHeight;
-    const index = steps.findIndex((value) => Math.abs(value - current) < 0.01);
-    const next = steps[clamp((index < 0 ? 0 : index) + delta, 0, steps.length - 1)];
-    changeSettings({ lineHeight: next });
-  }
-
-  function stepPageMargin(delta: number) {
-    changeSettings({ pageMargin: clamp(props.settings().pageMargin + delta, 8, 48) });
-  }
-
-  function stepParagraphSpacing(delta: number) {
-    const next = Math.round((props.settings().paragraphSpacing + delta) * 100) / 100;
-    changeSettings({ paragraphSpacing: clamp(next, 0, 2) });
-  }
-
-  /** TOC and settings sheets share one header: title on the left, a glass
-      round icon button on the right. */
-  function sheetHeader(
-    title: string,
-    closeLabel: string,
-    closeTestID: string,
-    onClose: () => void,
-  ) {
-    return (
-      <View
-        class="flex-row items-center justify-between"
-        style={{
-          height: 56,
-          paddingHorizontal: 16,
-          borderBottomWidth: 1,
-          borderColor: palette().border,
-        }}
-      >
-        <Text class="text-base font-semibold" style={{ color: palette().foreground }}>
-          {title}
-        </Text>
-        <IconButton
-          icon={closeIcon}
-          accessibilityLabel={closeLabel}
-          color={palette().foreground}
-          surface={chromeSurface(true)}
-          onPress={onClose}
-          testID={closeTestID}
-        />
-      </View>
-    );
-  }
-
   return (
-    <NavPage
+    <Page
       title={props.meta.title}
       headerVisible={false}
+      desktopHeader={false}
       onDismiss={() => {
         saveNow();
         props.onDismiss();
@@ -661,9 +558,9 @@ export function Reader(props: ReaderProps) {
           >
             <IconButton
               icon={backIcon}
-              accessibilityLabel="返回书架"
+              label="返回书架"
               color={palette().accent}
-              surface={chromeSurface(true)}
+              surface={glassSurface(true, palette())}
               onPress={handleBack}
               testID="reader-back"
             />
@@ -673,33 +570,33 @@ export function Reader(props: ReaderProps) {
             >
               <IconButton
                 icon={searchIcon}
-                accessibilityLabel="全文搜索"
+                label="全文搜索"
                 color={palette().foreground}
-                surface={chromeSurface(true)}
+                surface={glassSurface(true, palette())}
                 onPress={() => searchOpen.set(true)}
                 testID="reader-search"
               />
               <IconButton
                 icon={bookmarkIcon}
-                accessibilityLabel="书签与笔记"
+                label="书签与笔记"
                 color={palette().foreground}
-                surface={chromeSurface(true)}
+                surface={glassSurface(true, palette())}
                 onPress={() => notesOpen.set(true)}
                 testID="reader-notes"
               />
               <IconButton
                 icon={tocIcon}
-                accessibilityLabel="目录"
+                label="目录"
                 color={palette().foreground}
-                surface={chromeSurface(true)}
+                surface={glassSurface(true, palette())}
                 onPress={() => tocOpen.set(true)}
                 testID="reader-toc"
               />
               <IconButton
                 icon={settingsIcon}
-                accessibilityLabel="阅读设置"
+                label="阅读设置"
                 color={palette().foreground}
-                surface={chromeSurface(true)}
+                surface={glassSurface(true, palette())}
                 onPress={() => settingsOpen.set(true)}
                 testID="reader-settings"
               />
@@ -721,7 +618,7 @@ export function Reader(props: ReaderProps) {
                 maxWidth: "100%",
                 borderRadius: 22,
                 paddingHorizontal: 16,
-                ...chromeSurface(),
+                ...glassSurface(false, palette()),
               }}
             >
               <Text
@@ -744,29 +641,21 @@ export function Reader(props: ReaderProps) {
         </View>
       </If>
 
-      <Dialog
+      <Sheet
         open={tocOpen()}
-        onOpenChange={(event) => tocOpen.set(event.open)}
-        animation="slide"
-        presentation="pageSheet"
-        grabber
-        detents={["large"]}
-        class={platform.os === "ios" ? "overflow-hidden" : "overflow-hidden rounded-2xl"}
-        style={
-          platform.os === "ios"
-            ? { flex: 1, backgroundColor: palette().bar }
-            : {
-                width: "88%",
-                height: "72%",
-                backgroundColor: palette().bar,
-                marginHorizontal: "auto",
-                marginVertical: "auto",
-              }
-        }
-        backdropStyle={platform.os === "ios" ? undefined : { backgroundColor: palette().overlay }}
+        onOpenChange={(open) => tocOpen.set(open)}
+        title="目录"
+        closeLabel="关闭目录"
+        closeTestID="toc-close"
+        onClose={() => tocOpen.set(false)}
+        height="tall"
+        background={palette().bar}
+        foreground={palette().foreground}
+        border={palette().border}
+        overlay={palette().overlay}
+        closeSurface={glassSurface(true, palette())}
       >
         <If when={tocOpen()}>
-          {sheetHeader("目录", "关闭目录", "toc-close", () => tocOpen.set(false))}
           <List
             each={props.content.toc}
             keyExtractor={(item, index) => `${index}`}
@@ -810,389 +699,54 @@ export function Reader(props: ReaderProps) {
             )}
           </List>
         </If>
-      </Dialog>
+      </Sheet>
 
-      <Dialog
+      <Sheet
         open={settingsOpen()}
-        onOpenChange={(event) => settingsOpen.set(event.open)}
-        animation="slide"
-        presentation="pageSheet"
-        grabber
+        onOpenChange={(open) => settingsOpen.set(open)}
+        title="阅读设置"
+        closeLabel="关闭设置"
+        closeTestID="settings-close"
+        onClose={() => settingsOpen.set(false)}
         detents={["medium", "large"]}
         defaultDetent="large"
-        class={platform.os === "ios" ? "overflow-hidden" : "overflow-hidden rounded-2xl"}
-        style={
-          platform.os === "ios"
-            ? { flex: 1, backgroundColor: palette().bar }
-            : {
-                width: "86%",
-                backgroundColor: palette().bar,
-                marginHorizontal: "auto",
-                marginVertical: "auto",
-              }
-        }
-        backdropStyle={platform.os === "ios" ? undefined : { backgroundColor: palette().overlay }}
+        background={palette().bar}
+        foreground={palette().foreground}
+        border={palette().border}
+        overlay={palette().overlay}
+        closeSurface={glassSurface(true, palette())}
       >
         <If when={settingsOpen()}>
-          <View testID="settings-sheet">
-            {sheetHeader("阅读设置", "关闭设置", "settings-close", () => settingsOpen.set(false))}
-            <View style={{ padding: 16, gap: 14 }}>
-              <View class="flex-row" style={{ gap: 10 }}>
-                <View class="flex-1" style={{ gap: 6 }}>
-                  <Text class="text-xs" style={{ color: palette().muted }}>
-                    翻页方式
-                  </Text>
-                  <View
-                    class="flex-row"
-                    style={{
-                      height: 36,
-                      borderWidth: 1,
-                      borderColor: palette().border,
-                      borderRadius: 10,
-                      overflow: "hidden",
-                    }}
-                  >
-                    <Each of={MODE_LABELS} key={(entry) => entry.mode}>
-                      {(entry) => (
-                        <View
-                          testID={`mode-${entry().mode}`}
-                          role="button"
-                          onPress={() => changeSettings({ mode: entry().mode })}
-                          class="flex-1 items-center justify-center active:opacity-75"
-                          style={{
-                            backgroundColor:
-                              props.settings().mode === entry().mode
-                                ? palette().accent
-                                : "transparent",
-                          }}
-                        >
-                          <Text
-                            class="text-sm"
-                            style={{
-                              color:
-                                props.settings().mode === entry().mode
-                                  ? palette().accentForeground
-                                  : palette().foreground,
-                            }}
-                          >
-                            {entry().label}
-                          </Text>
-                        </View>
-                      )}
-                    </Each>
-                  </View>
-                </View>
-
-                <If when={props.settings().mode === "paged"}>
-                  <View class="flex-1" style={{ gap: 6 }}>
-                    <Text class="text-xs" style={{ color: palette().muted }}>
-                      翻页动画
-                    </Text>
-                    <View
-                      class="flex-row"
-                      style={{
-                        height: 36,
-                        borderWidth: 1,
-                        borderColor: palette().border,
-                        borderRadius: 10,
-                        overflow: "hidden",
-                      }}
-                    >
-                      <Each of={PAGE_ANIMATION_LABELS} key={(entry) => entry.animation}>
-                        {(entry) => (
-                          <View
-                            testID={`page-animation-${entry().animation}`}
-                            role="button"
-                            onPress={() => changeSettings({ pageAnimation: entry().animation })}
-                            class="flex-1 items-center justify-center active:opacity-75"
-                            style={{
-                              backgroundColor:
-                                props.settings().pageAnimation === entry().animation
-                                  ? palette().accent
-                                  : "transparent",
-                            }}
-                          >
-                            <Text
-                              class="text-sm"
-                              style={{
-                                color:
-                                  props.settings().pageAnimation === entry().animation
-                                    ? palette().accentForeground
-                                    : palette().foreground,
-                              }}
-                            >
-                              {entry().label}
-                            </Text>
-                          </View>
-                        )}
-                      </Each>
-                    </View>
-                  </View>
-                </If>
-              </View>
-
-              <View class="flex-row items-center" style={{ gap: 10 }}>
-                <Text class="text-xs" style={{ color: palette().muted, width: 28 }}>
-                  背景
-                </Text>
-                <View class="flex-1 flex-row" style={{ gap: 8 }}>
-                  <Each of={THEME_LABELS} key={(entry) => entry.theme}>
-                    {(entry) => (
-                      <View
-                        testID={`theme-${entry().theme}`}
-                        role="button"
-                        onPress={() => changeSettings({ theme: entry().theme as ReaderTheme })}
-                        class="flex-1 flex-row items-center justify-center gap-1.5 active:opacity-75"
-                        style={{
-                          height: 40,
-                          borderRadius: 10,
-                          borderWidth: 1,
-                          borderColor:
-                            props.settings().theme === entry().theme
-                              ? palette().accent
-                              : palette().border,
-                          backgroundColor:
-                            props.settings().theme === entry().theme
-                              ? `${palette().accent}14`
-                              : "transparent",
-                        }}
-                      >
-                        <View
-                          style={{
-                            width: 16,
-                            height: 16,
-                            borderRadius: 8,
-                            backgroundColor: PALETTES[entry().theme].background,
-                            borderWidth: 1,
-                            borderColor: PALETTES[entry().theme].border,
-                          }}
-                        />
-                        <Text
-                          class="text-xs"
-                          style={{
-                            color:
-                              props.settings().theme === entry().theme
-                                ? palette().accent
-                                : palette().foreground,
-                          }}
-                        >
-                          {entry().label}
-                        </Text>
-                      </View>
-                    )}
-                  </Each>
-                </View>
-              </View>
-
-              <View style={{ gap: 8 }}>
-                <View class="flex-row" style={{ gap: 10 }}>
-                  <View
-                    class="flex-1"
-                    style={{
-                      padding: 10,
-                      gap: 8,
-                      borderRadius: 12,
-                      backgroundColor: palette().card,
-                      borderWidth: 1,
-                      borderColor: palette().border,
-                    }}
-                  >
-                    <Text class="text-xs" style={{ color: palette().muted }}>
-                      字号
-                    </Text>
-                    <View class="flex-row items-center justify-between">
-                      <IconButton
-                        icon={minusIcon}
-                        accessibilityLabel="缩小字号"
-                        color={palette().foreground}
-                        onPress={() => stepFontSize(-1)}
-                        size={30}
-                        surface={{ backgroundColor: "rgba(127, 127, 127, 0.12)" }}
-                        testID="font-smaller"
-                      />
-                      <Text
-                        class="text-sm font-medium"
-                        style={{ color: palette().foreground, width: 28, textAlign: "center" }}
-                      >
-                        {props.settings().fontSize}
-                      </Text>
-                      <IconButton
-                        icon={plusIcon}
-                        accessibilityLabel="放大字号"
-                        color={palette().foreground}
-                        onPress={() => stepFontSize(1)}
-                        size={30}
-                        surface={{ backgroundColor: "rgba(127, 127, 127, 0.12)" }}
-                        testID="font-larger"
-                      />
-                    </View>
-                  </View>
-
-                  <View
-                    class="flex-1"
-                    style={{
-                      padding: 10,
-                      gap: 8,
-                      borderRadius: 12,
-                      backgroundColor: palette().card,
-                      borderWidth: 1,
-                      borderColor: palette().border,
-                    }}
-                  >
-                    <Text class="text-xs" style={{ color: palette().muted }}>
-                      行距
-                    </Text>
-                    <View class="flex-row items-center justify-between">
-                      <IconButton
-                        icon={minusIcon}
-                        accessibilityLabel="减小行距"
-                        color={palette().foreground}
-                        onPress={() => stepLineHeight(-1)}
-                        size={30}
-                        surface={{ backgroundColor: "rgba(127, 127, 127, 0.12)" }}
-                        testID="line-height-smaller"
-                      />
-                      <BarButton
-                        label={`${props.settings().lineHeight.toFixed(2).replace(/0$/, "")} 倍`}
-                        accessibilityLabel="行距"
-                        color={palette().foreground}
-                        onPress={cycleLineHeight}
-                        testID="line-height"
-                      />
-                      <IconButton
-                        icon={plusIcon}
-                        accessibilityLabel="增大行距"
-                        color={palette().foreground}
-                        onPress={() => stepLineHeight(1)}
-                        size={30}
-                        surface={{ backgroundColor: "rgba(127, 127, 127, 0.12)" }}
-                        testID="line-height-larger"
-                      />
-                    </View>
-                  </View>
-                </View>
-
-                <View class="flex-row" style={{ gap: 10 }}>
-                  <View
-                    class="flex-1"
-                    style={{
-                      padding: 10,
-                      gap: 8,
-                      borderRadius: 12,
-                      backgroundColor: palette().card,
-                      borderWidth: 1,
-                      borderColor: palette().border,
-                    }}
-                  >
-                    <Text class="text-xs" style={{ color: palette().muted }}>
-                      页边距
-                    </Text>
-                    <View class="flex-row items-center justify-between">
-                      <IconButton
-                        icon={minusIcon}
-                        accessibilityLabel="减小页边距"
-                        color={palette().foreground}
-                        onPress={() => stepPageMargin(-2)}
-                        size={30}
-                        surface={{ backgroundColor: "rgba(127, 127, 127, 0.12)" }}
-                        testID="margin-smaller"
-                      />
-                      <Text
-                        class="text-sm font-medium"
-                        style={{ color: palette().foreground, width: 32, textAlign: "center" }}
-                      >
-                        {props.settings().pageMargin}
-                      </Text>
-                      <IconButton
-                        icon={plusIcon}
-                        accessibilityLabel="增大页边距"
-                        color={palette().foreground}
-                        onPress={() => stepPageMargin(2)}
-                        size={30}
-                        surface={{ backgroundColor: "rgba(127, 127, 127, 0.12)" }}
-                        testID="margin-larger"
-                      />
-                    </View>
-                  </View>
-
-                  <View
-                    class="flex-1"
-                    style={{
-                      padding: 10,
-                      gap: 8,
-                      borderRadius: 12,
-                      backgroundColor: palette().card,
-                      borderWidth: 1,
-                      borderColor: palette().border,
-                    }}
-                  >
-                    <Text class="text-xs" style={{ color: palette().muted }}>
-                      段间距
-                    </Text>
-                    <View class="flex-row items-center justify-between">
-                      <IconButton
-                        icon={minusIcon}
-                        accessibilityLabel="减小段间距"
-                        color={palette().foreground}
-                        onPress={() => stepParagraphSpacing(-0.25)}
-                        size={30}
-                        surface={{ backgroundColor: "rgba(127, 127, 127, 0.12)" }}
-                        testID="spacing-smaller"
-                      />
-                      <Text
-                        class="text-sm font-medium"
-                        style={{ color: palette().foreground, width: 50, textAlign: "center" }}
-                      >
-                        {props.settings().paragraphSpacing.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")} 行
-                      </Text>
-                      <IconButton
-                        icon={plusIcon}
-                        accessibilityLabel="增大段间距"
-                        color={palette().foreground}
-                        onPress={() => stepParagraphSpacing(0.25)}
-                        size={30}
-                        surface={{ backgroundColor: "rgba(127, 127, 127, 0.12)" }}
-                        testID="spacing-larger"
-                      />
-                    </View>
-                  </View>
-                </View>
-              </View>
-            </View>
-          </View>
+          <ReaderSettingsPanel
+            settings={props.settings}
+            palette={palette}
+            onChange={changeSettings}
+          />
         </If>
-      </Dialog>
+      </Sheet>
 
-      <Dialog
+      <Sheet
         open={notesOpen()}
-        onOpenChange={(event) => notesOpen.set(event.open)}
-        animation="slide"
-        presentation="pageSheet"
-        grabber
-        detents={["large"]}
-        class={platform.os === "ios" ? "overflow-hidden" : "overflow-hidden rounded-2xl"}
-        style={
-          platform.os === "ios"
-            ? { flex: 1, backgroundColor: palette().bar }
-            : {
-                width: "88%",
-                height: "72%",
-                backgroundColor: palette().bar,
-                marginHorizontal: "auto",
-                marginVertical: "auto",
-              }
-        }
-        backdropStyle={platform.os === "ios" ? undefined : { backgroundColor: palette().overlay }}
+        onOpenChange={(open) => notesOpen.set(open)}
+        title="书签与笔记"
+        closeLabel="关闭书签与笔记"
+        closeTestID="notes-close"
+        onClose={() => notesOpen.set(false)}
+        height="tall"
+        background={palette().bar}
+        foreground={palette().foreground}
+        border={palette().border}
+        overlay={palette().overlay}
+        closeSurface={glassSurface(true, palette())}
       >
         <If when={notesOpen()}>
-          {sheetHeader("书签与笔记", "关闭书签与笔记", "notes-close", () => notesOpen.set(false))}
           <Scroll class="flex-1">
             <View testID="notes-sheet" style={{ padding: 16, gap: 12 }}>
               <View class="flex-row" style={{ justifyContent: "flex-end" }}>
                 <IconButton
                   testID="bookmark-add"
                   icon={plusIcon}
-                  accessibilityLabel={bookmarkHere() ? "当前页已加书签" : "添加书签"}
+                  label={bookmarkHere() ? "当前页已加书签" : "添加书签"}
                   color={palette().accentForeground}
                   onPress={addBookmark}
                   disabled={bookmarkHere()}
@@ -1240,7 +794,7 @@ export function Reader(props: ReaderProps) {
                       <IconButton
                         testID={`annotation-delete-${item().id}`}
                         icon={closeIcon}
-                        accessibilityLabel="删除书签"
+                        label="删除书签"
                         color={palette().muted}
                         onPress={() => removeAnnotation(item().id)}
                         size={32}
@@ -1298,7 +852,7 @@ export function Reader(props: ReaderProps) {
                       <IconButton
                         testID={`annotation-delete-${item().id}`}
                         icon={closeIcon}
-                        accessibilityLabel="删除标注"
+                        label="删除标注"
                         color={palette().muted}
                         onPress={() => removeAnnotation(item().id)}
                         size={32}
@@ -1316,32 +870,24 @@ export function Reader(props: ReaderProps) {
             </View>
           </Scroll>
         </If>
-      </Dialog>
+      </Sheet>
 
-      <Dialog
+      <Sheet
         open={searchOpen()}
-        onOpenChange={(event) => searchOpen.set(event.open)}
-        animation="slide"
-        presentation="pageSheet"
-        grabber
-        detents={["large"]}
-        class={platform.os === "ios" ? "overflow-hidden" : "overflow-hidden rounded-2xl"}
-        style={
-          platform.os === "ios"
-            ? { flex: 1, backgroundColor: palette().bar }
-            : {
-                width: "88%",
-                height: "72%",
-                backgroundColor: palette().bar,
-                marginHorizontal: "auto",
-                marginVertical: "auto",
-              }
-        }
-        backdropStyle={platform.os === "ios" ? undefined : { backgroundColor: palette().overlay }}
+        onOpenChange={(open) => searchOpen.set(open)}
+        title="全文搜索"
+        closeLabel="关闭搜索"
+        closeTestID="search-close"
+        onClose={() => searchOpen.set(false)}
+        height="tall"
+        background={palette().bar}
+        foreground={palette().foreground}
+        border={palette().border}
+        overlay={palette().overlay}
+        closeSurface={glassSurface(true, palette())}
       >
         <If when={searchOpen()}>
           <View testID="search-sheet" style={{ flex: 1 }}>
-          {sheetHeader("全文搜索", "关闭搜索", "search-close", () => searchOpen.set(false))}
           <View style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 8 }}>
             <View class="flex-row items-center" style={{ gap: 8 }}>
               <Input
@@ -1350,7 +896,7 @@ export function Reader(props: ReaderProps) {
                 placeholder="输入要查找的文字"
                 onChange={(event) => searchQuery.set(event.value)}
                 onSubmit={() => void runSearch()}
-                class="flex-1 rounded-lg border px-3 py-2 text-sm"
+                class="flex-1 rounded-xl border px-3 py-2 text-sm"
                 style={{
                   color: palette().foreground,
                   borderColor: palette().border,
@@ -1360,7 +906,7 @@ export function Reader(props: ReaderProps) {
               <IconButton
                 testID="search-submit"
                 icon={searchIcon}
-                accessibilityLabel={searching() ? "正在搜索" : "搜索"}
+                label={searching() ? "正在搜索" : "搜索"}
                 color={palette().accentForeground}
                 onPress={() => void runSearch()}
                 disabled={searching() || searchQuery().trim().length === 0}
@@ -1414,39 +960,32 @@ export function Reader(props: ReaderProps) {
           </Scroll>
           </View>
         </If>
-      </Dialog>
+      </Sheet>
 
-      <Dialog
+      <Sheet
         open={noteOpen()}
-        onOpenChange={(event) => {
-          if (!event.open) {
+        onOpenChange={(open) => {
+          if (!open) {
             noteOpen.set(false);
             noteTarget.set(null);
           }
         }}
-        animation="slide"
-        presentation="pageSheet"
-        grabber
+        title="笔记"
+        closeLabel="关闭笔记"
+        closeTestID="note-close"
+        onClose={() => {
+          noteOpen.set(false);
+          noteTarget.set(null);
+        }}
         detents={["medium", "large"]}
-        class={platform.os === "ios" ? "overflow-hidden" : "overflow-hidden rounded-2xl"}
-        style={
-          platform.os === "ios"
-            ? { flex: 1, backgroundColor: palette().bar }
-            : {
-                width: "86%",
-                backgroundColor: palette().bar,
-                marginHorizontal: "auto",
-                marginVertical: "auto",
-              }
-        }
-        backdropStyle={platform.os === "ios" ? undefined : { backgroundColor: palette().overlay }}
+        background={palette().bar}
+        foreground={palette().foreground}
+        border={palette().border}
+        overlay={palette().overlay}
+        closeSurface={glassSurface(true, palette())}
       >
         <If when={noteOpen()}>
           <View testID="note-sheet">
-            {sheetHeader("笔记", "关闭笔记", "note-close", () => {
-              noteOpen.set(false);
-              noteTarget.set(null);
-            })}
             <View style={{ padding: 16, gap: 12 }}>
               <If when={noteTarget() !== null}>
                 <Text
@@ -1462,7 +1001,7 @@ export function Reader(props: ReaderProps) {
                 value={noteDraft()}
                 placeholder="写点笔记…"
                 onChange={(event) => noteDraft.set(event.value)}
-                class="rounded-lg border px-3 py-2 text-sm"
+                class="rounded-xl border px-3 py-2 text-sm"
                 style={{
                   minHeight: 120,
                   color: palette().foreground,
@@ -1474,7 +1013,7 @@ export function Reader(props: ReaderProps) {
                 <IconButton
                   testID="note-cancel"
                   icon={closeIcon}
-                  accessibilityLabel="取消"
+                  label="取消"
                   color={palette().foreground}
                   onPress={() => {
                     noteOpen.set(false);
@@ -1485,7 +1024,7 @@ export function Reader(props: ReaderProps) {
                 <IconButton
                   testID="note-save"
                   icon={checkIcon}
-                  accessibilityLabel="保存笔记"
+                  label="保存笔记"
                   color={palette().accentForeground}
                   onPress={saveNote}
                   disabled={noteDraft().trim().length === 0}
@@ -1495,16 +1034,15 @@ export function Reader(props: ReaderProps) {
             </View>
           </View>
         </If>
-      </Dialog>
+      </Sheet>
 
-      <Dialog
+      <FullscreenDialog
         open={preview() !== null}
-        onOpenChange={(event) => {
-          if (!event.open) preview.set(null);
+        onOpenChange={(open) => {
+          if (!open) preview.set(null);
         }}
-        presentation="fullScreen"
-        statusBar={{ hidden: true }}
-        class="bg-black"
+        background="#000000"
+        statusBarHidden
       >
         <If when={preview() !== null}>
           <View
@@ -1534,7 +1072,7 @@ export function Reader(props: ReaderProps) {
             >
               <IconButton
                 icon={closeIcon}
-                accessibilityLabel="关闭图片"
+                label="关闭图片"
                 color="#ffffff"
                 onPress={() => preview.set(null)}
                 surface={{ backgroundColor: "rgba(255, 255, 255, 0.15)" }}
@@ -1542,82 +1080,9 @@ export function Reader(props: ReaderProps) {
             </View>
           </View>
         </If>
-      </Dialog>
+      </FullscreenDialog>
     </View>
-    </NavPage>
+    </Page>
   );
 }
 
-function IconButton(props: {
-  icon: ImageAsset;
-  accessibilityLabel: string;
-  color: string;
-  onPress: () => void;
-  surface?: ViewStyle;
-  testID?: string;
-  disabled?: boolean;
-  size?: number;
-}) {
-  const size = props.size ?? 44;
-  const iconSize = size < 40 ? 16 : 22;
-  return (
-    <View
-      testID={props.testID}
-      role="button"
-      accessibilityLabel={props.accessibilityLabel}
-      disabled={props.disabled ?? false}
-      onPress={props.onPress}
-      hitSlop={6}
-      class="items-center justify-center active:opacity-60"
-      style={{
-        width: size,
-        height: size,
-        borderRadius: size / 2,
-        opacity: props.disabled ? 0.45 : 1,
-        ...props.surface,
-      }}
-    >
-      <Image
-        src={props.icon}
-        accessibilityElementsHidden
-        style={{ width: iconSize, height: iconSize, tintColor: props.color }}
-        fadeDuration={0}
-      />
-    </View>
-  );
-}
-
-function BarButton(props: {
-  label: string;
-  accessibilityLabel?: string;
-  color: string;
-  onPress: () => void;
-  disabled?: boolean;
-  testID?: string;
-}) {
-  return (
-    <View
-      testID={props.testID}
-      role="button"
-      accessibilityLabel={props.accessibilityLabel ?? props.label}
-      disabled={props.disabled ?? false}
-      onPress={props.onPress}
-      hitSlop={8}
-      class="items-center justify-center rounded-lg active:opacity-70"
-      style={{
-        minWidth: 30,
-        height: 30,
-        paddingHorizontal: 6,
-        backgroundColor: "rgba(127, 127, 127, 0.12)",
-      }}
-    >
-      <Text
-        class="text-sm font-medium"
-        allowFontScaling={false}
-        style={{ color: props.color }}
-      >
-        {props.label}
-      </Text>
-    </View>
-  );
-}

@@ -1,0 +1,97 @@
+// One modal sheet: a native iOS page sheet and one centered desktop card,
+// with a shared header and close button.
+
+import { Text, token, View, type ColorValue, type JSX, type ViewStyle } from "nsh";
+import { Dialog } from "nsh/base";
+import closeIcon from "../icons/close.svg";
+import { IconButton } from "./IconButton";
+import { glassSurface, isIOS } from "./surface";
+
+export function Sheet(props: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  closeLabel?: string;
+  closeTestID?: string;
+  onClose?: () => void;
+  detents?: ("medium" | "large")[];
+  defaultDetent?: "medium" | "large";
+  /** Desktop popup height: auto for forms, tall for lists. */
+  height?: "auto" | "tall";
+  testID?: string;
+  background?: ColorValue;
+  foreground?: ColorValue;
+  border?: ColorValue;
+  overlay?: ColorValue;
+  closeSurface?: ViewStyle;
+  children: JSX.Element;
+}) {
+  const ios = isIOS();
+  const background = props.background ?? token("background");
+  const foreground = props.foreground ?? token("foreground");
+  const border = props.border ?? token("border");
+  const overlay = props.overlay ?? "rgba(0, 0, 0, 0.35)";
+  const close = () => {
+    if (props.onClose) props.onClose();
+    else props.onOpenChange(false);
+  };
+  const desktopStyle: ViewStyle =
+    props.height === "tall"
+      ? {
+          width: "92%",
+          maxWidth: 560,
+          height: "78%",
+          maxHeight: 700,
+          marginHorizontal: "auto",
+          marginVertical: "auto",
+          backgroundColor: background,
+        }
+      : {
+          width: "92%",
+          maxWidth: 560,
+          marginHorizontal: "auto",
+          marginVertical: "auto",
+          backgroundColor: background,
+        };
+  return (
+    <Dialog
+      testID={props.testID}
+      open={props.open}
+      onOpenChange={(event) => props.onOpenChange(event.open)}
+      animation="slide"
+      presentation="pageSheet"
+      grabber
+      detents={props.detents ?? ["large"]}
+      defaultDetent={props.defaultDetent}
+      class={ios ? "overflow-hidden" : "overflow-hidden rounded-2xl"}
+      style={ios ? { flex: 1, backgroundColor: background } : desktopStyle}
+      backdropStyle={ios ? undefined : { backgroundColor: overlay }}
+    >
+      <View
+        class="flex-row items-center justify-between"
+        style={{
+          height: 56,
+          paddingHorizontal: 16,
+          borderBottomWidth: 1,
+          borderColor: border,
+        }}
+      >
+        <Text
+          class="flex-1 text-base font-semibold pr-2"
+          style={{ color: foreground, numberOfLines: 1 }}
+        >
+          {props.title}
+        </Text>
+        <IconButton
+          testID={props.closeTestID}
+          icon={closeIcon}
+          label={props.closeLabel ?? "关闭"}
+          color={foreground}
+          surface={props.closeSurface ?? glassSurface(true)}
+          onPress={close}
+        />
+      </View>
+      {props.children}
+    </Dialog>
+  );
+}

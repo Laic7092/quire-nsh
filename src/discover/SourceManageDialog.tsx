@@ -1,10 +1,11 @@
-import { List, platform, Text, token, View, type Accessor } from "nsh";
-import { Dialog, Switch } from "nsh/base";
+import { List, Text, View, type Accessor } from "nsh";
+import { Switch } from "nsh/base";
 import closeIcon from "../icons/close.svg";
 import globeIcon from "../icons/globe.svg";
 import { removeSource, setSourceEnabled } from "../legado/sources";
 import type { BookSourceEntry } from "../legado/types";
-import { ActionIcon } from "./ActionIcon";
+import { IconButton } from "../ui/IconButton";
+import { Sheet } from "../ui/Sheet";
 
 export function SourceManageDialog(props: {
   open: Accessor<boolean>;
@@ -22,40 +23,16 @@ export function SourceManageDialog(props: {
   }
 
   return (
-    <Dialog
+    <Sheet
       open={props.open()}
-      onOpenChange={(event) => props.onOpenChange(event.open)}
-      animation="slide"
-      presentation="pageSheet"
-      grabber
-      detents={["large"]}
-      class="overflow-hidden rounded-2xl"
-      style={
-        platform.os === "ios"
-          ? { flex: 1, backgroundColor: token("background") }
-          : {
-              width: "88%",
-              maxWidth: 560,
-              height: "70%",
-              maxHeight: 640,
-              marginHorizontal: "auto",
-              marginVertical: "auto",
-              backgroundColor: token("background"),
-            }
-      }
-      backdropStyle={{ backgroundColor: "rgba(0,0,0,0.35)" }}
+      onOpenChange={props.onOpenChange}
+      title="管理书源"
+      closeLabel="关闭"
+      closeTestID="source-manage-close"
+      onClose={() => props.onOpenChange(false)}
+      height="tall"
     >
       <View testID="source-manage-sheet" class="flex-1 gap-2 p-4">
-        <View class="flex-row items-center justify-between">
-          <Text class="text-base font-semibold text-foreground">管理书源</Text>
-          <ActionIcon
-            testID="source-manage-close"
-            icon={closeIcon}
-            label="关闭"
-            muted
-            onPress={() => props.onOpenChange(false)}
-          />
-        </View>
         <List
           class="flex-1"
           each={props.sources()}
@@ -78,29 +55,29 @@ export function SourceManageDialog(props: {
                   {source().group || source().url}
                 </Text>
               </View>
-              <ActionIcon
+              <IconButton
                 testID={`source-web-${index()}`}
                 icon={globeIcon}
                 label={`在网页中打开 ${source().name}`}
-                muted
+                tone="muted"
                 onPress={() => props.onOpenWeb(source())}
               />
               <Switch
                 testID={`source-toggle-${index()}`}
                 checked={source().enabled}
-                onChange={(event) => void toggle(source(), event.checked)}
+                onChange={(event: { checked: boolean }) => void toggle(source(), event.checked)}
               />
-              <ActionIcon
+              <IconButton
                 testID={`source-delete-${index()}`}
                 icon={closeIcon}
                 label={`删除书源 ${source().name}`}
-                muted
+                tone="muted"
                 onPress={() => void remove(source())}
               />
             </View>
           )}
         </List>
       </View>
-    </Dialog>
+    </Sheet>
   );
 }

@@ -1,9 +1,11 @@
-import { computed, effect, Image, mount, Picker, platform, resource, signal, Text, token, View } from "nsh";
-import { AlertDialog, createNavStack, Dialog, NavPage, NavStack, Tab, Tabs } from "nsh/base";
+import { computed, effect, Image, mount, platform, resource, signal, Text, token, View } from "nsh";
+import { AlertDialog, createNavStack, NavStack, Tab, Tabs } from "nsh/base";
 import { Icon as TabBarIcon, TabBar, type TabBarItem } from "nsh/mobile";
 import { Application } from "nsh/desktop";
-import { readFile } from "fs/promises";
+import { CenterDialog } from "./src/ui/Overlay";
+import { Page } from "./src/ui/Page";
 import { DiscoverPage } from "./src/DiscoverPage";
+import { pickImportBatch, readDroppedItems, readOpenedPaths } from "./src/importing";
 import { Library } from "./src/Library";
 import { Reader } from "./src/Reader";
 import { StatsPage } from "./src/StatsPage";
@@ -18,15 +20,14 @@ import {
   downloadBookContent,
   hasCloudCopy,
   loadSyncStore,
-  performSync,
   saveSyncStore,
   syncConfigured,
   syncErrorMessage,
-  syncReportText,
   type SyncConfig,
   type SyncProblem,
   type SyncStore,
 } from "./src/sync";
+import { runFullSync } from "./src/syncRun";
 import { davTest } from "./src/webdav";
 import {
   importBook,
@@ -70,22 +71,49 @@ type Route =
 const SHELF_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5v-15"/><path d="M9 7h7"/><path d="M9 11h5"/></svg>`;
 const DISCOVER_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>`;
 const STATS_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16"/><path d="M7 16V10M12 16V5M17 16v-7"/></svg>`;
-const TAB_ITEMS: TabBarItem[] = [
+// iOS uses SF Symbols in the system tab bar; Android gets the app's SVGs.
+const TAB_ITEMS_IOS: TabBarItem[] = [
   {
     title: "书架",
-    icon: TabBarIcon({ symbol: "books.vertical", svg: SHELF_TAB_SVG }),
-    selectedIcon: TabBarIcon({ symbol: "books.vertical", svg: SHELF_TAB_SVG }),
+    icon: TabBarIcon({ symbol: "books.vertical" }),
+    selectedIcon: TabBarIcon({ symbol: "books.vertical.fill" }),
   },
   {
     title: "发现",
-    icon: TabBarIcon({ symbol: "magnifyingglass", svg: DISCOVER_TAB_SVG }),
-    selectedIcon: TabBarIcon({ symbol: "magnifyingglass", svg: DISCOVER_TAB_SVG }),
+    icon: TabBarIcon({ symbol: "magnifyingglass" }),
+    selectedIcon: TabBarIcon({ symbol: "magnifyingglass" }),
   },
   {
     title: "统计",
-    icon: TabBarIcon({ symbol: "chart.bar.doc.horizontal", svg: STATS_TAB_SVG }),
-    selectedIcon: TabBarIcon({ symbol: "chart.bar.doc.horizontal", svg: STATS_TAB_SVG }),
+    icon: TabBarIcon({ symbol: "chart.bar.doc.horizontal" }),
+    selectedIcon: TabBarIcon({ symbol: "chart.bar.doc.horizontal" }),
   },
+];
+const TAB_ITEMS_SVG: TabBarItem[] = [
+  {
+    title: "书架",
+    icon: TabBarIcon({ svg: SHELF_TAB_SVG }),
+    selectedIcon: TabBarIcon({ svg: SHELF_TAB_SVG }),
+  },
+  {
+    title: "发现",
+    icon: TabBarIcon({ svg: DISCOVER_TAB_SVG }),
+    selectedIcon: TabBarIcon({ svg: DISCOVER_TAB_SVG }),
+  },
+  {
+    title: "统计",
+    icon: TabBarIcon({ svg: STATS_TAB_SVG }),
+    selectedIcon: TabBarIcon({ svg: STATS_TAB_SVG }),
+  },
+];
+function tabItems(): TabBarItem[] {
+  return platform.os === "ios" ? TAB_ITEMS_IOS : TAB_ITEMS_SVG;
+}
+
+const DESKTOP_TABS = [
+  { index: 0, testID: "tab-library", label: "书架", accessibilityLabel: "书架", icon: shelfIcon },
+  { index: 1, testID: "tab-discover", label: "发现", accessibilityLabel: "发现", icon: searchIcon },
+  { index: 2, testID: "tab-stats", label: "统计", accessibilityLabel: "阅读统计", icon: statsIcon },
 ];
 
 
@@ -96,18 +124,6 @@ function reportError(message: string) {
     description: message,
     actions: [{ id: "ok", label: "好" }],
   });
-}
-
-/** A dropped local file comes as a `file:` URL. */
-function pathOfFileUri(uri: string): string | null {
-  if (!uri.startsWith("file:")) return null;
-  try {
-    let path = decodeURIComponent(new URL(uri).pathname);
-    if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
-    return path;
-  } catch {
-    return null;
-  }
 }
 
 function App() {
@@ -201,83 +217,34 @@ function App() {
     busy.set(null);
     if (failures.length > 0) {
       reportError(failures.join("\n"));
-    } else if (added.length > 0) {
     }
+  }
+
+  function reportFailures(failures: string[]) {
+    if (failures.length > 0) reportError(failures.join("\n"));
   }
 
   async function handleImport() {
     if (busy() !== null) return;
-    let picked;
-    try {
-      picked = await Picker.pickFiles({
-        multiple: true,
-        filters: [{ name: "电子书", extensions: ["epub", "txt"] }],
-        maxSize: 256 * 1024 * 1024,
-      });
-    } catch (e) {
-      reportError(messageOf(e));
-      return;
-    }
-    if (picked.length === 0) return;
-
-    const entries: { name: string; bytes: Uint8Array }[] = [];
-    const failures: string[] = [];
-    for (const file of picked) {
-      if (file.status !== "read" || !file.file) {
-        failures.push(`${file.name}：文件太大，读不进来`);
-        continue;
-      }
-      try {
-        entries.push({ name: file.name, bytes: new Uint8Array(await file.file.arrayBuffer()) });
-      } catch (e) {
-        failures.push(`${file.name}：${messageOf(e)}`);
-      }
-    }
-    if (failures.length > 0) {
-      reportError(failures.join("\n"));
-    }
-    await addBooks(entries);
+    const batch = await pickImportBatch();
+    reportFailures(batch.failures);
+    await addBooks(batch.entries);
   }
 
   /** Files the system opened with the app (Files, Safari, AirDrop, a desktop double click). */
   async function handleOpenFiles(paths: string[]) {
     if (busy() !== null) return;
-    const entries: { name: string; bytes: Uint8Array }[] = [];
-    const failures: string[] = [];
-    for (const path of paths) {
-      const name = path.split("/").pop() || path;
-      try {
-        entries.push({ name, bytes: await readFile(path) });
-      } catch (e) {
-        failures.push(`${name}：${messageOf(e)}`);
-      }
-    }
-    if (failures.length > 0) reportError(failures.join("\n"));
-    await addBooks(entries);
+    const batch = await readOpenedPaths(paths);
+    reportFailures(batch.failures);
+    await addBooks(batch.entries);
   }
 
   /** Files dragged onto the shelf (an iPad drag from Files, a desktop drop). */
   async function handleDrop(items: { name: string; file?: File; uri?: string }[]) {
     if (busy() !== null) return;
-    const entries: { name: string; bytes: Uint8Array }[] = [];
-    const failures: string[] = [];
-    for (const item of items) {
-      try {
-        if (item.file) {
-          entries.push({ name: item.name, bytes: new Uint8Array(await item.file.arrayBuffer()) });
-        } else if (item.uri) {
-          const path = pathOfFileUri(item.uri);
-          if (!path) throw new Error("只支持本地文件");
-          entries.push({ name: item.name, bytes: await readFile(path) });
-        }
-      } catch (e) {
-        failures.push(`${item.name}：${messageOf(e)}`);
-      }
-    }
-    if (failures.length > 0) {
-      reportError(failures.join("\n"));
-    }
-    await addBooks(entries);
+    const batch = await readDroppedItems(items);
+    reportFailures(batch.failures);
+    await addBooks(batch.entries);
   }
 
   effect(() =>
@@ -496,62 +463,22 @@ function App() {
     syncMessage.set("正在同步…");
     syncProblems.set([]);
     try {
-      const currentBooks = books();
-      const progress: Record<string, ReadingProgress> = {};
-      for (const book of currentBooks) {
-        const saved = await loadProgress(book.id);
-        if (saved) progress[book.id] = saved;
-      }
-      const state = sync();
-      const outcome = await performSync({
-        config: state.config,
-        books: currentBooks,
-        progress,
+      const result = await runFullSync({
+        books: books(),
         settings: settings(),
-        settingsUpdatedAt: state.settingsUpdatedAt,
-        removed: state.removed,
+        store: sync(),
+        latestStore: () => sync(),
         onProgress: (done, total) => {
           syncDone.set(done);
           syncTotal.set(total);
         },
         shouldStop: () => stopSyncRequested,
       });
-
-      const list = outcome.books;
-      books.set(list);
-      await saveLibrary(list);
-      for (const [id, place] of Object.entries(outcome.progress)) {
-        await saveProgress(id, place);
-      }
-      for (const id of outcome.droppedLocal) {
-        await deleteContent(id).catch(() => {});
-      }
-
-      const latest = sync();
-      let nextSettingsUpdatedAt = outcome.settingsUpdatedAt;
-      if (outcome.settingsUpdatedAt > latest.settingsUpdatedAt) {
-        settings.set(outcome.settings);
-        await saveSettings(outcome.settings);
-      } else if (latest.settingsUpdatedAt > outcome.settingsUpdatedAt) {
-        nextSettingsUpdatedAt = latest.settingsUpdatedAt;
-      }
-
-      const removed = { ...latest.removed };
-      for (const [id, at] of Object.entries(outcome.removed)) {
-        removed[id] = Math.max(removed[id] ?? 0, at);
-      }
-      const message = syncReportText(outcome.report);
-      const nextStore: SyncStore = {
-        ...latest,
-        removed,
-        settingsUpdatedAt: nextSettingsUpdatedAt,
-        lastSync: Date.now(),
-        lastMessage: message,
-      };
-      sync.set(nextStore);
-      await saveSyncStore(nextStore);
-      syncMessage.set(message);
-      syncProblems.set(outcome.report.problems);
+      books.set(result.books);
+      if (result.settings) settings.set(result.settings);
+      sync.set(result.store);
+      syncMessage.set(result.message);
+      syncProblems.set(result.problems);
     } catch (error) {
       syncMessage.set(syncErrorMessage(error));
     } finally {
@@ -606,63 +533,32 @@ function App() {
                 class="flex-row items-center"
                 indicatorClass="inset-y-0 rounded-lg bg-muted"
               >
-                <Tab
-                  testID="tab-library"
-                  selected={rootTab() === 0}
-                  onPress={() => selectTab(0)}
-                  accessibilityLabel="书架"
-                  class="flex-row items-center gap-1.5 rounded-lg px-3 py-1.5"
-                >
-                  <Image
-                    src={shelfIcon}
-                    accessibilityElementsHidden
-                    style={{
-                      width: 18,
-                      height: 18,
-                      tintColor: rootTab() === 0 ? token("foreground") : token("muted-foreground"),
-                    }}
-                    fadeDuration={0}
-                  />
-                  <Text class="text-sm text-foreground">书架</Text>
-                </Tab>
-                <Tab
-                  testID="tab-discover"
-                  selected={rootTab() === 1}
-                  onPress={() => selectTab(1)}
-                  accessibilityLabel="发现"
-                  class="flex-row items-center gap-1.5 rounded-lg px-3 py-1.5"
-                >
-                  <Image
-                    src={searchIcon}
-                    accessibilityElementsHidden
-                    style={{
-                      width: 18,
-                      height: 18,
-                      tintColor: rootTab() === 1 ? token("foreground") : token("muted-foreground"),
-                    }}
-                    fadeDuration={0}
-                  />
-                  <Text class="text-sm text-foreground">发现</Text>
-                </Tab>
-                <Tab
-                  testID="tab-stats"
-                  selected={rootTab() === 2}
-                  onPress={() => selectTab(2)}
-                  accessibilityLabel="阅读统计"
-                  class="flex-row items-center gap-1.5 rounded-lg px-3 py-1.5"
-                >
-                  <Image
-                    src={statsIcon}
-                    accessibilityElementsHidden
-                    style={{
-                      width: 18,
-                      height: 18,
-                      tintColor: rootTab() === 2 ? token("foreground") : token("muted-foreground"),
-                    }}
-                    fadeDuration={0}
-                  />
-                  <Text class="text-sm text-foreground">统计</Text>
-                </Tab>
+                <Each of={DESKTOP_TABS} key={(tab) => tab.testID}>
+                  {(tab) => (
+                    <Tab
+                      testID={tab().testID}
+                      selected={rootTab() === tab().index}
+                      onPress={() => selectTab(tab().index)}
+                      accessibilityLabel={tab().accessibilityLabel}
+                      class="flex-row items-center gap-1.5 rounded-lg px-3 py-1.5"
+                    >
+                      <Image
+                        src={tab().icon}
+                        accessibilityElementsHidden
+                        style={{
+                          width: 18,
+                          height: 18,
+                          tintColor:
+                            rootTab() === tab().index
+                              ? token("foreground")
+                              : token("muted-foreground"),
+                        }}
+                        fadeDuration={0}
+                      />
+                      <Text class="text-sm text-foreground">{tab().label}</Text>
+                    </Tab>
+                  )}
+                </Each>
               </Tabs>
             </View>
           </If>
@@ -713,9 +609,9 @@ function App() {
             const state = readerState();
             if (!state) {
               return (
-                <NavPage title="阅读" style={{ flex: 1 }}>
+                <Page title="阅读" desktopHeader={false}>
                   <View class="flex-1" />
-                </NavPage>
+                </Page>
               );
             }
             return (
@@ -735,26 +631,20 @@ function App() {
           </NavStack>
           <If when={mobile && tabsVisible()}>
             <TabBar
-              items={TAB_ITEMS}
+              items={tabItems()}
               selectedIndex={rootTab()}
               onChange={(event) => selectTab(event.index)}
-              class="bg-background"
+              class={platform.os === "android" ? "bg-background" : undefined}
             />
           </If>
         </View>
       </If>
 
-      <Dialog
-        open={busyOverlay() !== null}
-        animation="fade"
-        class="rounded-2xl bg-card px-6 py-5"
-        style={{ minWidth: 200, marginHorizontal: "auto", marginVertical: "auto" }}
-        backdropStyle={{ backgroundColor: "rgba(0,0,0,0.30)" }}
-      >
+      <CenterDialog open={busyOverlay() !== null}>
         <View class="items-center gap-1">
           <Text class="text-sm text-muted-foreground">{busyOverlay() ?? ""}</Text>
         </View>
-      </Dialog>
+      </CenterDialog>
     </View>
   );
 }

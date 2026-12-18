@@ -1,11 +1,10 @@
-import { Image, platform, Scroll, Text, token, View, type Accessor } from "nsh";
-import { Dialog } from "nsh/base";
+import { Image, Scroll, Text, View, type Accessor } from "nsh";
 import checkIcon from "../icons/check.svg";
-import closeIcon from "../icons/close.svg";
 import globeIcon from "../icons/globe.svg";
 import plusIcon from "../icons/plus.svg";
 import type { SourceDetail, SourceSearchHit } from "../legado/types";
-import { ActionIcon } from "./ActionIcon";
+import { IconButton } from "../ui/IconButton";
+import { Sheet } from "../ui/Sheet";
 
 export function BookDetailDialog(props: {
   open: Accessor<boolean>;
@@ -19,42 +18,16 @@ export function BookDetailDialog(props: {
   onOpenWeb: () => void;
 }) {
   return (
-    <Dialog
+    <Sheet
       open={props.open()}
-      onOpenChange={(event) => props.onOpenChange(event.open)}
-      animation="slide"
-      presentation="pageSheet"
-      grabber
-      detents={["large"]}
-      class="overflow-hidden rounded-2xl"
-      style={
-        platform.os === "ios"
-          ? { flex: 1, backgroundColor: token("background") }
-          : {
-              width: "88%",
-              maxWidth: 560,
-              height: "70%",
-              maxHeight: 640,
-              marginHorizontal: "auto",
-              marginVertical: "auto",
-              backgroundColor: token("background"),
-            }
-      }
-      backdropStyle={{ backgroundColor: "rgba(0,0,0,0.35)" }}
+      onOpenChange={props.onOpenChange}
+      title={props.detail()?.book.name || props.hit()?.name || "书籍详情"}
+      closeLabel="关闭"
+      closeTestID="book-detail-close"
+      onClose={() => props.onOpenChange(false)}
+      height="tall"
     >
       <View testID="book-detail-sheet" class="flex-1 gap-3 p-4">
-        <View class="flex-row items-center justify-between">
-          <Text class="flex-1 text-base font-semibold text-foreground" style={{ numberOfLines: 1 }}>
-            {props.detail()?.book.name || props.hit()?.name || "书籍详情"}
-          </Text>
-          <ActionIcon
-            testID="book-detail-close"
-            icon={closeIcon}
-            label="关闭"
-            muted
-            onPress={() => props.onOpenChange(false)}
-          />
-        </View>
         <If when={props.busy()}>
           <Text class="text-sm text-muted-foreground">正在读取详情…</Text>
         </If>
@@ -96,24 +69,24 @@ export function BookDetailDialog(props: {
         </Text>
         <View class="flex-row items-center justify-end gap-2">
           <If when={props.detail()}>
-            <ActionIcon
+            <IconButton
               testID="book-detail-web"
               icon={globeIcon}
               label="在网页中打开书源页面"
-              muted
+              tone="muted"
               onPress={props.onOpenWeb}
             />
-            <ActionIcon
+            <IconButton
               testID="book-detail-add"
               icon={props.added() ? checkIcon : plusIcon}
               label={props.added() ? "已加入书架" : "加入书架"}
-              primary
+              tone="primary"
               disabled={props.added() || props.busy()}
               onPress={props.onAdd}
             />
           </If>
         </View>
       </View>
-    </Dialog>
+    </Sheet>
   );
 }

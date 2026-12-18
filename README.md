@@ -124,9 +124,14 @@ nsh package          # 打包安装包
 ## 代码结构
 
 ```
-App.tsx               应用入口：NavStack 路由、导入、删除、设置、进度
+App.tsx               应用入口：NavStack 路由、状态与页面组合
 src/Library.tsx       书架界面
-src/Reader.tsx        阅读界面的外壳：悬浮 chrome、章节目录、阅读设置、进度保存
+src/ui/               统一 UI 层：Page 页面骨架、Sheet/CenterDialog/FullscreenDialog 弹窗、
+                      IconButton/TextButton/Card/Field/EmptyState、玻璃材质与表单控件
+src/importing.ts      导入：选文件、系统打开、拖放的统一读取入口
+src/syncRun.ts        完整同步：执行 WebDAV 同步并把结果写回本地存储
+src/Reader.tsx        阅读界面的外壳：悬浮 chrome、章节目录、进度保存
+src/reader/ReaderSettings.tsx  阅读设置面板：翻页方式、背景主题与字号/行距/边距控制
 src/Seamless.tsx      无缝滚动：按章虚拟化的 List，跨章连续滚动与位置恢复
 src/Paged.tsx         分页：铺满屏幕的横向原生分页容器、层叠滑动/淡入淡出、整页页头页尾、翻页接口
 src/flow.ts           分页：把文档拍平成行盒/原子块，把行边界映射回带样式的 inline 内容
@@ -139,7 +144,7 @@ src/sync.ts           同步：catalog/内容包、合并规则、墓碑、进�
 src/webdav.ts         WebDAV 客户端：仅用标准 HTTP 的 GET/PUT/DELETE（不依赖 PROPFIND/MKCOL）
 src/SyncPage.tsx      同步页：状态、连接设置、测试连接、立即同步/停止、问题列表
 src/types.ts          共享类型
-src/theme.ts          阅读配色、封面配色、错误文案
+src/theme.ts          阅读配色、封面配色与共用颜色常量、错误文案
 src/epub.ts           EPUB 解析（container / OPF / spine / nav / NCX / 图片引用 / 样式表加载）
 src/css.ts            EPUB CSS 子集：样式表、选择器、@media/@import 与层叠
 src/htmlcss.ts        章节 XHTML 解析与归一化：套用 CSS 子集，输出 TextView 支持的语义 HTML
