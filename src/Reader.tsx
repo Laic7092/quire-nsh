@@ -49,6 +49,7 @@ import {
   type PositionReport,
 } from "./reading";
 import { loadChapter } from "./store";
+import { recordReading } from "./stats";
 import { PALETTES, THEME_LABELS } from "./theme";
 import type {
   BookMeta,
@@ -234,6 +235,42 @@ export function Reader(props: ReaderProps) {
     saveTimer = undefined;
   });
 
+  // Reading statistics: count active seconds while the reader is open, page
+  // turns and chapter changes, flushing every ten seconds and on leaving.
+  let statLastAt = Date.now();
+  let statSeconds = 0;
+  let statPages = 0;
+  let statChapters = 0;
+
+  function flushReadingStats() {
+    const pages = statPages;
+    const chapters = statChapters;
+    statPages = 0;
+    statChapters = 0;
+    const seconds = Math.round(statSeconds);
+    if (seconds > 0) statSeconds = Math.max(0, statSeconds - seconds);
+    if (seconds <= 0 && pages === 0 && chapters === 0) return;
+    void recordReading(props.meta.id, seconds, pages, chapters).catch(() => {});
+  }
+
+  effect(() => {
+    const timer = setInterval(() => {
+      const now = Date.now();
+      if (lifecycle() !== "active") {
+        statLastAt = now;
+        return;
+      }
+      const delta = (now - statLastAt) / 1000;
+      statLastAt = now;
+      if (delta > 0 && delta < 90) statSeconds += delta;
+      if (statSeconds >= 5 || statPages >= 5 || statChapters > 0) flushReadingStats();
+    }, 10000);
+    return () => {
+      clearInterval(timer);
+      flushReadingStats();
+    };
+  });
+
   effect(() => {
     let cancelled = false;
     const id = props.meta.id;
@@ -260,12 +297,19 @@ export function Reader(props: ReaderProps) {
   // A phone can end the app while it sits in the background: keep the last
   // place before it may never come back.
   effect(() => {
-    if (lifecycle() === "background") untracked(() => saveNow());
+    if (lifecycle() === "background") {
+      untracked(() => {
+        saveNow();
+        statLastAt = Date.now();
+        flushReadingStats();
+      });
+    }
   });
 
   /** A reading view moved the reader (scrolling, a page turn). */
   function reportPosition(update: PositionReport) {
     if (update.chapter !== undefined && update.chapter !== chapter()) {
+      statChapters += 1;
       chapter.set(update.chapter);
     }
     if (update.fraction !== undefined) {
@@ -572,7 +616,10 @@ export function Reader(props: ReaderProps) {
               onSelection={reportSelection}
               onHighlight={(chapterIndex) => addHighlight(chapterIndex)}
               onNote={(chapterIndex) => startNote(chapterIndex)}
-              onTurn={() => chrome.set(false)}
+              onTurn={() => {
+                chrome.set(false);
+                statPages += 1;
+              }}
               register={(api) => {
                 pagedApi = api;
               }}

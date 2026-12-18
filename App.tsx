@@ -6,10 +6,12 @@ import { readFile } from "fs/promises";
 import { DiscoverPage } from "./src/DiscoverPage";
 import { Library } from "./src/Library";
 import { Reader } from "./src/Reader";
+import { StatsPage } from "./src/StatsPage";
 import { SyncPage } from "./src/SyncPage";
 import { messageOf } from "./src/theme";
 import shelfIcon from "./src/icons/shelf.svg";
 import searchIcon from "./src/icons/search.svg";
+import statsIcon from "./src/icons/stats.svg";
 import {
   backupBookContent,
   defaultSyncStore,
@@ -62,20 +64,27 @@ type Route =
   | { name: "library" }
   | { name: "reader"; id: string }
   | { name: "sync" }
-  | { name: "discover" };
+  | { name: "discover" }
+  | { name: "stats" };
 
 const SHELF_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5v-15"/><path d="M9 7h7"/><path d="M9 11h5"/></svg>`;
 const DISCOVER_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>`;
+const STATS_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16"/><path d="M7 16V10M12 16V5M17 16v-7"/></svg>`;
 const TAB_ITEMS: TabBarItem[] = [
   {
     title: "书架",
-    icon: TabBarIcon({ svg: SHELF_TAB_SVG }),
-    selectedIcon: TabBarIcon({ svg: SHELF_TAB_SVG }),
+    icon: TabBarIcon({ symbol: "books.vertical", svg: SHELF_TAB_SVG }),
+    selectedIcon: TabBarIcon({ symbol: "books.vertical", svg: SHELF_TAB_SVG }),
   },
   {
     title: "发现",
-    icon: TabBarIcon({ svg: DISCOVER_TAB_SVG }),
-    selectedIcon: TabBarIcon({ svg: DISCOVER_TAB_SVG }),
+    icon: TabBarIcon({ symbol: "magnifyingglass", svg: DISCOVER_TAB_SVG }),
+    selectedIcon: TabBarIcon({ symbol: "magnifyingglass", svg: DISCOVER_TAB_SVG }),
+  },
+  {
+    title: "统计",
+    icon: TabBarIcon({ symbol: "chart.bar.doc.horizontal", svg: STATS_TAB_SVG }),
+    selectedIcon: TabBarIcon({ symbol: "chart.bar.doc.horizontal", svg: STATS_TAB_SVG }),
   },
 ];
 
@@ -120,16 +129,19 @@ function App() {
   const rootTab = computed(() => {
     const routes = nav.routes();
     const top = routes[routes.length - 1];
-    return top?.name === "discover" ? 1 : 0;
+    if (top?.name === "discover") return 1;
+    if (top?.name === "stats") return 2;
+    return 0;
   });
   const tabsVisible = computed(() => {
     const routes = nav.routes();
     const top = routes[routes.length - 1];
-    return top?.name === "library" || top?.name === "discover";
+    return top?.name === "library" || top?.name === "discover" || top?.name === "stats";
   });
 
   function selectTab(index: number) {
-    const route: Route = index === 1 ? { name: "discover" } : { name: "library" };
+    const route: Route =
+      index === 1 ? { name: "discover" } : index === 2 ? { name: "stats" } : { name: "library" };
     const routes = nav.routes();
     if (routes[routes.length - 1]?.name === route.name) return;
     nav.setRoutes([route]);
@@ -632,6 +644,25 @@ function App() {
                   />
                   <Text class="text-sm text-foreground">发现</Text>
                 </Tab>
+                <Tab
+                  testID="tab-stats"
+                  selected={rootTab() === 2}
+                  onPress={() => selectTab(2)}
+                  accessibilityLabel="阅读统计"
+                  class="flex-row items-center gap-1.5 rounded-lg px-3 py-1.5"
+                >
+                  <Image
+                    src={statsIcon}
+                    accessibilityElementsHidden
+                    style={{
+                      width: 18,
+                      height: 18,
+                      tintColor: rootTab() === 2 ? token("foreground") : token("muted-foreground"),
+                    }}
+                    fadeDuration={0}
+                  />
+                  <Text class="text-sm text-foreground">统计</Text>
+                </Tab>
               </Tabs>
             </View>
           </If>
@@ -655,6 +686,9 @@ function App() {
               }
               if (route.name === "discover") {
                 return <DiscoverPage onAdded={handleOnlineBookAdded} />;
+              }
+              if (route.name === "stats") {
+                return <StatsPage books={books} onOpen={(book) => void handleOpen(book)} />;
               }
             if (route.name === "sync") {
               return (
