@@ -69,6 +69,7 @@ function ActionButton(props: {
   disabled?: boolean;
   testID?: string;
   primary?: boolean;
+  small?: boolean;
 }) {
   return (
     <View
@@ -77,10 +78,13 @@ function ActionButton(props: {
       accessibilityLabel={props.label}
       disabled={props.disabled ?? false}
       onPress={props.onPress}
+      hitSlop={props.small ? 8 : 0}
       class={
         props.primary
           ? "items-center justify-center rounded-xl px-4 py-3 active:opacity-80"
-          : "items-center justify-center rounded-xl border border-border px-4 py-3 active:bg-muted"
+          : props.small
+            ? "items-center justify-center rounded-lg border border-border px-3 py-1.5 active:bg-muted"
+            : "items-center justify-center rounded-xl border border-border px-4 py-3 active:bg-muted"
       }
       style={
         props.primary
@@ -92,7 +96,7 @@ function ActionButton(props: {
       }
     >
       <Text
-        class="text-sm font-medium"
+        class={props.small ? "text-xs font-medium" : "text-sm font-medium"}
         style={{ color: props.primary ? token("primary-foreground") : token("foreground") }}
       >
         {props.label}
@@ -165,21 +169,23 @@ export function SyncPage(props: SyncPageProps) {
     >
       <View class="flex-1 bg-background" testID="sync-page">
         <Scroll class="flex-1">
-          <View class="gap-4 px-5 py-4" style={{ paddingBottom: 36 }}>
+          <View class="gap-3 px-5 py-4" style={{ paddingBottom: 32 }}>
             <If when={!props.supported}>
               <View class="rounded-xl border border-border bg-card p-4">
                 <Text class="text-sm leading-5 text-foreground">
-                  这个平台暂时用不了 WebDAV 同步：Web 端受浏览器跨域限制，Android 版尚未开放；桌面和 iOS 上可以正常使用。
+                  当前平台暂不支持 WebDAV 同步。
                 </Text>
               </View>
             </If>
 
-            <View class="gap-2 rounded-xl border border-border bg-card p-4">
+            <View class="gap-3 rounded-xl border border-border bg-card p-4">
               <View class="flex-row items-center justify-between">
                 <Text class="text-sm font-medium text-foreground">云端同步</Text>
-                <Text class="text-xs text-muted-foreground">
-                  上次同步 {syncWhen(props.store().lastSync)}
-                </Text>
+                <If when={props.store().lastSync > 0}>
+                  <Text class="text-xs text-muted-foreground">
+                    上次 {syncWhen(props.store().lastSync)}
+                  </Text>
+                </If>
               </View>
               <Text testID="sync-status" class="text-xs leading-5 text-muted-foreground">
                 {statusLine()}
@@ -222,7 +228,7 @@ export function SyncPage(props: SyncPageProps) {
 
             <If when={props.problems().length > 0}>
               <View testID="sync-problems" class="gap-1.5 rounded-xl border border-border bg-card p-4">
-                <Text class="text-sm font-medium text-foreground">这次没有做完的</Text>
+                <Text class="text-sm font-medium text-foreground">未完成</Text>
                 <Each of={props.problems()} key={(problem, index) => `${index}`}>
                   {(problem) => (
                     <Text class="text-xs leading-5 text-muted-foreground">
@@ -234,8 +240,22 @@ export function SyncPage(props: SyncPageProps) {
             </If>
 
             <If when={props.supported}>
-              <View class="gap-3 rounded-xl border border-border bg-card p-4">
-                <Text class="text-sm font-medium text-foreground">云端位置</Text>
+              <View class="gap-2.5 rounded-xl border border-border bg-card p-4">
+                <View class="flex-row items-center justify-between">
+                  <Text class="text-sm font-medium text-foreground">云端位置</Text>
+                  <ActionButton
+                    testID="sync-test"
+                    small
+                    label={testing() ? "测试中…" : "测试连接"}
+                    disabled={
+                      testing() ||
+                      props.busy() ||
+                      props.store().config.account.trim().length === 0 ||
+                      props.store().config.password.length === 0
+                    }
+                    onPress={() => void testConnection()}
+                  />
+                </View>
                 <Field
                   testID="sync-server"
                   label="服务器地址"
@@ -265,35 +285,15 @@ export function SyncPage(props: SyncPageProps) {
                   placeholder="quire-nsh"
                   onChange={(value) => props.onConfig({ folder: value })}
                 />
-                <ActionButton
-                  testID="sync-test"
-                  label={testing() ? "正在测试…" : "测试连接"}
-                  disabled={
-                    testing() ||
-                    props.busy() ||
-                    props.store().config.account.trim().length === 0 ||
-                    props.store().config.password.length === 0
-                  }
-                  onPress={() => void testConnection()}
-                />
                 <If when={testNote().length > 0}>
                   <Text testID="sync-test-note" class="text-xs leading-5 text-muted-foreground">
                     {testNote()}
                   </Text>
                 </If>
-                <Text class="text-xs leading-5 text-muted-foreground">
-                  默认是坚果云，也可以填自己的 WebDAV 服务器地址。文件夹需要先在 WebDAV 里建好（默认「quire-nsh」），同步只往这个文件夹里写文件。账号和密码只保存在这台设备上。
-                </Text>
-                <Text class="text-xs leading-5 text-muted-foreground">
-                  默认只同步书架、阅读进度和封面；正文在书架上长按「备份到云端」，也可以用「释放本机内容」删掉本机副本（云端保留，打开时再下载）。
-                </Text>
               </View>
 
-              <View class="flex-row items-center justify-between rounded-xl border border-border bg-card p-4">
-                <View class="flex-1 pr-3">
-                  <Text class="text-sm text-foreground">启动时自动同步</Text>
-                  <Text class="text-xs text-muted-foreground">打开应用后自动对齐云端书架和进度</Text>
-                </View>
+              <View class="flex-row items-center justify-between rounded-xl border border-border bg-card px-4 py-3">
+                <Text class="text-sm text-foreground">启动时自动同步</Text>
                 <Switch
                   testID="sync-auto"
                   checked={props.store().auto}

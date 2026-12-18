@@ -24,6 +24,18 @@ function screen(app: { texts(): string[] }): string {
   return app.texts().join("\n");
 }
 
+function bookInside(
+  inner: { x: number; y: number; width: number; height: number },
+  outer: { x: number; y: number; width: number; height: number },
+): boolean {
+  return (
+    inner.x >= outer.x - 1 &&
+    inner.y >= outer.y - 1 &&
+    inner.x + inner.width <= outer.x + outer.width + 1 &&
+    inner.y + inner.height <= outer.y + outer.height + 1
+  );
+}
+
 test("imports a TXT, reads it and deletes it", async () => {
   // The cover menu is a native context menu on iOS and Android; headless
   // runs it as the drawn menu of a desktop, which is how it opens here.
@@ -69,15 +81,18 @@ test("imports a TXT, reads it and deletes it", async () => {
 });
 
 test("imports an EPUB and reads its chapters", async () => {
-  const app = await open("./App.tsx");
+  const app = await open("./App.tsx", { platform: "linux" });
   await app.waitFor("id:library");
   app.onPick(() => [{ name: "星海拾遗.epub", data: bytesOf(SAMPLE_EPUB_BASE64) }]);
   await app.press("id:import");
   const index = JSON.parse(app.storage()["quire.index"] ?? "[]") as { id: string }[];
   await app.waitFor(`id:book-${index[0].id}`);
   await app.waitFor(`id:cover-${index[0].id}`);
-  expect(app.layout(`id:cover-${index[0].id}`)?.width).toBeGreaterThan(10);
-  expect(app.layout(`id:cover-${index[0].id}`)?.height).toBeGreaterThan(10);
+  const cover = app.layout(`id:cover-${index[0].id}`);
+  const cell = app.layout(`id:book-${index[0].id}`);
+  expect(cover?.width).toBeGreaterThan(10);
+  expect(cover?.height).toBeGreaterThan(10);
+  expect(bookInside(cover!, cell!)).toBe(true);
 
   // The list shows the author; the imported book can be opened by its cell.
   await app.press("id:shelf-display");
@@ -288,8 +303,8 @@ test("pages through a chapter and keeps the mode", async () => {
     const second = await waitForPage(app, (label) => label === `${page + 1} / ${pages}`);
     expect(second).toBe(`${page + 1} / ${pages}`);
 
-    // A swipe turns a page too (the scroll view stops at page boundaries).
-    await app.scroll("id:reader-scroll", 900);
+    // A swipe turns a page too.
+    await app.drag("id:reader-scroll", { x: -260, y: 0 });
     await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
     const afterSwipe = await waitForPage(app, (label) => label !== second);
     expect(afterSwipe).not.toBe(second);
@@ -368,6 +383,8 @@ test("opens the settings sheet", async () => {
   const sheet = app.layout("id:settings-sheet");
   expect(sheet).not.toBeNull();
   expect(sheet!.width).toBeGreaterThan(300);
+  expect(sheet!.height).toBeGreaterThan(100);
+  expect(app.layout("id:settings-close")?.height).toBeGreaterThanOrEqual(44);
   await app.press("id:settings-close");
 });
 
@@ -550,6 +567,10 @@ test("reading buttons are finger-sized glass targets", async () => {
     expect(button).not.toBeNull();
     expect(button!.width).toBeGreaterThanOrEqual(44);
     expect(button!.height).toBeGreaterThanOrEqual(44);
+    // Keep clear of the top edge even where the system reports no inset.
+    expect(button!.y).toBeGreaterThanOrEqual(47 + 8);
+    expect(button!.x).toBeGreaterThanOrEqual(16);
+    expect(button!.x + button!.width).toBeLessThanOrEqual(390 - 16);
   }
 });
 

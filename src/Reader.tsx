@@ -22,7 +22,6 @@ import {
   type ViewStyle,
 } from "nsh";
 import { Dialog, NavPage } from "nsh/base";
-import checkIcon from "./icons/check.svg";
 import closeIcon from "./icons/close.svg";
 import backIcon from "./icons/back.svg";
 import settingsIcon from "./icons/settings.svg";
@@ -282,6 +281,14 @@ export function Reader(props: ReaderProps) {
     changeSettings({ lineHeight: steps[(index + 1) % steps.length] });
   }
 
+  function stepLineHeight(delta: number) {
+    const steps = [1.5, 1.75, 2.0, 2.3];
+    const current = props.settings().lineHeight;
+    const index = steps.findIndex((value) => Math.abs(value - current) < 0.01);
+    const next = steps[clamp((index < 0 ? 0 : index) + delta, 0, steps.length - 1)];
+    changeSettings({ lineHeight: next });
+  }
+
   function stepPageMargin(delta: number) {
     changeSettings({ pageMargin: clamp(props.settings().pageMargin + delta, 8, 48) });
   }
@@ -289,6 +296,39 @@ export function Reader(props: ReaderProps) {
   function stepParagraphSpacing(delta: number) {
     const next = Math.round((props.settings().paragraphSpacing + delta) * 100) / 100;
     changeSettings({ paragraphSpacing: clamp(next, 0, 2) });
+  }
+
+  /** TOC and settings sheets share one header: title on the left, a glass
+      round icon button on the right. */
+  function sheetHeader(
+    title: string,
+    closeLabel: string,
+    closeTestID: string,
+    onClose: () => void,
+  ) {
+    return (
+      <View
+        class="flex-row items-center justify-between"
+        style={{
+          height: 56,
+          paddingHorizontal: 16,
+          borderBottomWidth: 1,
+          borderColor: palette().border,
+        }}
+      >
+        <Text class="text-base font-semibold" style={{ color: palette().foreground }}>
+          {title}
+        </Text>
+        <IconButton
+          icon={closeIcon}
+          accessibilityLabel={closeLabel}
+          color={palette().foreground}
+          surface={chromeSurface(true)}
+          onPress={onClose}
+          testID={closeTestID}
+        />
+      </View>
+    );
   }
 
   return (
@@ -360,12 +400,16 @@ export function Reader(props: ReaderProps) {
       <If when={chrome()}>
         <View
           testID="reader-chrome-top"
-          class="absolute top-0 left-0 right-0 z-20 pt-[env(safe-area-inset-top)]"
-          style={{ pointerEvents: "box-none" }}
+          class="absolute top-0 left-0 right-0 z-20"
+          style={{ paddingTop: safeArea().top + 8, pointerEvents: "box-none" }}
         >
           <View
-            class="flex-row items-center justify-between px-3"
-            style={{ height: 44, pointerEvents: "box-none" }}
+            class="flex-row items-center justify-between"
+            style={{
+              height: 44,
+              paddingHorizontal: 16,
+              pointerEvents: "box-none",
+            }}
           >
             <IconButton
               icon={backIcon}
@@ -458,21 +502,7 @@ export function Reader(props: ReaderProps) {
         backdropStyle={platform.os === "ios" ? undefined : { backgroundColor: palette().overlay }}
       >
         <If when={tocOpen()}>
-          <View
-            class="flex-row items-center justify-between px-4"
-            style={{ height: 48, borderBottomWidth: 1, borderColor: palette().border }}
-          >
-            <Text class="text-base font-semibold" style={{ color: palette().foreground }}>
-              目录
-            </Text>
-            <IconButton
-              icon={closeIcon}
-              accessibilityLabel="关闭目录"
-              color={palette().accent}
-              onPress={() => tocOpen.set(false)}
-              testID="toc-close"
-            />
-          </View>
+          {sheetHeader("目录", "关闭目录", "toc-close", () => tocOpen.set(false))}
           <List
             each={props.content.toc}
             keyExtractor={(item, index) => `${index}`}
@@ -540,98 +570,145 @@ export function Reader(props: ReaderProps) {
         backdropStyle={platform.os === "ios" ? undefined : { backgroundColor: palette().overlay }}
       >
         <If when={settingsOpen()}>
-          <View testID="settings-sheet" class="gap-5 p-5">
-            <View class="flex-row items-center justify-between">
-              <Text class="text-base font-semibold" style={{ color: palette().foreground }}>
-                阅读设置
-              </Text>
-              <IconButton
-                icon={checkIcon}
-                accessibilityLabel="完成设置"
-                color={palette().accent}
-                onPress={() => settingsOpen.set(false)}
-                testID="settings-close"
-              />
-            </View>
+          <View testID="settings-sheet">
+            {sheetHeader("阅读设置", "关闭设置", "settings-close", () => settingsOpen.set(false))}
+            <View style={{ padding: 16, gap: 14 }}>
+              <View class="flex-row" style={{ gap: 10 }}>
+                <View class="flex-1" style={{ gap: 6 }}>
+                  <Text class="text-xs" style={{ color: palette().muted }}>
+                    翻页方式
+                  </Text>
+                  <View
+                    class="flex-row"
+                    style={{
+                      height: 36,
+                      borderWidth: 1,
+                      borderColor: palette().border,
+                      borderRadius: 10,
+                      overflow: "hidden",
+                    }}
+                  >
+                    <Each of={MODE_LABELS} key={(entry) => entry.mode}>
+                      {(entry) => (
+                        <View
+                          testID={`mode-${entry().mode}`}
+                          role="button"
+                          onPress={() => changeSettings({ mode: entry().mode })}
+                          class="flex-1 items-center justify-center active:opacity-75"
+                          style={{
+                            backgroundColor:
+                              props.settings().mode === entry().mode
+                                ? palette().accent
+                                : "transparent",
+                          }}
+                        >
+                          <Text
+                            class="text-sm"
+                            style={{
+                              color:
+                                props.settings().mode === entry().mode
+                                  ? palette().accentForeground
+                                  : palette().foreground,
+                            }}
+                          >
+                            {entry().label}
+                          </Text>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                </View>
 
-            <View class="gap-2">
-              <Text class="text-xs" style={{ color: palette().muted }}>
-                翻页方式
-              </Text>
-              <View
-                class="flex-row"
-                style={{
-                  borderWidth: 1,
-                  borderColor: palette().border,
-                  borderRadius: 9,
-                  overflow: "hidden",
-                }}
-              >
-                <Each of={MODE_LABELS} key={(entry) => entry.mode}>
-                  {(entry) => (
+                <If when={props.settings().mode === "paged"}>
+                  <View class="flex-1" style={{ gap: 6 }}>
+                    <Text class="text-xs" style={{ color: palette().muted }}>
+                      翻页动画
+                    </Text>
                     <View
-                      testID={`mode-${entry().mode}`}
-                      role="button"
-                      onPress={() => changeSettings({ mode: entry().mode })}
-                      class="flex-1 items-center py-2.5 active:opacity-75"
+                      class="flex-row"
                       style={{
-                        backgroundColor:
-                          props.settings().mode === entry().mode
-                            ? palette().accent
-                            : "transparent",
+                        height: 36,
+                        borderWidth: 1,
+                        borderColor: palette().border,
+                        borderRadius: 10,
+                        overflow: "hidden",
                       }}
                     >
-                      <Text
-                        class="text-sm"
-                        style={{
-                          color:
-                            props.settings().mode === entry().mode
-                              ? palette().accentForeground
-                              : palette().foreground,
-                        }}
-                      >
-                        {entry().label}
-                      </Text>
+                      <Each of={PAGE_ANIMATION_LABELS} key={(entry) => entry.animation}>
+                        {(entry) => (
+                          <View
+                            testID={`page-animation-${entry().animation}`}
+                            role="button"
+                            onPress={() => changeSettings({ pageAnimation: entry().animation })}
+                            class="flex-1 items-center justify-center active:opacity-75"
+                            style={{
+                              backgroundColor:
+                                props.settings().pageAnimation === entry().animation
+                                  ? palette().accent
+                                  : "transparent",
+                            }}
+                          >
+                            <Text
+                              class="text-sm"
+                              style={{
+                                color:
+                                  props.settings().pageAnimation === entry().animation
+                                    ? palette().accentForeground
+                                    : palette().foreground,
+                              }}
+                            >
+                              {entry().label}
+                            </Text>
+                          </View>
+                        )}
+                      </Each>
                     </View>
-                  )}
-                </Each>
+                  </View>
+                </If>
               </View>
-            </View>
 
-            <If when={props.settings().mode === "paged"}>
-              <View class="gap-2">
-                <Text class="text-xs" style={{ color: palette().muted }}>
-                  翻页动画
+              <View class="flex-row items-center" style={{ gap: 10 }}>
+                <Text class="text-xs" style={{ color: palette().muted, width: 28 }}>
+                  背景
                 </Text>
-                <View
-                  class="flex-row"
-                  style={{
-                    borderWidth: 1,
-                    borderColor: palette().border,
-                    borderRadius: 9,
-                    overflow: "hidden",
-                  }}
-                >
-                  <Each of={PAGE_ANIMATION_LABELS} key={(entry) => entry.animation}>
+                <View class="flex-1 flex-row" style={{ gap: 8 }}>
+                  <Each of={THEME_LABELS} key={(entry) => entry.theme}>
                     {(entry) => (
                       <View
-                        testID={`page-animation-${entry().animation}`}
+                        testID={`theme-${entry().theme}`}
                         role="button"
-                        onPress={() => changeSettings({ pageAnimation: entry().animation })}
-                        class="flex-1 items-center py-2.5 active:opacity-75"
+                        onPress={() => changeSettings({ theme: entry().theme as ReaderTheme })}
+                        class="flex-1 flex-row items-center justify-center gap-1.5 active:opacity-75"
                         style={{
-                          backgroundColor:
-                            props.settings().pageAnimation === entry().animation
+                          height: 40,
+                          borderRadius: 10,
+                          borderWidth: 1,
+                          borderColor:
+                            props.settings().theme === entry().theme
                               ? palette().accent
+                              : palette().border,
+                          backgroundColor:
+                            props.settings().theme === entry().theme
+                              ? `${palette().accent}14`
                               : "transparent",
                         }}
                       >
+                        <View
+                          style={{
+                            width: 16,
+                            height: 16,
+                            borderRadius: 8,
+                            backgroundColor: PALETTES[entry().theme].background,
+                            borderWidth: 1,
+                            borderColor: PALETTES[entry().theme].border,
+                          }}
+                        />
                         <Text
-                          class="text-sm"
+                          class="text-xs"
                           style={{
                             color:
-                              props.settings().pageAnimation === entry().animation
-                                ? palette().accentForeground
+                              props.settings().theme === entry().theme
+                                ? palette().accent
                                 : palette().foreground,
                           }}
                         >
@@ -642,149 +719,166 @@ export function Reader(props: ReaderProps) {
                   </Each>
                 </View>
               </View>
-            </If>
 
-            <View class="gap-2">
-              <Text class="text-xs" style={{ color: palette().muted }}>
-                背景
-              </Text>
-              <View class="flex-row gap-3">
-                <Each of={THEME_LABELS} key={(entry) => entry.theme}>
-                  {(entry) => (
-                    <View
-                      testID={`theme-${entry().theme}`}
-                      role="button"
-                      onPress={() => changeSettings({ theme: entry().theme as ReaderTheme })}
-                      class="items-center gap-1.5 active:opacity-75"
-                    >
-                      <View
-                        style={{
-                          width: 54,
-                          height: 40,
-                          borderRadius: 10,
-                          backgroundColor: PALETTES[entry().theme].background,
-                          borderWidth: 2,
-                          borderColor:
-                            props.settings().theme === entry().theme
-                              ? palette().accent
-                              : palette().border,
-                        }}
+              <View style={{ gap: 8 }}>
+                <View class="flex-row" style={{ gap: 10 }}>
+                  <View
+                    class="flex-1"
+                    style={{
+                      padding: 10,
+                      gap: 8,
+                      borderRadius: 12,
+                      backgroundColor: palette().card,
+                      borderWidth: 1,
+                      borderColor: palette().border,
+                    }}
+                  >
+                    <Text class="text-xs" style={{ color: palette().muted }}>
+                      字号
+                    </Text>
+                    <View class="flex-row items-center justify-between">
+                      <BarButton
+                        label="A−"
+                        accessibilityLabel="缩小字号"
+                        color={palette().foreground}
+                        onPress={() => stepFontSize(-1)}
+                        testID="font-smaller"
                       />
                       <Text
-                        class="text-xs"
-                        style={{
-                          color:
-                            props.settings().theme === entry().theme
-                              ? palette().accent
-                              : palette().muted,
-                        }}
+                        class="text-sm font-medium"
+                        style={{ color: palette().foreground, width: 28, textAlign: "center" }}
                       >
-                        {entry().label}
+                        {props.settings().fontSize}
                       </Text>
+                      <BarButton
+                        label="A＋"
+                        accessibilityLabel="放大字号"
+                        color={palette().foreground}
+                        onPress={() => stepFontSize(1)}
+                        testID="font-larger"
+                      />
                     </View>
-                  )}
-                </Each>
+                  </View>
+
+                  <View
+                    class="flex-1"
+                    style={{
+                      padding: 10,
+                      gap: 8,
+                      borderRadius: 12,
+                      backgroundColor: palette().card,
+                      borderWidth: 1,
+                      borderColor: palette().border,
+                    }}
+                  >
+                    <Text class="text-xs" style={{ color: palette().muted }}>
+                      行距
+                    </Text>
+                    <View class="flex-row items-center justify-between">
+                      <BarButton
+                        label="−"
+                        accessibilityLabel="减小行距"
+                        color={palette().foreground}
+                        onPress={() => stepLineHeight(-1)}
+                        testID="line-height-smaller"
+                      />
+                      <BarButton
+                        label={`${props.settings().lineHeight.toFixed(2).replace(/0$/, "")} 倍`}
+                        accessibilityLabel="行距"
+                        color={palette().foreground}
+                        onPress={cycleLineHeight}
+                        testID="line-height"
+                      />
+                      <BarButton
+                        label="＋"
+                        accessibilityLabel="增大行距"
+                        color={palette().foreground}
+                        onPress={() => stepLineHeight(1)}
+                        testID="line-height-larger"
+                      />
+                    </View>
+                  </View>
+                </View>
+
+                <View class="flex-row" style={{ gap: 10 }}>
+                  <View
+                    class="flex-1"
+                    style={{
+                      padding: 10,
+                      gap: 8,
+                      borderRadius: 12,
+                      backgroundColor: palette().card,
+                      borderWidth: 1,
+                      borderColor: palette().border,
+                    }}
+                  >
+                    <Text class="text-xs" style={{ color: palette().muted }}>
+                      页边距
+                    </Text>
+                    <View class="flex-row items-center justify-between">
+                      <BarButton
+                        label="−"
+                        accessibilityLabel="减小页边距"
+                        color={palette().foreground}
+                        onPress={() => stepPageMargin(-2)}
+                        testID="margin-smaller"
+                      />
+                      <Text
+                        class="text-sm font-medium"
+                        style={{ color: palette().foreground, width: 32, textAlign: "center" }}
+                      >
+                        {props.settings().pageMargin}
+                      </Text>
+                      <BarButton
+                        label="＋"
+                        accessibilityLabel="增大页边距"
+                        color={palette().foreground}
+                        onPress={() => stepPageMargin(2)}
+                        testID="margin-larger"
+                      />
+                    </View>
+                  </View>
+
+                  <View
+                    class="flex-1"
+                    style={{
+                      padding: 10,
+                      gap: 8,
+                      borderRadius: 12,
+                      backgroundColor: palette().card,
+                      borderWidth: 1,
+                      borderColor: palette().border,
+                    }}
+                  >
+                    <Text class="text-xs" style={{ color: palette().muted }}>
+                      段间距
+                    </Text>
+                    <View class="flex-row items-center justify-between">
+                      <BarButton
+                        label="−"
+                        accessibilityLabel="减小段间距"
+                        color={palette().foreground}
+                        onPress={() => stepParagraphSpacing(-0.25)}
+                        testID="spacing-smaller"
+                      />
+                      <Text
+                        class="text-sm font-medium"
+                        style={{ color: palette().foreground, width: 50, textAlign: "center" }}
+                      >
+                        {props.settings().paragraphSpacing.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")} 行
+                      </Text>
+                      <BarButton
+                        label="＋"
+                        accessibilityLabel="增大段间距"
+                        color={palette().foreground}
+                        onPress={() => stepParagraphSpacing(0.25)}
+                        testID="spacing-larger"
+                      />
+                    </View>
+                  </View>
+                </View>
               </View>
             </View>
-
-            <View class="flex-row items-center justify-between">
-              <Text class="text-sm" style={{ color: palette().foreground }}>
-                字号
-              </Text>
-              <View class="flex-row items-center gap-3">
-                <BarButton
-                  label="A−"
-                  accessibilityLabel="缩小字号"
-                  color={palette().foreground}
-                  onPress={() => stepFontSize(-1)}
-                  testID="font-smaller"
-                />
-                <Text class="text-sm" style={{ color: palette().muted, width: 24, textAlign: "center" }}>
-                  {props.settings().fontSize}
-                </Text>
-                <BarButton
-                  label="A＋"
-                  accessibilityLabel="放大字号"
-                  color={palette().foreground}
-                  onPress={() => stepFontSize(1)}
-                  testID="font-larger"
-                />
-              </View>
-            </View>
-
-            <View class="flex-row items-center justify-between">
-              <Text class="text-sm" style={{ color: palette().foreground }}>
-                行距
-              </Text>
-              <BarButton
-                label={`${props.settings().lineHeight.toFixed(2).replace(/0$/, "")} 倍`}
-                accessibilityLabel="行距"
-                color={palette().foreground}
-                onPress={cycleLineHeight}
-                testID="line-height"
-              />
-            </View>
-
-            <View class="flex-row items-center justify-between">
-              <Text class="text-sm" style={{ color: palette().foreground }}>
-                页边距
-              </Text>
-              <View class="flex-row items-center gap-3">
-                <BarButton
-                  label="−"
-                  accessibilityLabel="减小页边距"
-                  color={palette().foreground}
-                  onPress={() => stepPageMargin(-2)}
-                  testID="margin-smaller"
-                />
-                <Text
-                  class="text-sm"
-                  style={{ color: palette().muted, width: 38, textAlign: "center" }}
-                >
-                  {props.settings().pageMargin}
-                </Text>
-                <BarButton
-                  label="＋"
-                  accessibilityLabel="增大页边距"
-                  color={palette().foreground}
-                  onPress={() => stepPageMargin(2)}
-                  testID="margin-larger"
-                />
-              </View>
-            </View>
-
-            <View class="flex-row items-center justify-between">
-              <Text class="text-sm" style={{ color: palette().foreground }}>
-                段间距
-              </Text>
-              <View class="flex-row items-center gap-3">
-                <BarButton
-                  label="−"
-                  accessibilityLabel="减小段间距"
-                  color={palette().foreground}
-                  onPress={() => stepParagraphSpacing(-0.25)}
-                  testID="spacing-smaller"
-                />
-                <Text
-                  class="text-sm"
-                  style={{ color: palette().muted, width: 46, textAlign: "center" }}
-                >
-                  {props.settings().paragraphSpacing.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")} 行
-                </Text>
-                <BarButton
-                  label="＋"
-                  accessibilityLabel="增大段间距"
-                  color={palette().foreground}
-                  onPress={() => stepParagraphSpacing(0.25)}
-                  testID="spacing-larger"
-                />
-              </View>
-            </View>
-
-            <Text class="text-xs leading-5" style={{ color: palette().muted }}>
-              分页时左右滑动翻页，点屏幕两侧也可以；点中间隐藏或显示工具栏。翻页动画可选滑动或淡入淡出。
-              无缝滚动时上下滑动。长按正文可以选中并复制。
-            </Text>
           </View>
         </If>
       </Dialog>
@@ -820,7 +914,10 @@ export function Reader(props: ReaderProps) {
                 }}
               />
             </Scroll>
-            <View class="absolute top-0 right-0 p-3 pt-[env(safe-area-inset-top)]">
+            <View
+              class="absolute top-0 right-0"
+              style={{ paddingTop: safeArea().top + 12, paddingRight: 12 }}
+            >
               <View
                 role="button"
                 accessibilityLabel="关闭图片"
@@ -885,9 +982,19 @@ function BarButton(props: {
       disabled={props.disabled ?? false}
       onPress={props.onPress}
       hitSlop={8}
-      class="rounded-lg px-2.5 py-1.5 active:bg-black/5"
+      class="items-center justify-center rounded-lg active:opacity-70"
+      style={{
+        minWidth: 30,
+        height: 30,
+        paddingHorizontal: 6,
+        backgroundColor: "rgba(127, 127, 127, 0.12)",
+      }}
     >
-      <Text class="text-sm" allowFontScaling={false} style={{ color: props.color }}>
+      <Text
+        class="text-sm font-medium"
+        allowFontScaling={false}
+        style={{ color: props.color }}
+      >
         {props.label}
       </Text>
     </View>

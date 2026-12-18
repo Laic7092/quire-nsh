@@ -9,16 +9,17 @@ import {
   cleanup,
   computed,
   createAnimatedValue,
+  Easing,
   effect,
+  platform,
   safeArea,
-  Scroll,
   signal,
   Text,
   untracked,
   View,
+  windowSize,
   type Accessor,
-  type ScrollEvent,
-  type ScrollRef,
+  type PanEvent,
   type ViewStyle,
 } from "nsh";
 import { TextView, type TextViewDocument } from "nsh/base";
@@ -125,15 +126,15 @@ export function PagedReader(props: PagedProps) {
   // True while a swipe or a page-turn animation is in flight: neighbouring
   // pages need their own head and tail while both are on screen.
   const turning = signal(false);
-  // The horizontal paging scroll view writes its offset here on the UI thread;
-  // each page's native transform/opacity follows it without any JS work per
-  // frame. All pages after the current one sit stacked under it, so the
-  // current page slides away to reveal the next from underneath.
-  const scrollX = createAnimatedValue(0);
-  // Keep a small window of pages mounted around the current one. The native
-  // horizontal pager still lays out every page (through spacers), so its
-  // offsets never shift, while only the visible pages (and their
-  // neighbours) exist as views.
+  // The continuous page position on the UI thread, as minus the horizontal
+  // offset (`-pageIndex * width` at rest). The pager's native pan writes it
+  // directly and each page's transform/opacity follows it without JS per
+  // frame. Dragging left decreases it towards the next page; dragging right
+  // increases it towards the previous one.
+  const position = createAnimatedValue(0);
+  // Keep a small window of pages mounted around the current one: the
+  // visible page and its immediate neighbours (plus one extra on each side
+  // for text measuring), so pages far away never become views.
   const pageWindow = computed(() => {
     const list = entries();
     if (list.length === 0) {
@@ -168,8 +169,24 @@ export function PagedReader(props: PagedProps) {
     return rows > 0 ? rows * line : available;
   });
   const styles = computed(() => readingStyles(props.settings(), props.palette()));
+  // Round the full-bleed page to the device's screen corners on phones and
+  // tablets, so the stacked sheets do not look like sharp rectangles sliding
+  // inside a rounded display.
+  const screenRadius = computed(() => {
+    const os = platform.os;
+    if (os !== "ios" && os !== "android") return 0;
+    const size = windowSize();
+    const safe = safeArea();
+    const phone = Math.min(size.width, size.height) <= 520;
+    if (os === "ios") {
+      // Only devices with a notch / home indicator have rounded screens;
+      // older flat-edged phones and iPads keep their own corner shape.
+      if (phone) return safe.top >= 44 || safe.bottom >= 34 ? 44 : 0;
+      return safe.top > 0 ? 18 : 0;
+    }
+    return phone && safe.top > 20 ? 28 : 0;
+  });
 
-  let scrollRef: ScrollRef | null = null;
   let lastSeq = props.jump().seq;
   let disposed = false;
   let generation = 0;
@@ -188,11 +205,12 @@ export function PagedReader(props: PagedProps) {
     fraction: clamp(start.fraction, 0, 1),
   };
   let activeEntryId: number | null = null;
-  let pendingScroll: { index: number; animated: boolean } | null = null;
-  // Where the animated turn is heading. Rapid taps read this instead of the
-  // last scroll event, so every tap advances one more page instead of
-  // re-issuing the same animated scroll and cancelling it.
-  let destination: number | null = null;
+  // Where a run of taps is heading. Each tap extends the goal by one page and
+  // the pager animates one page at a time towards it, so rapid taps chain
+  // smoothly instead of interrupting or queuing one long jump.
+  let goal: number | null = null;
+  let animToken = 0;
+  let animating = false;
   let lastSentChapter = -1;
   let lastSentFraction = -1;
   let lastMetrics = "";
@@ -202,13 +220,8 @@ export function PagedReader(props: PagedProps) {
   let advance: 1 | -1 | 0 = 0;
   let interactionTimer: number | undefined;
   let scrollingTimer: number | undefined;
-  // After prepending pages every entry index shifts: until the list has
-  // moved to the compensated offset, ignore stale scroll events.
-  let adjustingOffset: number | null = null;
-  let adjustingTimer: number | undefined;
   // While the finger is down (or a page-turn animation is running), both
-  // pages on screen keep their own head and tail. A short idle fallback
-  // clears it if a programmatic scroll ends without onScrollEnd.
+  // pages on screen keep their own head and tail.
   let dragging = false;
   let turnTimer: number | undefined;
 
@@ -228,15 +241,6 @@ export function PagedReader(props: PagedProps) {
     clearTurnTimer();
     dragging = false;
     turning.set(false);
-  }
-
-  function stopTurningSoon() {
-    clearTurnTimer();
-    if (dragging) return;
-    turnTimer = setTimeout(() => {
-      turnTimer = undefined;
-      turning.set(false);
-    }, 250);
   }
 
   function fallbackMeasure(
@@ -398,17 +402,19 @@ export function PagedReader(props: PagedProps) {
   }
 
   function resetWindow() {
+    finishTimers();
     generation += 1;
+    animToken += 1;
+    animating = false;
+    goal = null;
     stopTurning();
-    scrollX.set(0);
+    position.set(0);
     cancelMeasurements();
     activeLayouts.clear();
     pendingLayouts.clear();
     rangeLo = -1;
     rangeHi = -1;
     activeEntryId = null;
-    pendingScroll = null;
-    destination = null;
     advance = 0;
     deferredSync = false;
     entries.set([]);
@@ -460,28 +466,71 @@ export function PagedReader(props: PagedProps) {
     syncEntries();
   }
 
-  function clearAdjust() {
-    adjustingOffset = null;
-    if (adjustingTimer !== undefined) {
-      clearTimeout(adjustingTimer);
-      adjustingTimer = undefined;
-    }
+  function commitPage(index: number) {
+    const list = entries();
+    if (list.length === 0) return;
+    const target = clamp(index, 0, list.length - 1);
+    entryIndex.set(target);
+    activeEntryId = list[target]?.id ?? null;
+    reportEntry(target, true);
   }
 
-  function queueScroll(index: number, animated: boolean) {
-    pendingScroll = { index, animated };
+  /** Place the pager at page `index`, immediately or with one page's
+      animation. If a run of taps left a `goal`, the animation chains on. */
+  function placeAt(index: number, animated: boolean, duration = 200) {
+    const width = Math.max(1, areaWidth());
+    const list = entries();
+    if (list.length === 0) return;
+    const target = clamp(index, 0, list.length - 1);
+    const to = -target * width;
+    animToken += 1;
+    const token = animToken;
     if (!animated) {
-      destination = null;
+      animating = false;
+      goal = null;
       stopTurning();
-      const width = areaWidth();
-      if (width > 0) {
-        adjustingOffset = index * width;
-        if (adjustingTimer !== undefined) clearTimeout(adjustingTimer);
-        adjustingTimer = setTimeout(() => {
-          adjustingTimer = undefined;
-          adjustingOffset = null;
-        }, 500);
+      finishTimers();
+      position.set(to);
+      commitPage(target);
+      if (deferredSync) flushSync();
+      return;
+    }
+    animating = true;
+    beginTurning();
+    beginScrollAnimation();
+    void position.stop();
+    void position.timing(to, { duration, easing: Easing.out(Easing.cubic) }).then(({ finished }) => {
+      if (disposed || token !== animToken) return;
+      if (!finished) return;
+      commitPage(target);
+      position.set(to);
+      const wanted = goal;
+      if (wanted !== null && wanted !== target) {
+        const next = target + (wanted > target ? 1 : -1);
+        if (next >= 0 && next < entries().length) {
+          placeAt(next, true, 170);
+          return;
+        }
       }
+      goal = null;
+      animating = false;
+      position.set(to);
+      stopTurning();
+      finishTimers();
+      if (deferredSync) flushSync();
+      trimBehind();
+    });
+  }
+
+  function trimBehind() {
+    const current = untracked(() => chapter());
+    const keepLo = Math.max(0, current - KEEP_BEHIND);
+    if (rangeLo >= 0 && rangeLo < keepLo) {
+      for (let indexToDrop = rangeLo; indexToDrop < keepLo; indexToDrop += 1) {
+        activeLayouts.delete(indexToDrop);
+      }
+      rangeLo = keepLo;
+      syncEntries();
     }
   }
 
@@ -524,7 +573,11 @@ export function PagedReader(props: PagedProps) {
       entries.set(list);
       entryIndex.set(index);
       activeEntryId = list[index]?.id ?? null;
-      queueScroll(index, false);
+      animToken += 1;
+      animating = false;
+      goal = null;
+      stopTurning();
+      position.set(-index * Math.max(1, areaWidth()));
       restore = null;
       building.set(false);
       reportEntry(index, true);
@@ -556,10 +609,23 @@ export function PagedReader(props: PagedProps) {
       entries.set(list);
       entryIndex.set(targetIndex);
       activeEntryId = list[targetIndex]?.id ?? null;
-      if (changed) queueScroll(targetIndex, false);
+      if (changed) {
+        animToken += 1;
+        animating = false;
+        goal = null;
+        stopTurning();
+        position.set(-targetIndex * Math.max(1, areaWidth()));
+      }
     } else if (targetIndex !== previousIndex || activeEntryId === null) {
       entryIndex.set(targetIndex);
       activeEntryId = list[targetIndex]?.id ?? null;
+      if (targetIndex !== previousIndex) {
+        animToken += 1;
+        animating = false;
+        goal = null;
+        stopTurning();
+        position.set(-targetIndex * Math.max(1, areaWidth()));
+      }
     }
 
     if (advance !== 0) {
@@ -576,9 +642,8 @@ export function PagedReader(props: PagedProps) {
           }
           advance = 0;
           if (target >= 0) {
-            pendingScroll = null;
-            clearAdjust();
-            moveTo(target, true);
+            goal = null;
+            placeAt(target, true, 200);
           }
         }
       }
@@ -755,19 +820,6 @@ export function PagedReader(props: PagedProps) {
     });
   });
 
-  // When entries shift (a neighbour was prepended, or a jump landed), put
-  // the promised page under the viewport without animating.
-  effect(() => {
-    const list = entries();
-    const target = pendingScroll;
-    if (!target || !scrollRef || list.length === 0) return;
-    pendingScroll = null;
-    const width = areaWidth();
-    if (width <= 0) return;
-    const index = clamp(target.index, 0, list.length - 1);
-    scrollRef.scrollTo({ x: index * width, animated: target.animated });
-  });
-
   function finishTimers() {
     interacting = false;
     scrolling = false;
@@ -783,8 +835,6 @@ export function PagedReader(props: PagedProps) {
 
   function beginInteraction() {
     interacting = true;
-    destination = null;
-    clearAdjust();
     if (interactionTimer !== undefined) clearTimeout(interactionTimer);
     interactionTimer = setTimeout(() => {
       interactionTimer = undefined;
@@ -803,62 +853,81 @@ export function PagedReader(props: PagedProps) {
     }, 400);
   }
 
-  function settle() {
-    finishTimers();
-    clearAdjust();
-    if (deferredSync) {
-      flushSync();
-      if (pendingScroll) return true;
-    }
-    return false;
-  }
-
   function pageStyle(index: number): ViewStyle {
     const width = Math.max(1, areaWidth());
-    const offset = scrollX.sub(index * width);
+    const active = entryIndex();
     const animation = props.settings().pageAnimation;
+    const radius = screenRadius();
+    const neighbor = index === active + 1 || index === active - 1;
+    // `offset` is 0 at rest for the page `index`; positive when the pager is
+    // before it, negative once the pager has passed it.
+    const offset = position.add(index * width);
     const base: ViewStyle = {
-      position: "relative",
+      position: "absolute",
+      left: 0,
+      top: 0,
       width,
       height: pageHeight(),
       overflow: "hidden",
       backgroundColor: props.palette().background,
-      // Only the page the reader is on takes input; pages stacked beneath
-      // it stay inert (and out of the accessibility tree).
-      pointerEvents: index === entryIndex() ? "auto" : "none",
-      // Earlier pages stay above later ones: the page being turned slides
-      // (or fades) over the page revealed beneath it.
-      zIndex: 100000 - index,
+      borderRadius: radius,
+      borderCurve: "continuous",
+      pointerEvents: index === active ? "auto" : "none",
     };
-    if (animation === "fade") {
+    if (index === active) {
+      if (animation === "fade") {
+        return {
+          ...base,
+          zIndex: 200,
+          opacity: 1,
+          transform: [{ translateX: 0 }],
+        };
+      }
       return {
         ...base,
-        // Every page sits at the same place; only the top page's opacity
-        // changes, cross-fading it with the opaque page underneath.
+        zIndex: 300,
+        opacity: 1,
         transform: [{ translateX: offset }],
-        opacity: offset.interpolate({
-          inputRange: [0, width],
-          outputRange: [1, 0],
-          extrapolate: "clamp",
-        }),
       };
     }
-    // Slide: pages at or after the current one are pinned to the viewport
-    // (offset <= 0), while earlier pages keep their natural place and move
-    // left with the screen. When the current page has moved halfway, the
-    // next page is revealed across the other half from beneath it.
-    const bound = width * 8;
+    if (!neighbor) {
+      return {
+        ...base,
+        zIndex: 100,
+        opacity: 0,
+        transform: [{ translateX: animation === "fade" ? 0 : offset }],
+      };
+    }
+    // The next page fades in as the current page slides away to reveal it;
+    // the previous page does the same when dragging back. In the slide
+    // animation the neighbours stay pinned under the moving page; in fade
+    // they sit over the opaque current page and cross-fade in.
+    let progress;
+    if (index === active + 1) {
+      // `offset` runs width -> 0 as the current page turns forward.
+      progress = offset
+        .div(width)
+        .interpolate({
+          inputRange: [0, 1],
+          outputRange: [1, 0],
+          extrapolate: "clamp",
+        });
+    } else {
+      // `offset` runs -width -> 0 as the current page turns back.
+      progress = offset
+        .div(width)
+        .add(1)
+        .interpolate({
+          inputRange: [0, 1],
+          outputRange: [0, 1],
+          extrapolate: "clamp",
+        });
+    }
     return {
       ...base,
-      transform: [
-        {
-          translateX: offset.interpolate({
-            inputRange: [-bound, 0],
-            outputRange: [-bound, 0],
-            extrapolate: "clamp",
-          }),
-        },
-      ],
+      zIndex: animation === "fade" ? 300 : 200,
+      opacity: progress,
+      transform: [{ translateX: animation === "fade" ? 0 : 0 }],
     };
   }
 
@@ -876,85 +945,87 @@ export function PagedReader(props: PagedProps) {
     return turning() ? Math.abs(index - entryIndex()) <= 1 : index === entryIndex();
   }
 
-  function onScrollEvent(event: ScrollEvent) {
-    if (adjustingOffset !== null) {
-      if (Math.abs(event.offset.x - adjustingOffset) <= 1) clearAdjust();
-      else return;
-    }
-    const width = areaWidth();
-    const list = entries();
-    const total = list.length;
-    if (width <= 0 || total === 0) return;
-    const index = clamp(Math.round(event.offset.x / width), 0, total - 1);
-    if (index !== entryIndex()) {
-      beginTurning();
-      entryIndex.set(index);
-      activeEntryId = list[index]?.id ?? null;
-      reportEntry(index, true);
-    }
-    stopTurningSoon();
+  function onPanStart() {
+    dragging = true;
+    animToken += 1;
+    animating = false;
+    goal = null;
+    void position.stop();
+    beginInteraction();
+    beginTurning();
+    props.onTurn();
   }
 
-  function onScrollEnd(event: { offset: { x: number } }) {
-    if (settle()) return;
-    if (pendingScroll) return;
-    const width = areaWidth();
+  function onPanEnd(event: PanEvent) {
+    dragging = false;
+    const width = Math.max(1, areaWidth());
     const list = entries();
-    const total = list.length;
-    if (width <= 0 || total === 0) return;
-    const actual = clamp(Math.round(event.offset.x / width), 0, total - 1);
-    const index =
-      destination !== null ? clamp(destination, 0, total - 1) : actual;
-    const target = index * width;
-    // Only snap when the scroll stopped between pages. Animating to the
-    // offset it is already at can start another scroll-end cycle forever.
-    if (Math.abs(event.offset.x - target) > 0.5) {
-      beginTurning();
-      if (destination !== null) beginScrollAnimation();
-      scrollRef?.scrollTo({ x: target, animated: true });
+    if (list.length === 0) {
+      stopTurning();
       return;
     }
-    if (destination !== null) {
-      destination = null;
-      if (index !== entryIndex()) {
-        entryIndex.set(index);
-        activeEntryId = list[index]?.id ?? null;
-        reportEntry(index, true);
+    const active = clamp(entryIndex(), 0, list.length - 1);
+    const atRest = -active * width;
+    const pos = event.value?.x ?? atRest;
+    const delta = pos - atRest;
+    const velocity = event.velocity?.x ?? 0;
+    const threshold = Math.max(36, width * 0.2);
+    let direction = 0;
+    if (!event.cancelled) {
+      if (delta <= -threshold || (velocity < -350 && delta < -8)) direction = 1;
+      else if (delta >= threshold || (velocity > 350 && delta > 8)) direction = -1;
+    }
+    let target = active + direction;
+    if (target < 0 || target >= list.length) {
+      target = active;
+      if (direction !== 0) {
+        const entry = list[active];
+        if (
+          direction > 0 &&
+          entry &&
+          active === list.length - 1 &&
+          entry.chapter < props.chapters.length - 1
+        ) {
+          advance = 1;
+          // If the next chapter is already laid out, syncEntries turns the
+          // pending advance into its own page animation; don't snap back.
+          if (activeLayouts.has(entry.chapter + 1)) {
+            goal = null;
+            flushSync();
+            return;
+          }
+          ensureLayout(entry.chapter + 1, generation);
+        } else if (
+          direction < 0 &&
+          entry &&
+          active === 0 &&
+          entry.chapter > 0
+        ) {
+          advance = -1;
+          if (activeLayouts.has(entry.chapter - 1)) {
+            goal = null;
+            flushSync();
+            return;
+          }
+          ensureLayout(entry.chapter - 1, generation);
+        }
       }
     }
-    stopTurning();
-    // Keep only a few chapters behind the reader in the list.
-    const current = untracked(() => chapter());
-    const keepLo = Math.max(0, current - KEEP_BEHIND);
-    if (rangeLo >= 0 && rangeLo < keepLo) {
-      for (let indexToDrop = rangeLo; indexToDrop < keepLo; indexToDrop += 1) {
-        activeLayouts.delete(indexToDrop);
-      }
-      rangeLo = keepLo;
-      syncEntries();
+    goal = null;
+    if (target === active) {
+      placeAt(active, true, 160);
+      return;
     }
+    const remaining = width - Math.min(width, Math.abs(delta));
+    const speed = Math.max(Math.abs(velocity), 900);
+    const duration = Math.round(clamp((remaining / speed) * 1000, 130, 230));
+    placeAt(target, true, duration);
   }
 
-  function moveTo(index: number, animated: boolean) {
-    const width = areaWidth();
-    const list = entries();
-    if (width <= 0 || list.length === 0) return;
-    const target = clamp(index, 0, list.length - 1);
-    if (animated) {
-      destination = target;
-      beginTurning();
-      beginScrollAnimation();
-    } else {
-      destination = null;
-      stopTurning();
-    }
-    scrollRef?.scrollTo({ x: target * width, animated });
-  }
-
-  /** The page a tap should turn from: the animation in flight, else the last scroll. */
+  /** The page a tap should turn from: the requested goal, else the page at rest. */
   function pageIndex(): number {
     const list = entries();
-    const index = destination ?? entryIndex();
+    const index = goal ?? entryIndex();
     return clamp(index, 0, Math.max(0, list.length - 1));
   }
 
@@ -963,12 +1034,13 @@ export function PagedReader(props: PagedProps) {
     if (list.length === 0) return false;
     const index = pageIndex();
     if (index < list.length - 1) {
-      moveTo(index + 1, true);
+      goal = index + 1;
+      if (!animating) placeAt(entryIndex() + 1, true, 200);
       return true;
     }
     const entry = list[index];
     if (entry && entry.chapter < props.chapters.length - 1) {
-      destination = null;
+      goal = null;
       advance = 1;
       if (activeLayouts.has(entry.chapter + 1)) flushSync();
       else ensureLayout(entry.chapter + 1, generation);
@@ -982,12 +1054,13 @@ export function PagedReader(props: PagedProps) {
     if (list.length === 0) return false;
     const index = pageIndex();
     if (index > 0) {
-      moveTo(index - 1, true);
+      goal = index - 1;
+      if (!animating) placeAt(entryIndex() - 1, true, 200);
       return true;
     }
     const entry = list[index];
     if (entry && entry.chapter > 0) {
-      destination = null;
+      goal = null;
       advance = -1;
       if (activeLayouts.has(entry.chapter - 1)) flushSync();
       else ensureLayout(entry.chapter - 1, generation);
@@ -1000,19 +1073,23 @@ export function PagedReader(props: PagedProps) {
 
   cleanup(() => {
     disposed = true;
+    void position.stop();
     props.register(null);
     generation += 1;
     cancelMeasurements();
     if (interactionTimer !== undefined) clearTimeout(interactionTimer);
     if (scrollingTimer !== undefined) clearTimeout(scrollingTimer);
-    if (adjustingTimer !== undefined) clearTimeout(adjustingTimer);
     if (turnTimer !== undefined) clearTimeout(turnTimer);
   });
 
   return (
     <View
       class="flex-1"
-      style={{ overflow: "hidden" }}
+      style={{
+        overflow: "hidden",
+        borderRadius: screenRadius(),
+        borderCurve: "continuous",
+      }}
       onLayout={(event) => {
         const width = event.bounds.size.width;
         const height = event.bounds.size.height;
@@ -1030,44 +1107,21 @@ export function PagedReader(props: PagedProps) {
           </View>
         }
       >
-        <Scroll
-          ref={(node) => {
-            scrollRef = node;
-          }}
-          testID="reader-scroll"
-          class="flex-1"
-          horizontal
-          pagingEnabled
-          bounces={false}
-          scrollbar={false}
-          scrollValue={scrollX}
-          scrollEventThrottle={32}
-          onScroll={onScrollEvent}
-          onScrollEnd={onScrollEnd}
-          onScrollDragStart={() => {
-            dragging = true;
-            beginInteraction();
-            beginTurning();
-            props.onTurn();
-          }}
-          onScrollDragEnd={() => {
-            dragging = false;
-            stopTurningSoon();
-          }}
-        >
+        <View class="flex-1" style={{ position: "relative" }}>
           <View
+            testID="reader-scroll"
             style={{
-              flexDirection: "row",
-              width: Math.max(1, entries().length * Math.max(1, areaWidth())),
-              height: pageHeight(),
+              position: "absolute",
+              left: 0,
+              top: 0,
+              right: 0,
+              bottom: 0,
+              overflow: "hidden",
             }}
+            pan={{ x: position }}
+            onPanStart={onPanStart}
+            onPanEnd={onPanEnd}
           >
-            <View
-              style={{
-                width: pageWindow().lo * Math.max(1, areaWidth()),
-                height: pageHeight(),
-              }}
-            />
             <Each
               of={pageWindow().items}
               key={(item) => String(item.entry.id)}
@@ -1227,16 +1281,22 @@ export function PagedReader(props: PagedProps) {
                 </View>
               )}
             </Each>
+          </View>
+          {/* On iOS the left edge belongs to the stack's swipe-back gesture;
+              leave it out of the page pan so the swipe still pops the reader. */}
+          <If when={platform.os === "ios"}>
             <View
               style={{
-                width:
-                  Math.max(0, entries().length - pageWindow().hi) *
-                  Math.max(1, areaWidth()),
-                height: pageHeight(),
+                position: "absolute",
+                left: 0,
+                top: 0,
+                bottom: 0,
+                width: 20,
+                zIndex: 10,
               }}
             />
-          </View>
-        </Scroll>
+          </If>
+        </View>
       </If>
 
       {/* Offscreen measuring pass: `<Text onTextLayout>` reports the native

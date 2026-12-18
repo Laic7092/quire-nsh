@@ -2,7 +2,7 @@
 // each one, and a way to bring more in.
 
 import { computed, effect, Image, List, platform, signal, Text, token, View, windowSize, type Accessor, type ImageAsset } from "nsh";
-import { ContextMenu, Menu, MenuItem, NavPage } from "nsh/base";
+import { ContextMenu, Menu, MenuButton, MenuItem, NavPage, type MenuButtonItem } from "nsh/base";
 import checkIcon from "./icons/check.svg";
 import cloudIcon from "./icons/cloud.svg";
 import cloudOffIcon from "./icons/cloud-off.svg";
@@ -41,6 +41,8 @@ interface BookCellProps extends ShelfActions {
   covers: Accessor<Record<string, string>>;
   titleSize: number;
   pad: number;
+  coverWidth: number;
+  coverHeight: number;
 }
 
 function bookState(book: BookMeta): string {
@@ -137,8 +139,67 @@ function DisplayOption(props: {
   );
 }
 
+function displayMenuItems(view: ShelfView): MenuButtonItem[] {
+  return [
+    {
+      id: "layout",
+      label: "显示",
+      inline: true,
+      singleSelection: true,
+      items: [
+        { id: "layout-grid", label: "网格", checked: view.layout === "grid" },
+        { id: "layout-list", label: "列表", checked: view.layout === "list" },
+      ],
+    },
+    {
+      id: "sort",
+      label: "排序",
+      inline: true,
+      singleSelection: true,
+      items: [
+        { id: "sort-recent", label: "最近阅读", checked: view.sort === "recent" },
+        { id: "sort-title", label: "书名", checked: view.sort === "title" },
+        { id: "sort-author", label: "作者名", checked: view.sort === "author" },
+        { id: "sort-manual", label: "手动", checked: view.sort === "manual" },
+      ],
+    },
+  ];
+}
+
 function DisplayMenu(props: { view: Accessor<ShelfView>; onChange: (view: ShelfView) => void }) {
   const choose = (patch: Partial<ShelfView>) => props.onChange({ ...props.view(), ...patch });
+  const select = (id: string) => {
+    if (id === "layout-grid") choose({ layout: "grid" });
+    else if (id === "layout-list") choose({ layout: "list" });
+    else if (id === "sort-recent") choose({ sort: "recent" });
+    else if (id === "sort-title") choose({ sort: "title" });
+    else if (id === "sort-author") choose({ sort: "author" });
+    else if (id === "sort-manual") choose({ sort: "manual" });
+  };
+
+  // iOS / Android use the system menu (UIMenu / popup menu). The web has
+  // no native menu for an arbitrary view, so it keeps the drawn popup.
+  if (platform.os === "ios" || platform.os === "android") {
+    return (
+      <MenuButton
+        testID="shelf-display"
+        items={displayMenuItems(props.view())}
+        title="显示与排序"
+        accessibilityLabel="显示与排序"
+        onSelect={(event) => select(event.id)}
+        class="items-center justify-center active:opacity-55"
+        style={{ width: 36, height: 36, borderRadius: 18 }}
+      >
+        <Image
+          src={moreIcon}
+          accessibilityElementsHidden
+          style={{ width: 22, height: 22, tintColor: token("primary") }}
+          fadeDuration={0}
+        />
+      </MenuButton>
+    );
+  }
+
   return (
     <Menu
       trigger={
@@ -239,12 +300,14 @@ function CoverFallback(props: { book: BookMeta; titleSize: number; pad: number }
 
 function BookTile(props: BookCellProps) {
   const cover = () => props.covers()[props.book().id];
+  const width = props.coverWidth;
+  const height = props.coverHeight;
   return (
     <View
       class="items-center"
       style={{ width: "100%", paddingHorizontal: 8, paddingVertical: 8, gap: 6 }}
     >
-      <View class="w-full items-center justify-end" style={{ aspectRatio: 0.62 / 0.92 }}>
+      <View class="w-full items-center justify-center" style={{ height }}>
         <ContextMenu
           items={menuItems(props.book())}
           onSelect={(event) => handleMenuSelect(event.id, props.book(), props)}
@@ -255,8 +318,8 @@ function BookTile(props: BookCellProps) {
               role="button"
               accessibilityLabel={`打开《${props.book().title}》`}
               onPress={() => props.onOpen(props.book())}
-              class="items-center justify-end active:opacity-75"
-              style={{ width: "92%", height: "100%" }}
+              class="items-center justify-center active:opacity-75"
+              style={{ width, height, overflow: "hidden", borderRadius: 8 }}
             >
               <If
                 when={cover()}
@@ -264,8 +327,8 @@ function BookTile(props: BookCellProps) {
                   <View
                     class="items-center justify-center overflow-hidden"
                     style={{
-                      width: "100%",
-                      aspectRatio: 0.68,
+                      width,
+                      height,
                       backgroundColor: coverColor(props.book().title),
                       borderRadius: 8,
                       boxShadow: [{ x: 0, y: 3, blur: 6, color: "#0000002e" }],
@@ -281,8 +344,8 @@ function BookTile(props: BookCellProps) {
                     src={src()}
                     fadeDuration={0}
                     style={{
-                      width: "100%",
-                      height: "100%",
+                      width,
+                      height,
                       objectFit: "contain",
                       objectPosition: "center bottom",
                     }}
@@ -317,7 +380,7 @@ function BookTile(props: BookCellProps) {
           </MenuItem>
         </ContextMenu>
       </View>
-      <View class="flex-row items-center" style={{ width: "92%", gap: 5 }}>
+      <View class="flex-row items-center" style={{ width, gap: 5 }}>
         <Text
           class="flex-1 text-xs"
           style={{
@@ -455,8 +518,9 @@ export function Library(props: LibraryProps) {
 
   const tileCoverWidth = computed(() => {
     const cell = Math.max(60, (windowSize().width - 24) / columns());
-    return cell * 0.92;
+    return Math.max(40, Math.floor(cell - 16));
   });
+  const tileCoverHeight = computed(() => Math.round(tileCoverWidth() / 0.68));
   const tileTitleSize = computed(() => Math.max(9, Math.min(17, tileCoverWidth() * 0.11)));
   const tilePad = computed(() => Math.max(3, Math.min(12, tileCoverWidth() * 0.07)));
 
@@ -525,99 +589,90 @@ export function Library(props: LibraryProps) {
           if (items.length > 0) props.onDrop(items);
         }}
       >
-        <If when={count() > 0}>
-          <If when={props.view().layout === "list"}>
-            <List
-              class="flex-1"
-              testID="library-list"
-              each={ordered()}
-              keyExtractor={(book) => book.id}
-              estimatedItemSize={82}
-              contentStyle={{ paddingBottom: 40 }}
-              header={
-                platform.os === "ios" || platform.os === "android" ? (
-                  <View testID="library-summary" class="px-2 pt-2 pb-3">
-                    <Text class="text-xs text-muted-foreground">{summary()}</Text>
-                  </View>
-                ) : undefined
-              }
-              onViewableItemsChange={(info) => {
-                for (const token of info.viewableItems) ensureCover(token.item);
-              }}
+        <List
+          class="flex-1"
+          testID={props.view().layout === "list" ? "library-list" : "library-grid"}
+          each={ordered()}
+          keyExtractor={(book) => book.id}
+          numColumns={props.view().layout === "list" ? 1 : columns()}
+          estimatedItemSize={
+            props.view().layout === "list" ? 82 : Math.round(tileCoverHeight() + 48)
+          }
+          contentStyle={
+            props.view().layout === "list"
+              ? { paddingBottom: 40 }
+              : { paddingHorizontal: 12, paddingBottom: 40 }
+          }
+          header={
+            (platform.os === "ios" || platform.os === "android") && count() > 0 ? (
+              <View testID="library-summary" class="px-2 pt-2 pb-3">
+                <Text class="text-xs text-muted-foreground">{summary()}</Text>
+              </View>
+            ) : undefined
+          }
+          empty={
+            <View
+              class="items-center justify-center gap-5 px-10"
+              style={{ minHeight: Math.max(320, windowSize().height - 180) }}
             >
-              {(book) => (
-                <BookRow
-                  book={book}
-                  covers={covers}
-                  titleSize={9}
-                  pad={3}
-                  {...actions()}
+              <Text class="text-6xl">📖</Text>
+              <View class="items-center gap-1.5">
+                <Text class="text-lg font-medium text-foreground">书架还是空的</Text>
+                <Text class="text-center text-sm text-muted-foreground">
+                  导入一本 EPUB 或 TXT，就可以开始阅读了。
+                </Text>
+              </View>
+              <View
+                testID="import-empty"
+                role="button"
+                accessibilityLabel="导入书籍"
+                onPress={props.onImport}
+                class="items-center justify-center active:opacity-80"
+                style={{ width: 56, height: 56, borderRadius: 28, backgroundColor: token("primary") }}
+              >
+                <Image
+                  src={plusIcon}
+                  accessibilityElementsHidden
+                  style={{ width: 24, height: 24, tintColor: token("primary-foreground") }}
+                  fadeDuration={0}
                 />
-              )}
-            </List>
-          </If>
-          <If when={props.view().layout === "grid"}>
-            <List
-              class="flex-1"
-              testID="library-grid"
-              each={ordered()}
-              keyExtractor={(book) => book.id}
-              numColumns={columns()}
-              estimatedItemSize={220}
-              contentStyle={{ paddingHorizontal: 12, paddingBottom: 40 }}
-              header={
-                platform.os === "ios" || platform.os === "android" ? (
-                  <View testID="library-summary" class="px-2 pt-2 pb-3">
-                    <Text class="text-xs text-muted-foreground">{summary()}</Text>
-                  </View>
-                ) : undefined
-              }
-              onViewableItemsChange={(info) => {
-                for (const token of info.viewableItems) ensureCover(token.item);
-              }}
-            >
-              {(book) => (
+              </View>
+              <Text class="text-center text-xs text-muted-foreground">
+                支持中文 TXT 的 UTF-8 / GBK 编码，EPUB 2 与 EPUB 3
+              </Text>
+            </View>
+          }
+          onViewableItemsChange={(info) => {
+            for (const token of info.viewableItems) ensureCover(token.item);
+          }}
+        >
+          {(book) => (
+            <If
+              when={props.view().layout === "list"}
+              else={
                 <BookTile
                   book={book}
                   covers={covers}
                   titleSize={tileTitleSize()}
                   pad={tilePad()}
+                  coverWidth={tileCoverWidth()}
+                  coverHeight={tileCoverHeight()}
                   {...actions()}
                 />
-              )}
-            </List>
-          </If>
-        </If>
-
-        <If when={count() === 0}>
-          <View class="flex-1 items-center justify-center gap-5 px-10">
-            <Text class="text-6xl">📖</Text>
-            <View class="items-center gap-1.5">
-              <Text class="text-lg font-medium text-foreground">书架还是空的</Text>
-              <Text class="text-center text-sm text-muted-foreground">
-                导入一本 EPUB 或 TXT，就可以开始阅读了。
-              </Text>
-            </View>
-            <View
-              testID="import-empty"
-              role="button"
-              accessibilityLabel="导入书籍"
-              onPress={props.onImport}
-              class="items-center justify-center active:opacity-80"
-              style={{ width: 56, height: 56, borderRadius: 28, backgroundColor: token("primary") }}
+              }
             >
-              <Image
-                src={plusIcon}
-                accessibilityElementsHidden
-                style={{ width: 24, height: 24, tintColor: token("primary-foreground") }}
-                fadeDuration={0}
+              <BookRow
+                book={book}
+                covers={covers}
+                titleSize={9}
+                pad={3}
+                coverWidth={44}
+                coverHeight={Math.round(44 / 0.68)}
+                {...actions()}
               />
-            </View>
-            <Text class="text-center text-xs text-muted-foreground">
-              支持中文 TXT 的 UTF-8 / GBK 编码，EPUB 2 与 EPUB 3
-            </Text>
-          </View>
-        </If>
+            </If>
+          )}
+        </List>
       </View>
     </NavPage>
   );
