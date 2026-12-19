@@ -196,8 +196,11 @@ export function SeamlessReader(props: SeamlessProps) {
       return;
     }
     const viewport = viewportHeight > 0 ? viewportHeight : 800;
-    const top = Math.max(0, offset - 160);
-    const bottom = offset + viewport + 160;
+    // Keep a generous overscan mounted so a fast fling never exposes an
+    // empty placeholder row before the next scroll event arrives.
+    const overscan = Math.max(320, Math.round(viewport * 0.6));
+    const top = Math.max(0, offset - overscan);
+    const bottom = offset + viewport + overscan;
     const next = new Set<string>();
     let y = 0;
     for (const item of items) {
@@ -216,6 +219,107 @@ export function SeamlessReader(props: SeamlessProps) {
         return;
       }
     }
+  }
+
+  /** Chapter fraction for a place inside one segment, weighted by the
+      segment's text length instead of its index (segments are not equal). */
+  function fractionOf(
+    item: { chapter: number; segment: number; count: number },
+    local: number,
+  ): number {
+    const plan = planFor(item.chapter)?.plan;
+    if (!plan || plan.totalChars <= 0) {
+      return clamp((item.segment + local) / Math.max(1, item.count), 0, 1);
+    }
+    let before = 0;
+    for (let index = 0; index < item.segment; index += 1) {
+      before += plan.segmentChars[index] ?? 0;
+    }
+    const chars = plan.segmentChars[item.segment] ?? 0;
+    return clamp((before + local * chars) / plan.totalChars, 0, 1);
+  }
+
+  /** Refresh the remembered place from the list's current offset. This keeps
+      progress and a following layout reset (font size, width) on the same
+      text even before the debounced measurement runs. */
+  function trackScrollPlace(items: WindowItem[], offset: number): void {
+    if (items.length === 0) return;
+    let y = 0;
+    let index = 0;
+    while (index < items.length - 1 && offset >= y + items[index].height - 0.5) {
+      y += items[index].height;
+      index += 1;
+    }
+    const item = items[index];
+    if (!item) return;
+    const inner =
+      item.layout?.height ??
+      Math.max(1, item.height - ROW_PADDING_TOP - ROW_PADDING_BOTTOM);
+    const local = clamp((offset - y - ROW_PADDING_TOP) / Math.max(1, inner), 0, 1);
+    lastPlace = placeOf(
+      item.chapter,
+      fractionOf(item, local),
+      props.chapters.length,
+    );
+  }
+
+  /** Start measuring the next segments as soon as the viewport approaches
+      either edge of the loaded window, instead of waiting for the debounced
+      scroll measurement after the list has already run out of rows. */
+  function prefetchNearEdges(items: WindowItem[], offset: number): void {
+    if (items.length === 0) return;
+    const viewport = viewportHeight > 0 ? viewportHeight : 800;
+    let y = 0;
+    let topIndex = 0;
+    while (
+      topIndex < items.length - 1 &&
+      y + items[topIndex].height <= offset + 0.5
+    ) {
+      y += items[topIndex].height;
+      topIndex += 1;
+    }
+    let bottomIndex = topIndex;
+    let cursor = y;
+    const bottomY = offset + viewport;
+    while (
+      bottomIndex < items.length - 1 &&
+      cursor + items[bottomIndex].height < bottomY - 0.5
+    ) {
+      cursor += items[bottomIndex].height;
+      bottomIndex += 1;
+    }
+    let integrated = false;
+    if (bottomIndex >= items.length - 2) {
+      let ref = refOf(items[bottomIndex].chapter, items[bottomIndex].segment);
+      for (let count = 0; ref && count < PREFETCH_NEXT; count += 1) {
+        const next = neighborRef(ref, 1);
+        if (!next) break;
+        const key = cacheKeyOf(next);
+        if (cache.has(key)) {
+          integrated = true;
+          break;
+        }
+        if (activeJobs.has(key)) break;
+        requestMeasure(next);
+        ref = next;
+      }
+    }
+    if (topIndex <= 1) {
+      let ref = refOf(items[topIndex].chapter, items[topIndex].segment);
+      for (let count = 0; ref && count < PREFETCH_PREV; count += 1) {
+        const prev = neighborRef(ref, -1);
+        if (!prev) break;
+        const key = cacheKeyOf(prev);
+        if (cache.has(key)) {
+          integrated = true;
+          break;
+        }
+        if (activeJobs.has(key)) break;
+        requestMeasure(prev);
+        ref = prev;
+      }
+    }
+    if (integrated) integrateCachedNeighbors();
   }
 
   function cacheKeyOf(ref: { key: string; contentKey: string; chapter: number }): string {
@@ -480,16 +584,23 @@ export function SeamlessReader(props: SeamlessProps) {
     }
 
     if (!changed) return;
-    if (prependedHeight > 0 && scrollOffset <= 0.5 && !pendingScroll) {
-      // At the very start of the content List does not compensate inserted
-      // rows; move the offset ourselves. Away from the start its own
-      // maintainVisibleContentPosition handles the exact native offset.
-      const desired = Math.max(0, scrollOffset + prependedHeight);
-      pendingOffset = { offset: desired, generation };
-      scrollOffset = desired;
+    if (prependedHeight > 0) {
+      if (scrollOffset <= 0.5 && !pendingScroll) {
+        // At the very start of the content List does not compensate inserted
+        // rows; move the offset ourselves.
+        const desired = Math.max(0, scrollOffset + prependedHeight);
+        pendingOffset = { offset: desired, generation };
+        scrollOffset = desired;
+      } else {
+        // Away from the start maintainVisibleContentPosition advances the
+        // native offset by the prepended height to keep the visible text in
+        // place; mirror that here so culling uses the same coordinates.
+        scrollOffset += prependedHeight;
+      }
     }
     windowSig.set(current);
     updateVisibleKeys(current, scrollOffset);
+    trackScrollPlace(current, scrollOffset);
     const headed = current[0];
     const trailing = current[current.length - 1];
     const prior = neighborRef(headed, -1);
@@ -557,14 +668,22 @@ export function SeamlessReader(props: SeamlessProps) {
     let index = position.index;
     let offset = position.offset;
     if (!items[index]) return;
+    let prefix = 0;
+    for (let at = 0; at < index && at < items.length; at += 1) {
+      prefix += items[at].height;
+    }
     // A row ending exactly at the viewport's start is still reported as the
     // first row by the list; normalize to the row actually visible at the top.
     while (index + 1 < items.length && offset >= items[index].height - 0.5) {
+      prefix += items[index].height;
       offset = Math.max(0, offset - items[index].height);
       index += 1;
     }
     const item = items[index];
+    const absolute = Math.max(0, prefix + offset);
+    if (Math.abs(absolute - scrollOffset) > 0.5) scrollOffset = absolute;
     updateVisibleKeys(items, scrollOffset);
+    trackScrollPlace(items, scrollOffset);
     const layout = item.layout;
     let local = 0;
     if (layout) {
@@ -572,11 +691,7 @@ export function SeamlessReader(props: SeamlessProps) {
       const y = clamp(offset - ROW_PADDING_TOP, 0, inner);
       local = clamp(y / inner, 0, 1);
     }
-    const fraction = clamp(
-      (item.segment + local) / Math.max(1, item.count),
-      0,
-      1,
-    );
+    const fraction = fractionOf(item, local);
     lastPlace = placeOf(item.chapter, fraction, props.chapters.length);
     props.onPosition({ chapter: item.chapter, fraction });
 
@@ -715,7 +830,7 @@ export function SeamlessReader(props: SeamlessProps) {
           listWidth.set(size.width);
           if (widthChanged) {
             activeJobs.clear();
-                    resetLayout();
+            resetLayout();
           } else if (!started && contentWidth() >= 40) {
             started = true;
             place(lastPlace, false);
@@ -725,7 +840,10 @@ export function SeamlessReader(props: SeamlessProps) {
           const y = event.offset.y;
           const moved = Math.abs(y - scrollOffset) > 0.5;
           scrollOffset = y;
-          updateVisibleKeys(windowSig(), y);
+          const items = windowSig();
+          updateVisibleKeys(items, y);
+          trackScrollPlace(items, y);
+          prefetchNearEdges(items, y);
           if (moved) scheduleScrollMeasure();
         }}
         onScrollEnd={() => {

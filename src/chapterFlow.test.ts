@@ -6,6 +6,7 @@ import {
 } from "./chapterFlow";
 import { paginateFlow } from "./flowlayout";
 import { nativeSegmentRoot } from "./nativeSegment";
+import { prepareChapterWhole } from "./segments";
 import { PALETTES } from "./theme";
 import { DEFAULT_SETTINGS } from "./types";
 
@@ -115,4 +116,33 @@ test("native pipeline paginates long rich chapters and highlights annotations", 
   expect(layout!.pages!.length).toBeGreaterThan(1);
   const first = [...layout!.texts.values()][0];
   expect(JSON.stringify(first.node.nodes)).toContain("\"highlight\"");
+});
+
+test("paged whole-chapter plan has no artificial gaps at segment boundaries", async () => {
+  const html = `<html><body>${Array.from(
+    { length: 600 },
+    (_, index) =>
+      `<p>第${index}段 海风一直吹着，船一直往前。船上的灯亮了一夜，天亮时才慢慢暗下去。</p>`,
+  ).join("")}</body></html>`;
+  const prepared = prepareChapterWhole(html);
+  expect(prepared.segments.length).toBe(1);
+  const pageHeight = 500;
+  const layout = await layoutChapterFlow({
+    document: { root: prepared.segments[0], sheets: prepared.sheets },
+    chapter: 0,
+    width: 350,
+    height: pageHeight,
+    settings,
+    palette: PALETTES.light,
+    annotations: [],
+    imageSizes: new Map(),
+  });
+  expect(layout).not.toBeNull();
+  const pages = layout!.pages!;
+  expect(pages.length).toBeGreaterThan(20);
+  // Every page except the chapter's last one should be filled to the page
+  // height (within normal line/orphan slack), not cut at a 3200-char segment.
+  for (const page of pages.slice(0, -1)) {
+    expect((page.end - page.start) / pageHeight).toBeGreaterThan(0.8);
+  }
 });

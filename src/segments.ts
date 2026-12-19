@@ -137,6 +137,39 @@ function lazySegments(
   return roots;
 }
 
+/**
+ * Prepares a chapter as one continuous native flow. Paged mode uses this so
+ * pages break only on real typography rules, never at an artificial segment
+ * boundary (which would leave a half-empty page every few pages). The paged
+ * layout hydrates text blocks lazily per page, so this stays cheap even for
+ * very long chapters.
+ */
+export function prepareChapterWhole(html: string): PreparedSegments {
+  try {
+    const unpacked = chapterParts(html);
+    const source = html.includes("quire-css:") ? unpacked.html : html;
+    const result = JSON.parse(QuireLayout.splitChapter(source)) as NativeSplitResult;
+    if (!result || !Number.isFinite(result.total)) {
+      throw new Error("invalid chapter metadata");
+    }
+    const total = Math.max(1, Number(result.total) || 0);
+    const anchors = new Map<string, number>();
+    for (const [key] of result.anchors ?? []) {
+      if (typeof key === "string" && !anchors.has(key)) anchors.set(key, 0);
+    }
+    const sheets = [...unpacked.sheets, ...(result.sheets ?? [])];
+    return {
+      sheets,
+      segments: [nativeSegmentRoot(source)],
+      anchorSegments: anchors,
+      segmentChars: [total],
+      totalChars: total,
+    };
+  } catch {
+    return fallbackPlan("此章节无法显示");
+  }
+}
+
 /** Parses a chapter and cuts it into bounded, independent native segment roots. */
 export function prepareChapterSegments(html: string): PreparedSegments {
   try {

@@ -192,12 +192,15 @@ test("opens where it was left, saves progress and settings", async () => {
   expect(index[0].percent).toBeGreaterThan(0);
 });
 
-function longChapters(count: number): { chapters: unknown[]; toc: unknown[] } {
+function longChapters(
+  count: number,
+  repeat = 60,
+): { chapters: unknown[]; toc: unknown[] } {
   const chapters = Array.from({ length: count }, (_, index) => ({
     title: `第 ${index + 1} 章`,
     html:
       `<p>这是第 ${index + 1} 章的开头。</p>` +
-      "<p>海风一直吹着，船一直往前。船上的灯亮了一夜，天亮时才慢慢暗下去。</p>".repeat(60),
+      "<p>海风一直吹着，船一直往前。船上的灯亮了一夜，天亮时才慢慢暗下去。</p>".repeat(repeat),
   }));
   return {
     chapters,
@@ -211,8 +214,9 @@ function seedBook(options: {
   chapter?: number;
   fraction?: number;
   mode?: "scroll" | "paged";
+  repeat?: number;
 }): Record<string, string> {
-  const content = longChapters(options.chapters);
+  const content = longChapters(options.chapters, options.repeat);
   const chapter = options.chapter ?? 0;
   const fraction = options.fraction ?? 0;
   return {
@@ -519,7 +523,13 @@ test("hiding the chrome does not relayout the page", async () => {
 
 test("turning pages rapidly advances one page per tap", async () => {
   const app = await open("./App.tsx", {
-    storage: seedBook({ title: "连点之书", chapters: 2, chapter: 0, mode: "paged" }),
+    storage: seedBook({
+      title: "连点之书",
+      chapters: 2,
+      chapter: 0,
+      mode: "paged",
+      repeat: 240,
+    }),
   });
   await app.waitFor("id:library");
   await app.press("text:连点之书");

@@ -194,6 +194,124 @@ test("virtualizes long scrolling chapters while keeping visible text mounted", a
   expect(after).toMatch(/长段落(?:[4-9]\d|1\d\d)/);
 });
 
+test("paged mode keeps chapter page numbers stable in a long chapter", async () => {
+  const html = Array.from(
+    { length: 900 },
+    (_, index) =>
+      `<p>第${index}段 海风一直吹着，船一直往前。船上的灯亮了一夜，天亮时才慢慢暗下去。</p>`,
+  ).join("");
+  const chapters = [{ title: "长章", html }];
+  const storage = {
+    "quire.index": JSON.stringify([
+      {
+        id: "split1",
+        title: "分页长书",
+        author: "",
+        format: "txt",
+        chapters: 1,
+        addedAt: 1,
+        openedAt: 2,
+        percent: 50,
+      },
+    ]),
+    "quire.book.split1": JSON.stringify({
+      title: "分页长书",
+      author: "",
+      format: "txt",
+      chapters,
+      toc: [{ title: "长章", chapter: 0 }],
+    }),
+    "quire.progress.split1": JSON.stringify({
+      chapter: 0,
+      fraction: 0.5,
+      percent: 50,
+      updatedAt: 3,
+    }),
+    "quire.settings": JSON.stringify({
+      fontSize: 18,
+      lineHeight: 1.75,
+      theme: "light",
+      mode: "paged",
+    }),
+  };
+  const app = await open("./App.tsx", { platform: "linux", width: 390, height: 844, storage });
+  await app.waitFor("id:library");
+  await app.press("text:分页长书");
+  await app.waitFor("id:reader");
+  await app.wait(350);
+  const label = app.texts().find((text) => /^\d+ \/ \d+$/.test(text)) ?? "";
+  const [page, total] = label.split(" / ").map(Number);
+  // The footer covers the whole chapter from the first page to the last,
+  // not just the segment that happened to load first.
+  expect(total).toBeGreaterThan(40);
+  expect(page).toBeGreaterThan(20);
+  expect(page).toBeLessThan(total);
+  await app.wait(300);
+  expect(app.texts().find((text) => /^\d+ \/ \d+$/.test(text))).toBe(label);
+
+  await app.press("id:reader-surface", { position: { x: 360, y: 400 } });
+  await app.wait(350);
+  expect(app.texts().find((text) => /^\d+ \/ \d+$/.test(text))).toBe(
+    `${page + 1} / ${total}`,
+  );
+});
+
+test("changing type settings keeps the visible place in a split scroll chapter", async () => {
+  const html = Array.from(
+    { length: 400 },
+    (_, index) => `<p>定位段落${index} 海风一直吹着，船一直往前。</p>`,
+  ).join("");
+  const chapters = [{ title: "长章", html }];
+  const storage = {
+    "quire.index": JSON.stringify([
+      {
+        id: "scroll1",
+        title: "滚动长书",
+        author: "",
+        format: "txt",
+        chapters: 1,
+        addedAt: 1,
+        openedAt: 2,
+        percent: 50,
+      },
+    ]),
+    "quire.book.scroll1": JSON.stringify({
+      title: "滚动长书",
+      author: "",
+      format: "txt",
+      chapters,
+      toc: [{ title: "长章", chapter: 0 }],
+    }),
+    "quire.progress.scroll1": JSON.stringify({
+      chapter: 0,
+      fraction: 0.5,
+      percent: 50,
+      updatedAt: 3,
+    }),
+    "quire.settings": JSON.stringify({
+      fontSize: 18,
+      lineHeight: 1.7,
+      theme: "light",
+      mode: "scroll",
+    }),
+  };
+  const app = await open("./App.tsx", { platform: "linux", width: 390, height: 844, storage });
+  await app.waitFor("id:library");
+  await app.press("text:滚动长书");
+  await app.waitFor("id:reader");
+  await app.wait(350);
+  const before = app.texts().join("\n").match(/定位段落(\d+)/)?.[1];
+  expect(before).toBeTruthy();
+
+  await app.press("id:reader-settings");
+  await app.press("id:font-larger");
+  await app.press("id:settings-close");
+  await app.wait(500);
+  const after = app.texts().join("\n").match(/定位段落(\d+)/)?.[1];
+  expect(after).toBeTruthy();
+  expect(Math.abs(Number(after) - Number(before))).toBeLessThan(40);
+});
+
 test("keeps scrolling images in ratio when intrinsic lookup is unavailable", async () => {
   const png =
     "iVBORw0KGgoAAAANSUhEUgAAADwAAAB4CAIAAAAhVwZfAAAAgklEQVR4nO3OAQkAIBAAMSMZyUhGNob3MFiArX3uOOv7QDpMWlo6QFpaOkBaWjpAWlo6QFpaOkBaWjpAWlo6QFpaOkBaWjpAWlo6QFpaOkBaWjpAWlo6QFpaOkBaWjpAWlo6QFpaOkBaWjpAWlo6QFpaOkBaWjpAWlo6QFpa";

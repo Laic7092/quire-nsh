@@ -56,8 +56,7 @@ import {
 } from "./reading";
 import {
   locateFraction,
-  prepareChapterSegments,
-  prepareChapterSegmentsLazy,
+  prepareChapterWhole,
   type PreparedSegments,
 } from "./segments";
 import {
@@ -107,7 +106,6 @@ const PLAN_CACHE_SIZE = 12;
 const PREFETCH_AHEAD = 4;
 const PREFETCH_BEHIND = 2;
 /** Large TXT chapters split on demand instead of scanning the whole chapter. */
-const LAZY_TXT_THRESHOLD = 20000;
 
 interface PlanEntry {
   raw: string;
@@ -664,14 +662,20 @@ export function PagedReader(props: PagedProps) {
     deferredSync = false;
 
     if (restore) {
-      if (!activeLayouts.has(restore.chapter)) return;
+      const layout = activeLayouts.get(restore.chapter);
+      if (!layout || !layout.complete) return;
       rangeLo = restore.chapter;
       rangeHi = restore.chapter;
     } else if (rangeLo < 0) {
       const current = untracked(() => chapter());
-      if (!activeLayouts.has(current)) return;
+      const layout = activeLayouts.get(current);
+      if (!layout || !layout.complete) return;
       rangeLo = current;
       rangeHi = current;
+    } else {
+      const current = untracked(() => chapter());
+      const layout = activeLayouts.get(current);
+      if (layout && !layout.complete) return;
     }
     while (rangeLo > 0 && activeLayouts.has(rangeLo - 1)) rangeLo -= 1;
     while (
@@ -786,10 +790,7 @@ export function PagedReader(props: PagedProps) {
     const entry: PlanEntry = {
       raw,
       contentKey: contentFingerprint(raw),
-      plan:
-        props.format === "txt" && raw.length >= LAZY_TXT_THRESHOLD
-          ? prepareChapterSegmentsLazy(html)
-          : prepareChapterSegments(html),
+      plan: prepareChapterWhole(html),
     };
     chapterPlans.set(index, entry);
     while (chapterPlans.size > PLAN_CACHE_SIZE) {
@@ -976,6 +977,40 @@ export function PagedReader(props: PagedProps) {
     })();
   }
 
+  /**
+   * Paged mode numbers every page of a chapter from the chapter's first page,
+   * so all of its segments must be laid out before the footer can show a
+   * stable "n / m". Materialize lazy TXT segments up front and queue each
+   * segment's compact page plan; hydration still waits until a page is
+   * actually rendered.
+   */
+  function ensureFullChapter(
+    index: number,
+    gen: number,
+    entry: PlanEntry,
+    preferred = 0,
+  ): void {
+    const existing = activeLayouts.get(index);
+    if (existing && existing.complete && existing.contentKey === entry.contentKey) {
+      return;
+    }
+    if (entry.plan.stream) {
+      let guard = 0;
+      while (entry.plan.stream.hasMore() && guard < 10000) {
+        const before = entry.plan.segments.length;
+        if (!entry.plan.stream.ensure(before)) break;
+        if (entry.plan.segments.length === before) break;
+        guard += 1;
+      }
+    }
+    const count = Math.max(1, entry.plan.segments.length);
+    const first = clamp(preferred, 0, count - 1);
+    ensureSegment(index, first, gen, entry);
+    for (let segment = 0; segment < count; segment += 1) {
+      if (segment !== first) ensureSegment(index, segment, gen, entry);
+    }
+  }
+
   function ensureAround(gen = generation): void {
     if (disposed || gen !== generation) return;
     const current = untracked(() => chapter());
@@ -989,19 +1024,19 @@ export function PagedReader(props: PagedProps) {
       } else if (existing) {
         preferred = findActiveSegment(existing) ?? 0;
       }
-      ensureSegment(current, preferred, gen, currentEntry);
+      ensureFullChapter(current, gen, currentEntry, preferred);
     }
     const next = current + 1;
     if (next < props.chapters.length) {
       const entry = planFor(next);
-      if (entry) ensureSegment(next, 0, gen, entry);
+      if (entry) ensureFullChapter(next, gen, entry);
     }
     const previous = current - 1;
     if (previous >= 0) {
       const entry = planFor(previous);
       if (entry) {
         const last = Math.max(0, entry.plan.segments.length - 1);
-        ensureSegment(previous, last, gen, entry);
+        ensureFullChapter(previous, gen, entry, last);
       }
     }
     if (current + 2 < props.chapters.length) props.source.ensure(current + 2);
