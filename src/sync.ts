@@ -632,6 +632,9 @@ export async function downloadBookContent(book: BookMeta, config: SyncConfig): P
   if (hash !== book.hash) throw new Error("云端文件不完整，请稍后再试");
   const content = unpackBook(bytes);
   if (!content) throw new Error("云端文件读不出来");
+  // Keep metadata edited on the shelf after the content arrives.
+  if (book.title.trim()) content.title = book.title;
+  content.author = book.author;
   await saveBook(book.id, content);
   return content;
 }

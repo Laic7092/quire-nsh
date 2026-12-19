@@ -14,7 +14,7 @@ import {
   View,
   type HeaderItem,
 } from "nsh";
-import { Input, Tab, Tabs, TextView } from "nsh/base";
+import { Input, TextView } from "nsh/base";
 import checkIcon from "./icons/check.svg";
 import closeIcon from "./icons/close.svg";
 import globeIcon from "./icons/globe.svg";
@@ -98,6 +98,35 @@ function ToggleChip(props: {
       <Text
         class="text-xs font-medium"
         style={{ color: props.selected ? token("primary-foreground") : token("foreground") }}
+      >
+        {props.label}
+      </Text>
+    </View>
+  );
+}
+
+function ModeTab(props: {
+  label: string;
+  selected: boolean;
+  onPress: () => void;
+  testID: string;
+}) {
+  return (
+    <View
+      testID={props.testID}
+      role="button"
+      accessibilityLabel={props.label}
+      accessibilityState={{ selected: props.selected }}
+      onPress={props.onPress}
+      class="active:opacity-60"
+      style={{ paddingHorizontal: 10, paddingVertical: 5 }}
+    >
+      <Text
+        class="text-sm"
+        style={{
+          color: props.selected ? token("primary") : token("muted-foreground"),
+          fontWeight: props.selected ? "600" : "500",
+        }}
       >
         {props.label}
       </Text>
@@ -574,207 +603,177 @@ export function DiscoverPage(props: DiscoverPageProps) {
       <View class="flex-1 bg-background" testID="discover-page">
         <Scroll class="flex-1" keyboardDismissMode="interactive">
         <View
-          class="gap-2 bg-background px-4 pb-2 pt-2"
+          class="gap-2 bg-background px-4 pb-2 pt-1"
           style={{ position: "sticky", top: insets().top, zIndex: 10 }}
         >
-          <Tabs
-            orientation="horizontal"
-            class="flex-row rounded-xl border border-border bg-muted p-1"
-            indicatorClass="inset-y-1 rounded-lg bg-card"
-            accessibilityLabel="发现方式"
-          >
-            <Tab
+          <View class="flex-row items-center gap-1" accessibilityLabel="发现方式">
+            <ModeTab
               testID="discover-mode-search"
+              label="搜索"
               selected={mode() === "search"}
               onPress={() => switchMode("search")}
-              class="flex-1 items-center justify-center rounded-lg py-1.5"
-            >
-              <Text class="text-sm font-medium text-foreground">搜索</Text>
-            </Tab>
-            <Tab
+            />
+            <ModeTab
               testID="discover-mode-explore"
+              label="发现"
               selected={mode() === "explore"}
               onPress={() => switchMode("explore")}
-              class="flex-1 items-center justify-center rounded-lg py-1.5"
-            >
-              <Text class="text-sm font-medium text-foreground">发现</Text>
-            </Tab>
-            <Tab
+            />
+            <ModeTab
               testID="discover-mode-rss"
+              label="订阅"
               selected={mode() === "rss"}
               onPress={() => switchMode("rss")}
-              class="flex-1 items-center justify-center rounded-lg py-1.5"
-            >
-              <Text class="text-sm font-medium text-foreground">订阅</Text>
-            </Tab>
-          </Tabs>
+            />
+          </View>
 
           <If when={mode() === "search"}>
-            <View class="gap-2">
+            <View
+              role="search"
+              class="flex-row items-center gap-1.5 rounded-xl bg-muted pl-2.5 pr-2"
+              style={{ minHeight: 42 }}
+            >
               <View
-                role="search"
-                class="flex-row items-center gap-1.5 rounded-xl bg-muted pl-2.5 pr-2"
-                style={{ minHeight: 40 }}
+                testID="discover-search-submit"
+                role="button"
+                accessibilityLabel="搜索"
+                disabled={!available}
+                onPress={() => void search()}
+                hitSlop={8}
+                class="items-center justify-center rounded-full p-1.5 active:opacity-60 disabled:opacity-40"
               >
-                <View
-                  testID="discover-search-submit"
-                  role="button"
-                  accessibilityLabel="搜索"
-                  disabled={!available}
-                  onPress={() => void search()}
-                  hitSlop={8}
-                  class="items-center justify-center rounded-full p-1.5 active:opacity-60 disabled:opacity-40"
-                >
+                <Image
+                  src={searchIcon}
+                  accessibilityElementsHidden
+                  style={{ width: 17, height: 17, tintColor: token("muted-foreground") }}
+                  fadeDuration={0}
+                />
+              </View>
+              <Input
+                testID="discover-search-input"
+                value={query()}
+                placeholder="搜索书名或作者"
+                returnKeyType="search"
+                onChange={(event) => query.set(event.value)}
+                onSubmit={() => void search()}
+                class="flex-1 bg-transparent py-2 text-sm text-foreground"
+              />
+              <View
+                testID="discover-exact"
+                role="button"
+                accessibilityLabel="精确匹配"
+                accessibilityState={{ checked: exactOnly() }}
+                onPress={() => exactOnly.set(!exactOnly())}
+                hitSlop={6}
+                class="flex-row items-center gap-1 rounded-full active:opacity-60"
+                style={{
+                  paddingHorizontal: 8,
+                  paddingVertical: 4,
+                  borderWidth: exactOnly() ? 0 : 1,
+                  borderColor: token("border"),
+                  backgroundColor: exactOnly() ? token("primary") : "transparent",
+                }}
+              >
+                <If when={exactOnly()}>
                   <Image
-                    src={searchIcon}
+                    src={checkIcon}
                     accessibilityElementsHidden
-                    style={{ width: 17, height: 17, tintColor: token("muted-foreground") }}
+                    style={{ width: 11, height: 11, tintColor: token("primary-foreground") }}
                     fadeDuration={0}
                   />
-                </View>
-                <Input
-                  testID="discover-search-input"
-                  value={query()}
-                  placeholder="搜索书名或作者"
-                  returnKeyType="search"
-                  onChange={(event) => query.set(event.value)}
-                  onSubmit={() => void search()}
-                  class="flex-1 bg-transparent py-2 text-sm text-foreground"
-                />
-                <If when={searching()}>
-                  <IconButton
-                    testID="discover-search-stop"
-                    icon={stopIcon}
-                    label={stopped() ? "正在停止" : "停止搜索"}
-                    size={30}
-                    iconSize={15}
-                    tone="muted"
-                    surface={{ backgroundColor: "transparent" }}
-                    hitSlop={4}
-                    disabled={stopped()}
-                    onPress={stopSearch}
-                  />
                 </If>
-              </View>
-              <View class="flex-row items-center justify-between gap-3 px-1">
-                <View
-                  testID="discover-exact"
-                  role="button"
-                  accessibilityLabel="精确匹配"
-                  accessibilityState={{ checked: exactOnly() }}
-                  onPress={() => exactOnly.set(!exactOnly())}
-                  hitSlop={6}
-                  class="flex-row items-center gap-1.5 active:opacity-60"
-                >
-                  <View
-                    class="items-center justify-center rounded-md border"
-                    style={{
-                      width: 18,
-                      height: 18,
-                      borderColor: exactOnly() ? token("primary") : token("border"),
-                      backgroundColor: exactOnly() ? token("primary") : "transparent",
-                    }}
-                  >
-                    <If when={exactOnly()}>
-                      <Image
-                        src={checkIcon}
-                        accessibilityElementsHidden
-                        style={{ width: 12, height: 12, tintColor: token("primary-foreground") }}
-                        fadeDuration={0}
-                      />
-                    </If>
-                  </View>
-                  <Text class="text-sm text-foreground">精确匹配</Text>
-                </View>
                 <Text
-                  testID="discover-search-note"
-                  class="flex-1 text-right text-xs text-muted-foreground"
-                  style={{ numberOfLines: 1 }}
+                  class="text-xs font-medium"
+                  style={{
+                    color: exactOnly() ? token("primary-foreground") : token("muted-foreground"),
+                  }}
                 >
-                  {available
-                    ? searchNote() || `${sources().filter((s) => s.enabled).length} 个书源已启用`
-                    : "当前平台暂不支持书源引擎"}
+                  精确
                 </Text>
               </View>
+              <If when={searching()}>
+                <IconButton
+                  testID="discover-search-stop"
+                  icon={stopIcon}
+                  label={stopped() ? "正在停止" : "停止搜索"}
+                  size={30}
+                  iconSize={15}
+                  tone="muted"
+                  surface={{ backgroundColor: "transparent" }}
+                  hitSlop={4}
+                  disabled={stopped()}
+                  onPress={stopSearch}
+                />
+              </If>
             </View>
           </If>
 
           <If when={mode() === "explore"}>
-            <View class="gap-2">
-              <View class="flex-row gap-2">
-                <PickerMenu
-                  testID="explore-source-menu"
-                  label="书源"
-                  value={exploreSourceId()}
-                  options={exploreSources().map((source) => ({
-                    id: source.id,
-                    label: source.name,
-                  }))}
-                  placeholder="没有可用书源"
-                  disabled={exploreSources().length === 0}
-                  onChange={(id) => {
-                    const source = exploreSources().find((item) => item.id === id);
-                    if (source) selectExploreSource(source);
-                  }}
-                />
-                <PickerMenu
-                  testID="explore-category-menu"
-                  label="分类"
-                  value={exploreCategoryUrl()}
-                  options={exploreCategories().map((category) => ({
-                    id: category.url,
-                    label: category.title,
-                  }))}
-                  placeholder="暂无分类"
-                  disabled={exploreCategories().length === 0}
-                  onChange={(url) => {
-                    const category = exploreCategories().find((item) => item.url === url);
-                    if (category) selectExploreCategory(category);
-                  }}
-                />
-              </View>
-              <Text testID="discover-explore-note" class="text-xs text-muted-foreground">
-                {exploreNote() || "选择书源和分类后查看推荐书籍"}
-              </Text>
+            <View class="flex-row gap-2">
+              <PickerMenu
+                testID="explore-source-menu"
+                label="书源"
+                value={exploreSourceId()}
+                options={exploreSources().map((source) => ({
+                  id: source.id,
+                  label: source.name,
+                }))}
+                placeholder="没有可用书源"
+                disabled={exploreSources().length === 0}
+                onChange={(id) => {
+                  const source = exploreSources().find((item) => item.id === id);
+                  if (source) selectExploreSource(source);
+                }}
+              />
+              <PickerMenu
+                testID="explore-category-menu"
+                label="分类"
+                value={exploreCategoryUrl()}
+                options={exploreCategories().map((category) => ({
+                  id: category.url,
+                  label: category.title,
+                }))}
+                placeholder="暂无分类"
+                disabled={exploreCategories().length === 0}
+                onChange={(url) => {
+                  const category = exploreCategories().find((item) => item.url === url);
+                  if (category) selectExploreCategory(category);
+                }}
+              />
             </View>
           </If>
 
           <If when={mode() === "rss"}>
-            <View class="gap-2">
-              <View class="flex-row gap-2">
-                <PickerMenu
-                  testID="rss-source-menu"
-                  label="订阅源"
-                  value={rssSourceId()}
-                  options={activeRss().map((source) => ({
-                    id: source.id,
-                    label: source.name,
-                  }))}
-                  placeholder={rssSources().length === 0 ? "暂无订阅源" : "没有启用"}
-                  disabled={activeRss().length === 0}
-                  onChange={(id) => {
-                    const source = activeRss().find((item) => item.id === id);
-                    if (source) selectRssSource(source);
-                  }}
-                />
-                <PickerMenu
-                  testID="rss-sort-menu"
-                  label="分类"
-                  value={rssSortUrl() === "" ? "__all__" : rssSortUrl()}
-                  options={[
-                    { id: "__all__", label: "全部" },
-                    ...rssCategories().map((category) => ({
-                      id: category.url,
-                      label: category.title,
-                    })),
-                  ]}
-                  disabled={rssSource() === null}
-                  onChange={(id) => selectRssSort(id === "__all__" ? "" : id)}
-                />
-              </View>
-              <Text testID="discover-rss-note" class="text-xs text-muted-foreground">
-                {rssNote() || "选择订阅源查看文章"}
-              </Text>
+            <View class="flex-row gap-2">
+              <PickerMenu
+                testID="rss-source-menu"
+                label="订阅源"
+                value={rssSourceId()}
+                options={activeRss().map((source) => ({
+                  id: source.id,
+                  label: source.name,
+                }))}
+                placeholder={rssSources().length === 0 ? "暂无订阅源" : "没有启用"}
+                disabled={activeRss().length === 0}
+                onChange={(id) => {
+                  const source = activeRss().find((item) => item.id === id);
+                  if (source) selectRssSource(source);
+                }}
+              />
+              <PickerMenu
+                testID="rss-sort-menu"
+                label="分类"
+                value={rssSortUrl() === "" ? "__all__" : rssSortUrl()}
+                options={[
+                  { id: "__all__", label: "全部" },
+                  ...rssCategories().map((category) => ({
+                    id: category.url,
+                    label: category.title,
+                  })),
+                ]}
+                disabled={rssSource() === null}
+                onChange={(id) => selectRssSort(id === "__all__" ? "" : id)}
+              />
             </View>
           </If>
         </View>
@@ -788,6 +787,19 @@ export function DiscoverPage(props: DiscoverPageProps) {
             keyExtractor={(hit, index) => `${hit.sourceId}:${hit.bookUrl}:${index}`}
             contentStyle={{ paddingHorizontal: 16, paddingBottom: 32, gap: 8 }}
             separator={<View style={{ height: 8 }} />}
+            header={
+              <If when={hits().length > 0 && searchNote().length > 0}>
+                <View class="px-1 pb-2 pt-1">
+                  <Text
+                    testID="discover-search-note"
+                    class="text-xs text-muted-foreground"
+                    style={{ numberOfLines: 1 }}
+                  >
+                    {searchNote()}
+                  </Text>
+                </View>
+              </If>
+            }
             footer={
               <If when={hits().length > 0 && exactOnly() && visibleHits().length === 0}>
                 <EmptyState
@@ -802,9 +814,12 @@ export function DiscoverPage(props: DiscoverPageProps) {
                 testID="discover-empty"
                 style={{ paddingVertical: 40 }}
                 note={
-                  sources().length === 0
-                    ? "还没有书源，点右上角加号导入"
-                    : "搜索后会在这里列出结果"
+                  !available
+                    ? "当前平台暂不支持书源引擎"
+                    : searchNote() ||
+                      (sources().length === 0
+                        ? "还没有书源，点右上角加号导入"
+                        : "搜索后会在这里列出结果")
                 }
               />
             }
@@ -829,6 +844,19 @@ export function DiscoverPage(props: DiscoverPageProps) {
             contentStyle={{ paddingHorizontal: 16, paddingBottom: 32, gap: 8 }}
             onLoadMore={loadMoreExplore}
             separator={<View style={{ height: 8 }} />}
+            header={
+              <If when={exploreHits().length > 0 && exploreNote().length > 0}>
+                <View class="px-1 pb-2 pt-1">
+                  <Text
+                    testID="discover-explore-note"
+                    class="text-xs text-muted-foreground"
+                    style={{ numberOfLines: 1 }}
+                  >
+                    {exploreNote()}
+                  </Text>
+                </View>
+              </If>
+            }
             footer={
               <If when={exploreHits().length > 0}>
                 <View class="items-center py-3">
@@ -849,9 +877,10 @@ export function DiscoverPage(props: DiscoverPageProps) {
                 note={
                   exploreBusy()
                     ? "正在加载…"
-                    : exploreSources().length === 0
-                      ? "没有启用的书源带发现页"
-                      : "选择上面的分类加载书籍"
+                    : exploreNote() ||
+                      (exploreSources().length === 0
+                        ? "没有启用的书源带发现页"
+                        : "选择上面的分类加载书籍")
                 }
               />
             }
@@ -876,6 +905,19 @@ export function DiscoverPage(props: DiscoverPageProps) {
             contentStyle={{ paddingHorizontal: 16, paddingBottom: 32, gap: 8 }}
             onLoadMore={loadMoreRss}
             separator={<View style={{ height: 8 }} />}
+            header={
+              <If when={rssArticles().length > 0 && rssNote().length > 0}>
+                <View class="px-1 pb-2 pt-1">
+                  <Text
+                    testID="discover-rss-note"
+                    class="text-xs text-muted-foreground"
+                    style={{ numberOfLines: 1 }}
+                  >
+                    {rssNote()}
+                  </Text>
+                </View>
+              </If>
+            }
             footer={
               <If when={rssArticles().length > 0}>
                 <View class="items-center py-3">
@@ -896,9 +938,10 @@ export function DiscoverPage(props: DiscoverPageProps) {
                 note={
                   rssBusy()
                     ? "正在加载…"
-                    : rssSources().length === 0
-                      ? "还没有订阅源，可以在导入书源里一起导入"
-                      : "选择上面的订阅源加载文章"
+                    : rssNote() ||
+                      (rssSources().length === 0
+                        ? "还没有订阅源，可以在导入书源里一起导入"
+                        : "选择上面的订阅源加载文章")
                 }
               />
             }

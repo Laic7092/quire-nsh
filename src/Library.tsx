@@ -13,8 +13,9 @@ import syncIcon from "./icons/sync.svg";
 import { sortShelfBooks } from "./shelf";
 import { loadCover } from "./store";
 import { hasCloudCopy } from "./sync";
-import { COVER_SHADOW, COVER_TITLE_COLOR, coverColor, formatPercent } from "./theme";
+import { COVER_SHADOW, coverColor, formatPercent } from "./theme";
 import type { BookMeta, ShelfLayout, ShelfView } from "./types";
+import { CoverFallback } from "./ui/CoverFallback";
 import { EmptyState } from "./ui/EmptyState";
 import { IconButton } from "./ui/IconButton";
 import { Page } from "./ui/Page";
@@ -28,6 +29,7 @@ export interface LibraryProps {
   onImport: () => void;
   onSync: () => void;
   onDelete: (book: BookMeta) => void;
+  onEdit: (book: BookMeta) => void;
   onBackup: (book: BookMeta) => void;
   onRelease: (book: BookMeta) => void;
   /** Files dropped on the shelf (a desktop drag, an iPad drag from Files). */
@@ -37,6 +39,7 @@ export interface LibraryProps {
 interface ShelfActions {
   onOpen: (book: BookMeta) => void;
   onDelete: (book: BookMeta) => void;
+  onEdit: (book: BookMeta) => void;
   onBackup: (book: BookMeta) => void;
   onRelease: (book: BookMeta) => void;
 }
@@ -72,6 +75,7 @@ function menuItems(book: BookMeta) {
       : book.local !== false && hasCloudCopy(book)
         ? [{ id: "release", label: "释放本机内容" }]
         : []),
+    { id: "edit", label: "编辑图书信息" },
     { id: "delete", label: "删除", icon: "trash", destructive: true },
   ];
 }
@@ -79,6 +83,7 @@ function menuItems(book: BookMeta) {
 function handleMenuSelect(id: string, book: BookMeta, props: ShelfActions) {
   if (id === "backup") props.onBackup(book);
   else if (id === "release") props.onRelease(book);
+  else if (id === "edit") props.onEdit(book);
   else if (id === "delete") props.onDelete(book);
 }
 
@@ -277,46 +282,26 @@ function DisplayMenu(props: { view: Accessor<ShelfView>; onChange: (view: ShelfV
   );
 }
 
-function CloudMark(props: { book: BookMeta }) {
-  const cloud = hasCloudCopy(props.book);
+function CloudMark(props: { book: Accessor<BookMeta> }) {
   return (
     <View
-      testID={`book-state-${props.book.id}`}
-      accessibilityLabel={bookState(props.book)}
+      testID={`book-state-${props.book().id}`}
+      accessibilityLabel={bookState(props.book())}
       role="image"
       class="items-center justify-center"
       style={{ width: 18, height: 18 }}
     >
       <Image
-        src={cloud ? cloudIcon : cloudOffIcon}
+        src={hasCloudCopy(props.book()) ? cloudIcon : cloudOffIcon}
         accessibilityElementsHidden
         fadeDuration={0}
         style={{
           width: 13,
           height: 13,
           tintColor: token("muted-foreground"),
-          opacity: cloud ? 1 : 0.45,
+          opacity: hasCloudCopy(props.book()) ? 1 : 0.45,
         }}
       />
-    </View>
-  );
-}
-
-function CoverFallback(props: { book: BookMeta; titleSize: number; pad: number }) {
-  return (
-    <View class="items-center justify-center" style={{ width: "100%", height: "100%", padding: props.pad }}>
-      <Text
-        style={{
-          fontSize: props.titleSize,
-          lineHeight: Math.round(props.titleSize * 1.25),
-          fontWeight: "600",
-          color: COVER_TITLE_COLOR,
-          textAlign: "center",
-          numberOfLines: 3,
-        }}
-      >
-        {props.book.title}
-      </Text>
     </View>
   );
 }
@@ -343,65 +328,66 @@ function BookMenuItems(props: { book: Accessor<BookMeta>; actions: ShelfActions 
 
 function BookTile(props: BookCellProps) {
   const cover = () => props.covers()[props.book().id];
-  const width = props.coverWidth;
-  const height = props.coverHeight;
+  const width = () => props.coverWidth;
+  const height = () => props.coverHeight;
   return (
     <View
       class="items-center"
       style={{ width: "100%", paddingHorizontal: 8, paddingVertical: 8, gap: 6 }}
     >
-      <View class="w-full items-center justify-center" style={{ height }}>
-        <ContextMenu
-          items={menuItems(props.book())}
-          onSelect={(event) => handleMenuSelect(event.id, props.book(), props)}
-          popupClass={BOOK_MENU_POPUP}
-          trigger={
-            <View
-              testID={`book-${props.book().id}`}
-              role="button"
-              accessibilityLabel={`打开《${props.book().title}》`}
-              onPress={() => props.onOpen(props.book())}
-              class="items-center justify-center active:opacity-75"
-              style={{ width, height, overflow: "hidden", borderRadius: 8 }}
-            >
-              <If
-                when={cover()}
-                else={
-                  <View
-                    class="items-center justify-center overflow-hidden"
-                    style={{
-                      width,
-                      height,
-                      backgroundColor: coverColor(props.book().title),
-                      borderRadius: 8,
-                      boxShadow: [COVER_SHADOW],
-                    }}
-                  >
-                    <CoverFallback book={props.book()} titleSize={props.titleSize} pad={props.pad} />
-                  </View>
-                }
+      <View class="w-full items-center justify-center" style={{ height: height() }}>
+        <View style={{ width: width(), height: height(), borderRadius: 8, boxShadow: COVER_SHADOW }}>
+          <ContextMenu
+            items={menuItems(props.book())}
+            onSelect={(event) => handleMenuSelect(event.id, props.book(), props)}
+            popupClass={BOOK_MENU_POPUP}
+            trigger={
+              <View
+                testID={`book-${props.book().id}`}
+                role="button"
+                accessibilityLabel={`打开《${props.book().title}》`}
+                onPress={() => props.onOpen(props.book())}
+                class="items-center justify-center active:opacity-75"
+                style={{ width: "100%", height: "100%", overflow: "hidden", borderRadius: 8 }}
               >
-                {(src) => (
-                  <Image
-                    testID={`cover-${props.book().id}`}
-                    src={src()}
-                    fadeDuration={0}
-                    style={{
-                      width,
-                      height,
-                      objectFit: "contain",
-                      objectPosition: "center bottom",
-                    }}
-                  />
-                )}
-              </If>
-            </View>
-          }
-        >
-          <BookMenuItems book={props.book} actions={props} />
-        </ContextMenu>
+                <If
+                  when={cover()}
+                  else={
+                    <View
+                      class="items-center justify-center overflow-hidden"
+                      style={{
+                        width: "100%",
+                        height: "100%",
+                        backgroundColor: coverColor(props.book().title),
+                        borderRadius: 8,
+                      }}
+                    >
+                      <CoverFallback title={props.book().title} titleSize={props.titleSize} pad={props.pad} />
+                    </View>
+                  }
+                >
+                  {(src) => (
+                    <Image
+                      testID={`cover-${props.book().id}`}
+                      src={src()}
+                      fadeDuration={0}
+                      style={{
+                        width: "100%",
+                        height: "100%",
+                        objectFit: "contain",
+                        objectPosition: "center bottom",
+                      }}
+                    />
+                  )}
+                </If>
+              </View>
+            }
+          >
+            <BookMenuItems book={props.book} actions={props} />
+          </ContextMenu>
+        </View>
       </View>
-      <View class="flex-row items-center" style={{ width, gap: 5 }}>
+      <View class="flex-row items-center" style={{ width: width(), gap: 5 }}>
         <Text
           class="flex-1 text-xs"
           style={{
@@ -411,7 +397,7 @@ function BookTile(props: BookCellProps) {
         >
           {isMissing(props.book()) ? "未备份到云端" : formatPercent(props.book().percent)}
         </Text>
-        <CloudMark book={props.book()} />
+        <CloudMark book={props.book} />
       </View>
     </View>
   );
@@ -434,29 +420,30 @@ function BookRow(props: BookCellProps) {
           class="w-full flex-row items-center active:opacity-75"
           style={{ gap: 12, paddingVertical: 9, paddingHorizontal: 20 }}
         >
-          <View
-            class="items-center justify-center overflow-hidden"
-            style={{
-              width: 44,
-              height: rowCoverHeight,
-              backgroundColor: cover() ? "transparent" : coverColor(props.book().title),
-              borderRadius: 8,
-              boxShadow: cover() ? [] : [COVER_SHADOW],
-            }}
-          >
-            <If
-              when={cover()}
-              else={<CoverFallback book={props.book()} titleSize={9} pad={3} />}
+          <View style={{ width: 44, height: rowCoverHeight, borderRadius: 8, boxShadow: COVER_SHADOW }}>
+            <View
+              class="items-center justify-center overflow-hidden"
+              style={{
+                width: "100%",
+                height: "100%",
+                backgroundColor: cover() ? "transparent" : coverColor(props.book().title),
+                borderRadius: 8,
+              }}
             >
-              {(src) => (
-                <Image
-                  testID={`cover-${props.book().id}`}
-                  src={src()}
-                  fadeDuration={0}
-                  style={{ width: "100%", height: "100%", objectFit: "contain" }}
-                />
-              )}
-            </If>
+              <If
+                when={cover()}
+                else={<CoverFallback title={props.book().title} titleSize={9} pad={3} />}
+              >
+                {(src) => (
+                  <Image
+                    testID={`cover-${props.book().id}`}
+                    src={src()}
+                    fadeDuration={0}
+                    style={{ width: "100%", height: "100%", objectFit: "contain" }}
+                  />
+                )}
+              </If>
+            </View>
           </View>
           <View class="flex-1" style={{ gap: 6 }}>
             <View style={{ gap: 2 }}>
@@ -477,7 +464,7 @@ function BookRow(props: BookCellProps) {
               {formatPercent(props.book().percent)}
             </Text>
           </View>
-          <CloudMark book={props.book()} />
+          <CloudMark book={props.book} />
         </View>
       }
     >
@@ -488,22 +475,52 @@ function BookRow(props: BookCellProps) {
 
 export function Library(props: LibraryProps) {
   const covers = signal<Record<string, string>>({});
-  const loading = new Set<string>();
+  // The cover key each id was last loaded for, so an edited or removed cover
+  // reloads instead of keeping the old image.
+  const loadedKeys = new Map<string, string>();
+
+  function coverKey(book: BookMeta): string {
+    return book.online?.coverUrl || book.cover?.key || "";
+  }
+
+  function clearCover(id: string) {
+    const current = covers();
+    if (current[id] === undefined) return;
+    const next = { ...current };
+    delete next[id];
+    covers.set(next);
+  }
 
   function ensureCover(book: BookMeta) {
-    if (!book.cover || covers()[book.id] !== undefined || loading.has(book.id)) return;
-    loading.add(book.id);
+    const key = coverKey(book);
+    if (!key) {
+      loadedKeys.delete(book.id);
+      clearCover(book.id);
+      return;
+    }
+    if (loadedKeys.get(book.id) === key) return;
+    loadedKeys.set(book.id, key);
+    clearCover(book.id);
     void loadCover(book.id)
       .then((url) => {
+        if (loadedKeys.get(book.id) !== key) return;
         if (url) covers.set({ ...covers(), [book.id]: url });
       })
-      .finally(() => loading.delete(book.id));
+      .catch(() => {});
   }
 
   // The first screenful is what a reader sees: warm those covers now, the
-  // rest as their cells come into view.
+  // rest as their cells come into view. A changed cover key refreshes even
+  // outside the first screenful.
   effect(() => {
-    const ordered = sortShelfBooks(props.books(), props.view().sort);
+    const all = props.books();
+    for (const book of all) {
+      const key = coverKey(book);
+      if (loadedKeys.has(book.id) && loadedKeys.get(book.id) !== key) {
+        ensureCover(book);
+      }
+    }
+    const ordered = sortShelfBooks(all, props.view().sort);
     for (const book of ordered.slice(0, 12)) ensureCover(book);
   });
 
@@ -524,6 +541,17 @@ export function Library(props: LibraryProps) {
   const tilePad = computed(() => Math.max(3, Math.min(12, tileCoverWidth() * 0.07)));
 
   const ordered = computed(() => sortShelfBooks(props.books(), props.view().sort));
+  // One List for both layouts: switching a mounted List's columns breaks on
+  // iOS, and replacing it loses the safe-area inset. Grid rows are grouped
+  // here instead, so the list keeps one column and just swaps its row body.
+  const rows = computed(() => {
+    const list = ordered();
+    if (props.view().layout === "list") return list.map((book) => [book]);
+    const perRow = columns();
+    const grouped: BookMeta[][] = [];
+    for (let i = 0; i < list.length; i += perRow) grouped.push(list.slice(i, i + perRow));
+    return grouped;
+  });
   const count = computed(() => props.books().length);
   const readCount = computed(() => props.books().filter((book) => book.percent > 0).length);
   const summary = computed(() =>
@@ -533,6 +561,7 @@ export function Library(props: LibraryProps) {
   const actions = (): ShelfActions => ({
     onOpen: props.onOpen,
     onDelete: props.onDelete,
+    onEdit: props.onEdit,
     onBackup: props.onBackup,
     onRelease: props.onRelease,
   });
@@ -600,9 +629,9 @@ export function Library(props: LibraryProps) {
           keyboardDismissMode="interactive"
           class="flex-1"
           testID={props.view().layout === "list" ? "library-list" : "library-grid"}
-          each={ordered()}
-          keyExtractor={(book) => book.id}
-          numColumns={props.view().layout === "list" ? 1 : columns()}
+          each={rows()}
+          keyExtractor={(row) => row[0].id}
+          numColumns={1}
           estimatedItemSize={
             props.view().layout === "list" ? 82 : Math.round(tileCoverHeight() + 48)
           }
@@ -643,26 +672,34 @@ export function Library(props: LibraryProps) {
             />
           }
           onViewableItemsChange={(info) => {
-            for (const token of info.viewableItems) ensureCover(token.item);
+            for (const token of info.viewableItems) for (const book of token.item) ensureCover(book);
           }}
         >
-          {(book) => (
+          {(row) => (
             <If
               when={props.view().layout === "list"}
               else={
-                <BookTile
-                  book={book}
-                  covers={covers}
-                  titleSize={tileTitleSize()}
-                  pad={tilePad()}
-                  coverWidth={tileCoverWidth()}
-                  coverHeight={tileCoverHeight()}
-                  {...actions()}
-                />
+                <View class="flex-row" style={{ width: "100%" }}>
+                  <Each of={row()} key={(book) => book.id}>
+                    {(book) => (
+                      <View style={{ width: `${100 / columns()}%` }}>
+                        <BookTile
+                          book={book}
+                          covers={covers}
+                          titleSize={tileTitleSize()}
+                          pad={tilePad()}
+                          coverWidth={tileCoverWidth()}
+                          coverHeight={tileCoverHeight()}
+                          {...actions()}
+                        />
+                      </View>
+                    )}
+                  </Each>
+                </View>
               }
             >
               <BookRow
-                book={book}
+                book={() => row()[0]}
                 covers={covers}
                 titleSize={9}
                 pad={3}

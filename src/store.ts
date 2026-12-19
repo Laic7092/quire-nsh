@@ -225,7 +225,6 @@ export async function loadBook(id: string): Promise<BookText | null> {
 /** A book's cover as a data URL, or null when it has none. */
 export async function loadCover(id: string): Promise<string | null> {
   const book = open.get(id) ?? (await loadBook(id));
-  if (book?.online?.coverUrl) return book.online.coverUrl;
   if (book?.cover) {
     const cacheKey = `${id}:${book.cover.key}`;
     let url = images.get(cacheKey);
@@ -235,6 +234,7 @@ export async function loadCover(id: string): Promise<string | null> {
     }
     if (url) return url;
   }
+  if (book?.online?.coverUrl) return book.online.coverUrl;
   // A cloud book has no content here yet: its cover came down on its own.
   return (await Storage.getItem(COVER_CACHE_PREFIX + id)) || null;
 }
@@ -547,15 +547,128 @@ export async function readCoverBytes(
   const old = legacy.get(id);
   if (old?.cover) return { mime: old.cover.mime, bytes: old.cover.data };
   const book = open.get(id);
-  if (!book?.cover) return null;
-  const bytes = await readImageBytes(id, book.cover.key, book.cover.mime);
-  if (!bytes) return null;
-  return { mime: book.cover.mime, bytes };
+  if (book?.cover) {
+    const bytes = await readImageBytes(id, book.cover.key, book.cover.mime);
+    if (bytes) return { mime: book.cover.mime, bytes };
+  }
+  // A cloud-only book may have a cover edited here, kept only in the cache.
+  const cached = await Storage.getItem(COVER_CACHE_PREFIX + id);
+  if (cached?.startsWith("data:")) {
+    const comma = cached.indexOf(",");
+    const semi = cached.indexOf(";");
+    if (comma > 0) {
+      const mime = semi > 5 && semi < comma ? cached.slice(5, semi) : "image/jpeg";
+      try {
+        return { mime, bytes: fromBase64(cached.slice(comma + 1)) };
+      } catch {
+        // malformed cache
+      }
+    }
+  }
+  return null;
 }
 
 /** Keeps a cloud book's cover on this device until its content is downloaded. */
 export async function saveCachedCover(id: string, mime: string, bytes: Uint8Array): Promise<void> {
   await Storage.setItem(COVER_CACHE_PREFIX + id, `data:${mime};base64,${toBase64(bytes)}`);
+}
+
+export interface BookMetadataEdit {
+  title: string;
+  author: string;
+  /** New cover bytes, null to remove the cover, absent to keep it. */
+  cover?: { mime: string; bytes: Uint8Array } | null;
+}
+
+export interface BookMetadataResult {
+  title: string;
+  author: string;
+  /** Absent when unchanged, null when removed, otherwise the cover to show. */
+  cover?: BookCover | null;
+  /** Updated online reference when editing the cover cleared its remote URL. */
+  online?: OnlineBookRef;
+}
+
+/** Updates a book's title, author and cover in both the shelf-facing meta and the content meta. */
+export async function updateBookMetadata(
+  id: string,
+  edit: BookMetadataEdit,
+): Promise<BookMetadataResult> {
+  await loadBook(id).catch(() => null);
+  const book = open.get(id);
+  const old = legacy.get(id);
+  const dir = bookDir(id);
+  const result: BookMetadataResult = { title: edit.title, author: edit.author };
+
+  if (edit.cover === null) {
+    result.cover = null;
+    await Storage.removeItem(COVER_CACHE_PREFIX + id).catch(() => {});
+    if (book) delete book.cover;
+    if (old) delete old.cover;
+  } else if (edit.cover) {
+    const key = `cover-${Date.now().toString(36)}`;
+    const cover: BookCover = { key, mime: edit.cover.mime };
+    result.cover = cover;
+    const dataUrl = `data:${edit.cover.mime};base64,${toBase64(edit.cover.bytes)}`;
+    images.set(`${id}:${key}`, dataUrl);
+    await saveCachedCover(id, edit.cover.mime, edit.cover.bytes);
+    if (dir) {
+      await mkdir(`${dir}/img`, { recursive: true });
+      await writeFile(`${dir}/img/${key}`, edit.cover.bytes);
+    } else {
+      await Storage.setItem(contentKey(id, `img.${key}`), dataUrl);
+    }
+    if (book) {
+      book.imageTypes[key] = edit.cover.mime;
+      book.cover = cover;
+    }
+    if (old) {
+      old.images = old.images ?? [];
+      old.images.push({ key, mime: edit.cover.mime, data: edit.cover.bytes });
+      old.cover = { key, mime: edit.cover.mime, data: edit.cover.bytes };
+    }
+  }
+
+  if (book) {
+    book.title = edit.title;
+    book.author = edit.author;
+    if (edit.cover !== undefined && book.online?.coverUrl) {
+      const { coverUrl: _drop, ...rest } = book.online;
+      book.online = rest;
+      result.online = rest;
+    }
+    const meta: StoredMeta = {
+      title: book.title,
+      author: book.author,
+      format: book.format,
+      toc: book.toc,
+      chapters: book.chapters.map((chapter) => ({
+        title: chapter.title,
+        ...(chapter.src ? { src: chapter.src } : {}),
+      })),
+      images: Object.entries(book.imageTypes).map(([key, mime]) => ({ key, mime })),
+      ...(book.cover ? { cover: { key: book.cover.key, mime: book.cover.mime } } : {}),
+      ...(book.online ? { online: book.online } : {}),
+    };
+    const metaJson = JSON.stringify(meta);
+    if (dir) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(`${dir}/meta.json`, metaJson);
+    } else {
+      await Storage.setItem(contentKey(id, "meta"), metaJson);
+    }
+  }
+
+  if (old) {
+    old.title = edit.title;
+    old.author = edit.author;
+    const legacyJson = JSON.stringify(old);
+    const oldPath = legacyPath(id);
+    if (oldPath) await writeFile(oldPath, legacyJson);
+    else await Storage.setItem(BOOK_PREFIX + id, legacyJson);
+  }
+
+  return result;
 }
 
 async function readImage(id: string, key: string, mime: string): Promise<string> {

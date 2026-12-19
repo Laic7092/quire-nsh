@@ -9,9 +9,10 @@ import { findDuplicateBook } from "../dedupe";
 import { fetchSourceDetail } from "../legado/search";
 import type { SourceDetail, SourceSearchHit } from "../legado/types";
 import { saveOnlineBook } from "../store";
-import { messageOf } from "../theme";
+import { COVER_SHADOW, coverColor, messageOf } from "../theme";
 import { htmlSummary } from "../text";
 import type { BookMeta } from "../types";
+import { CoverFallback } from "../ui/CoverFallback";
 import { IconButton } from "../ui/IconButton";
 import { glassSurface } from "../ui/surface";
 import { Page } from "../ui/Page";
@@ -135,15 +136,38 @@ export function BookDetailPage(props: {
           <If when={detail()}>
             <View class="gap-2">
               <View class="flex-row gap-3">
-                <If when={detail()?.book.coverUrl ?? props.hit.coverUrl ?? undefined}>
-                  {(src) => (
-                    <Image
-                      src={src()}
-                      fadeDuration={0}
-                      style={{ width: 68, height: 92, borderRadius: 8, objectFit: "cover" }}
-                    />
-                  )}
-                </If>
+                <View style={{ width: 68, height: 92, borderRadius: 8, boxShadow: COVER_SHADOW }}>
+                  <If
+                    when={detail()?.book.coverUrl ?? props.hit.coverUrl ?? undefined}
+                    else={
+                      <View
+                        class="items-center justify-center overflow-hidden"
+                        style={{
+                          width: "100%",
+                          height: "100%",
+                          borderRadius: 8,
+                          backgroundColor: coverColor(
+                            detail()?.book.name || props.hit.name || "书",
+                          ),
+                        }}
+                      >
+                        <CoverFallback
+                          title={detail()?.book.name || props.hit.name || "书"}
+                          titleSize={10}
+                          pad={6}
+                        />
+                      </View>
+                    }
+                  >
+                    {(src) => (
+                      <Image
+                        src={src()}
+                        fadeDuration={0}
+                        style={{ width: "100%", height: "100%", borderRadius: 8, objectFit: "cover" }}
+                      />
+                    )}
+                  </If>
+                </View>
                 <View class="flex-1 gap-1">
                   <Text class="text-sm text-muted-foreground">
                     {detail()?.book.author || props.hit.author || "佚名"}
