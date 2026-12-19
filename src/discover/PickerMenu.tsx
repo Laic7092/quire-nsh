@@ -27,8 +27,8 @@ export function PickerMenu(props: {
 
   const trigger = (
     <View
-      class="flex-row items-center gap-2 rounded-xl border border-border bg-card px-3"
-      style={{ height: 40, width: "100%" }}
+      class="flex-row items-center gap-1.5 rounded-lg bg-muted px-2.5"
+      style={{ height: 34, width: "100%" }}
     >
       <Text class="text-xs text-muted-foreground">{props.label}</Text>
       <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>

@@ -83,7 +83,11 @@ export const SOFT_CONTROL_SURFACE = "rgba(127, 127, 127, 0.12)";
 
 /** Paper-style title on a generated cover and its lift off the shelf. */
 export const COVER_TITLE_COLOR = "#f4efe6";
-export const COVER_SHADOW = { x: 0, y: 3, blur: 6, color: "#0000002e" };
+/** The shelf's covers lift off the page: a tight contact shadow plus a softer cast shadow. */
+export const COVER_SHADOW = [
+  { x: 0, y: 1, blur: 2, color: "#00000024" },
+  { x: 0, y: 4, blur: 10, color: "#00000030" },
+];
 
 export function formatPercent(percent: number): string {
   if (percent <= 0) return "未读";

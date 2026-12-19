@@ -9,6 +9,7 @@ import { BookDetailPage } from "./src/discover/BookDetailPage";
 import type { SourceSearchHit } from "./src/legado/types";
 import { pickImportBatch, readDroppedItems, readOpenedPaths } from "./src/importing";
 import { Library } from "./src/Library";
+import { BookEditSheet } from "./src/BookEditSheet";
 import { Reader } from "./src/Reader";
 import { StatsPage } from "./src/StatsPage";
 import { SyncPage } from "./src/SyncPage";
@@ -45,7 +46,9 @@ import {
   saveSettings,
   saveShelfView,
   deleteContent,
+  updateBookMetadata,
   DuplicateBookError,
+  type BookMetadataEdit,
 } from "./src/store";
 import {
   DEFAULT_SETTINGS,
@@ -141,6 +144,7 @@ function App() {
   const books = signal<BookMeta[]>([]);
   const settings = signal<ReaderSettings>({ ...DEFAULT_SETTINGS });
   const shelfView = signal<ShelfView>({ ...DEFAULT_SHELF_VIEW });
+  const editingBook = signal<BookMeta | null>(null);
   const readerState = signal<ReaderState | null>(null);
   const busy = signal<string | null>(null);
   const sync = signal<SyncStore>(defaultSyncStore());
@@ -463,6 +467,22 @@ function App() {
     void saveShelfView(next).catch((error) => reportError(messageOf(error)));
   }
 
+  async function handleSaveBookMeta(book: BookMeta, edit: BookMetadataEdit) {
+    const result = await updateBookMetadata(book.id, edit);
+    const list = books().map((item) => {
+      if (item.id !== book.id) return item;
+      const next: BookMeta = { ...item, title: result.title, author: result.author };
+      if (result.online !== undefined) next.online = result.online;
+      if ("cover" in result) {
+        if (result.cover) next.cover = result.cover;
+        else delete next.cover;
+      }
+      return next;
+    });
+    books.set(list);
+    await saveLibrary(list);
+  }
+
   async function handleSync() {
     if (syncBusy()) return;
     if (!syncSupported) {
@@ -621,6 +641,7 @@ function App() {
                         onImport={handleImport}
                         onSync={() => libraryNav.push({ name: "sync" })}
                         onDelete={requestDelete}
+                        onEdit={(book) => editingBook.set(book)}
                         onBackup={(book) => void handleBackup(book)}
                         onRelease={(book) => void handleRelease(book)}
                         onDrop={handleDrop}
@@ -720,6 +741,11 @@ function App() {
           <Text class="text-sm text-muted-foreground">{busyOverlay() ?? ""}</Text>
         </View>
       </CenterDialog>
+      <BookEditSheet
+        book={editingBook}
+        onClose={() => editingBook.set(null)}
+        onSave={handleSaveBookMeta}
+      />
     </View>
   );
 }
