@@ -2,6 +2,7 @@ import { computed, effect, Image, mount, platform, resource, signal, Text, token
 import { AlertDialog, createNavStack, NavStack, Tab, Tabs } from "nsh/base";
 import { Icon as TabBarIcon, TabBar, type TabBarItem } from "nsh/mobile";
 import { Application } from "nsh/desktop";
+import { TextMetricsBridge } from "quire-layout";
 import { CenterDialog } from "./src/ui/Overlay";
 import { Page } from "./src/ui/Page";
 import { DiscoverPage } from "./src/DiscoverPage";
@@ -585,6 +586,7 @@ function App() {
 
   return (
     <View class="flex-1 bg-background">
+      <TextMetricsBridge />
       <If when={boot()} else={<Splash />}>
         <View class="flex-1">
           <If when={!mobile && tabsVisible()}>

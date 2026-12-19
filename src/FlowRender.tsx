@@ -232,25 +232,24 @@ export function MeasureFlowText(props: {
   });
 
   return (
-    <View style={{ width: request.width }}>
-      <Text
-        class="w-full"
-        style={request.textStyle}
-        onLayout={(event) => {
-          if (event.bounds.size.height <= 0) return;
-          measuredHeight = event.bounds.size.height;
-          sawHeight = true;
-          emit();
-        }}
-        onTextLayout={(event) => {
-          reported = event.lines;
-          sawLines = true;
-          emit();
-        }}
-      >
-        {renderInline(request.nodes, props.palette, {})}
-      </Text>
-    </View>
+    <Text
+      style={{ ...request.textStyle, width: request.width }}
+      onLayout={(event) => {
+        if (event.bounds.size.height <= 0) return;
+        measuredHeight = event.bounds.size.height;
+        sawHeight = true;
+        emit();
+      }}
+      onTextLayout={(event) => {
+        reported = event.lines;
+        sawLines = true;
+        emit();
+      }}
+    >
+      {request.nodes.length === 0
+        ? request.plain
+        : renderInline(request.nodes, props.palette, {})}
+    </Text>
   );
 }
 
@@ -462,9 +461,85 @@ interface PageTextFragment {
   text: LayoutText;
   startLine: number;
   endLine: number;
+  startOffset?: number;
+  endOffset?: number;
+  lineY?: number;
 }
 
 function textFragmentsForPage(layout: FlowLayout, page: PagePlan): PageTextFragment[] {
+  if (page.nativePage && layout.nativeTextAt) {
+    const [firstBlock, firstLine, firstChar, lastBlock, lastEndLine, lastChar] =
+      page.nativePage;
+    const fragments: PageTextFragment[] = [];
+    if (firstBlock < 0 || lastBlock < 0) return fragments;
+    const add = (
+      block: number,
+      startLine: number,
+      endLine: number,
+      startOffset: number,
+      endOffset: number,
+      lineIndex: number,
+    ) => {
+      const text = layout.nativeTextAt!(block);
+      if (!text || endLine <= startLine) return;
+      const lineHeight =
+        text.nativeLineHeight ??
+        text.height / Math.max(1, text.nativeLineCount ?? 1);
+      fragments.push({
+        text,
+        startLine,
+        endLine,
+        startOffset,
+        endOffset,
+        lineY: lineIndex * lineHeight,
+      });
+    };
+    if (firstBlock === lastBlock) {
+      add(firstBlock, firstLine, lastEndLine, firstChar, lastChar, firstLine);
+      return fragments;
+    }
+    const first = layout.nativeTextAt(firstBlock);
+    if (first) {
+      add(
+        firstBlock,
+        firstLine,
+        first.nativeLineCount ?? firstLine + 1,
+        firstChar,
+        first.node.plain.length,
+        firstLine,
+      );
+    }
+    for (let block = firstBlock + 1; block < lastBlock; block += 1) {
+      const text = layout.nativeTextAt(block);
+      if (!text) continue;
+      add(
+        block,
+        0,
+        text.nativeLineCount ?? 0,
+        0,
+        text.node.plain.length,
+        0,
+      );
+    }
+    add(lastBlock, 0, lastEndLine, 0, lastChar, 0);
+    return fragments;
+  }
+  if (page.fragments && layout.nativeTextAt) {
+    const fragments: PageTextFragment[] = [];
+    for (const fragment of page.fragments) {
+      const text = layout.nativeTextAt(fragment.block);
+      if (!text) continue;
+      fragments.push({
+        text,
+        startLine: fragment.startLine,
+        endLine: fragment.endLine,
+        ...(fragment.start !== undefined ? { startOffset: fragment.start } : {}),
+        ...(fragment.end !== undefined ? { endOffset: fragment.end } : {}),
+        ...(fragment.lineY !== undefined ? { lineY: fragment.lineY } : {}),
+      });
+    }
+    return fragments;
+  }
   const spans = new Map<string, { start: number; end: number }>();
   const last = Math.min(page.endUnit, layout.units.length);
   for (let index = Math.max(0, page.firstUnit); index < last; index += 1) {
@@ -514,15 +589,21 @@ function PageTextView(props: {
   handlers: InlineHandlers;
 }) {
   const { text, startLine, endLine } = props.fragment;
-  const line = text.lines[startLine];
-  const top = text.y + (line?.y ?? 0) - props.pageStart;
+  const lineY =
+    props.fragment.lineY !== undefined
+      ? props.fragment.lineY
+      : (text.lines[startLine]?.y ?? 0);
+  const top = text.y + lineY - props.pageStart;
   const rootStyle = toTextStyle(
     text.style,
     props.palette,
     startLine === 0 ? maxIndent(text.style.textIndent, text.width) : 0,
   );
   if (text.hidden) rootStyle.visibility = "hidden";
-  const content = fragmentContent(text, startLine, endLine);
+  const content =
+    props.fragment.startOffset !== undefined && props.fragment.endOffset !== undefined
+      ? sliceInlineNodes(text.node.nodes, props.fragment.startOffset, props.fragment.endOffset)
+      : fragmentContent(text, startLine, endLine);
   const marker = startLine === 0 ? text.marker : undefined;
   return (
     <>

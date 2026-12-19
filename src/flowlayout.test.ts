@@ -199,6 +199,25 @@ test("media queries, :nth-child and @font-face aliases are understood", () => {
   expect(ps[0].style.color.toLowerCase()).toBe("red");
 });
 
+test("selector index preserves classes, ids, combinators, pseudos and variables", () => {
+  const html = `<style>
+    #book { --accent: #123456; }
+    #book .note { color: var(--accent); }
+    div p.lead.second { font-weight: 700; }
+    p:first-child::before { content: "★"; }
+    div p:nth-child(2) { font-style: italic; }
+    @media (max-width: 100px) { p { color: red; } }
+  </style><body id="book"><div><p class="lead second note">一</p><p class="note">二</p></div></body>`;
+  const { layout } = layoutOf(html, 300);
+  const texts = [...layout.texts.values()];
+  expect(texts[0].node.plain).toBe("★一");
+  expect(texts[0].style.color).toBe("#123456");
+  expect(texts[0].style.fontWeight).toBe(700);
+  expect(texts[1].node.plain).toBe("二");
+  expect(texts[1].style.color).toBe("#123456");
+  expect(texts[1].style.fontStyle).toBe("italic");
+});
+
 test("highlight annotations are painted as inline spans without changing layout", () => {
   const html = `<p>这是需要高亮的文字和别的。</p>`;
   const ann = [

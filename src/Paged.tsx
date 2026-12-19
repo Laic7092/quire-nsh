@@ -21,11 +21,9 @@ import {
   type ViewStyle,
 } from "nsh";
 import {
-  chapterDocument,
   contentFingerprint,
   fallbackChapterDocument,
   layoutChapterFlow,
-  type ChapterDocument,
 } from "./chapterFlow";
 import {
   paginateFlow,
@@ -45,6 +43,7 @@ import {
 } from "./flowSession";
 import { fontRevision } from "./fonts";
 import {
+  chapterHtml,
   clamp,
   lineHeightOf,
   placeFromJump,
@@ -57,7 +56,12 @@ import {
   type SearchTarget,
 } from "./reading";
 import {
-  annotationSignature,
+  locateFraction,
+  prepareChapterSegments,
+  prepareChapterSegmentsLazy,
+  type PreparedSegments,
+} from "./segments";
+import {
   type BookAnnotation,
   type SelectionInfo,
 } from "./annotations";
@@ -96,26 +100,85 @@ const HEADER_HEIGHT = 44;
 const FOOTER_HEIGHT = 50;
 /** Pages from the chapters around the current one stay in the list. */
 const KEEP_BEHIND = 6;
-interface ChapterLayout {
+/** Laid-out segments kept in the LRU cache (one chapter can hold many). */
+const SEGMENT_CACHE_SIZE = 96;
+/** Parsed segment plans kept per chapter; plans survive layout resets. */
+const PLAN_CACHE_SIZE = 12;
+/** Background prefetch window around the active segment, in segments. */
+const PREFETCH_AHEAD = 4;
+const PREFETCH_BEHIND = 2;
+/** Large TXT chapters split on demand instead of scanning the whole chapter. */
+const LAZY_TXT_THRESHOLD = 20000;
+
+interface PlanEntry {
+  raw: string;
+  contentKey: string;
+  plan: PreparedSegments;
+}
+
+interface SegmentLayout {
   key: string;
+  segment: number;
   layout: FlowLayout;
   pages: PagePlan[];
+  /** Stable page ids assigned when the segment is first laid out. */
+  ids: number[];
+}
+
+interface ChapterLayout {
+  chapter: number;
+  contentKey: string;
+  plan: PreparedSegments;
+  segmentCount: number;
+  segments: Map<number, SegmentLayout>;
+  complete: boolean;
 }
 
 interface PageEntry {
   id: number;
   chapter: number;
-  layout: ChapterLayout;
+  layout: SegmentLayout;
+  segmentIndex: number;
   pageIndex: number;
   page: PagePlan;
+  /** 1-based page number and total across the chapter's loaded segments. */
+  pageNumber: number;
+  pageTotal: number;
 }
 
-/** The page holding a search target's block and line, or -1 when unknown. */
-function pageIndexForTarget(layout: ChapterLayout, target: SearchTarget): number {
-  if (!target.blockId) return -1;
-  const y = yOfBlockOffset(layout.layout, target.blockId, target.blockOffset);
-  if (y === null) return -1;
-  return pageIndexAtY(layout.pages, y);
+interface SegmentRef {
+  chapter: number;
+  segment: number;
+}
+
+/** The contiguous loaded segment range containing `anchor`, if any. */
+function runAround(
+  layout: ChapterLayout,
+  anchor: number,
+): [number, number] | null {
+  if (!layout.segments.has(anchor)) return null;
+  let lo = anchor;
+  while (lo > 0 && layout.segments.has(lo - 1)) lo -= 1;
+  let hi = anchor;
+  while (hi < layout.segmentCount - 1 && layout.segments.has(hi + 1)) hi += 1;
+  return [lo, hi];
+}
+
+/** The contiguous loaded run ending at the chapter's last segment. */
+function runEndingAtLast(layout: ChapterLayout): [number, number] | null {
+  const last = layout.segmentCount - 1;
+  if (!layout.segments.has(last)) return null;
+  let lo = last;
+  while (lo > 0 && layout.segments.has(lo - 1)) lo -= 1;
+  return [lo, last];
+}
+
+/** The contiguous loaded run starting at the chapter's first segment. */
+function runStartingAtZero(layout: ChapterLayout): [number, number] | null {
+  if (!layout.segments.has(0)) return null;
+  let hi = 0;
+  while (hi < layout.segmentCount - 1 && layout.segments.has(hi + 1)) hi += 1;
+  return [0, hi];
 }
 
 export function PagedReader(props: PagedProps) {
@@ -199,11 +262,11 @@ export function PagedReader(props: PagedProps) {
   let generation = 0;
   let nextPageId = 1;
   const measurer = createFlowMeasurer();
-  const cache = new LayoutCache<ChapterLayout>(24);
+  const cache = new LayoutCache<SegmentLayout>(SEGMENT_CACHE_SIZE);
+  const chapterPlans = new Map<number, PlanEntry>();
   const imageSizes = new Map<string, ImageSize>();
   const activeLayouts = new Map<number, ChapterLayout>();
-  const pendingLayouts = new Map<number, string>();
-  const entryCache = new WeakMap<ChapterLayout, PageEntry[]>();
+  const pendingLayouts = new Map<string, string>();
   let rangeLo = -1;
   let rangeHi = -1;
   let restore: ReaderPlace | null = placeOf(
@@ -226,6 +289,9 @@ export function PagedReader(props: PagedProps) {
   let advance: 1 | -1 | 0 = 0;
   let interactionTimer: number | undefined;
   let scrollingTimer: number | undefined;
+  let prefetchTimer: number | undefined;
+  let backgroundKey: string | null = null;
+  let streamPrefetch = false;
   // While the finger is down (or a page-turn animation is running), both
   // pages on screen keep their own head and tail.
   let dragging = false;
@@ -239,17 +305,34 @@ export function PagedReader(props: PagedProps) {
     turning.set(false);
   }
 
-  function entriesFor(layout: ChapterLayout, index: number): PageEntry[] {
-    let list = entryCache.get(layout);
-    if (!list) {
-      list = layout.pages.map((page, pageIndex) => ({
-        id: nextPageId++,
-        chapter: index,
-        layout,
-        pageIndex,
-        page,
-      }));
-      entryCache.set(layout, list);
+  function entriesFor(
+    layout: ChapterLayout,
+    index: number,
+    lo: number,
+    hi: number,
+  ): PageEntry[] {
+    let total = 0;
+    for (let segment = lo; segment <= hi; segment += 1) {
+      total += layout.segments.get(segment)?.pages.length ?? 0;
+    }
+    const list: PageEntry[] = [];
+    let offset = 0;
+    for (let segment = lo; segment <= hi; segment += 1) {
+      const loaded = layout.segments.get(segment);
+      if (!loaded) continue;
+      for (let pageIndex = 0; pageIndex < loaded.pages.length; pageIndex += 1) {
+        list.push({
+          id: loaded.ids[pageIndex] ?? nextPageId++,
+          chapter: index,
+          layout: loaded,
+          segmentIndex: segment,
+          pageIndex,
+          page: loaded.pages[pageIndex],
+          pageNumber: offset + pageIndex + 1,
+          pageTotal: total,
+        });
+      }
+      offset += loaded.pages.length;
     }
     return list;
   }
@@ -263,6 +346,11 @@ export function PagedReader(props: PagedProps) {
     stopTurning();
     position.set(0);
     measurer.cancel();
+    if (prefetchTimer !== undefined) {
+      clearTimeout(prefetchTimer);
+      prefetchTimer = undefined;
+    }
+    backgroundKey = null;
     activeLayouts.clear();
     pendingLayouts.clear();
     rangeLo = -1;
@@ -275,15 +363,35 @@ export function PagedReader(props: PagedProps) {
     building.set(true);
   }
 
+  function fractionOfEntry(entry: PageEntry): number {
+    const layout = activeLayouts.get(entry.chapter);
+    if (!layout) {
+      const pages = Math.max(1, entry.layout.pages.length);
+      return pages > 1 ? entry.pageIndex / (pages - 1) : 0;
+    }
+    const plan = layout.plan;
+    const segChars = plan.segmentChars[entry.segmentIndex] ?? 0;
+    const totalChars = plan.totalChars;
+    const local =
+      entry.layout.pages.length > 1
+        ? entry.pageIndex / (entry.layout.pages.length - 1)
+        : 0;
+    if (totalChars <= 0) return local;
+    let before = 0;
+    for (let index = 0; index < entry.segmentIndex; index += 1) {
+      before += plan.segmentChars[index] ?? 0;
+    }
+    return clamp((before + local * segChars) / totalChars, 0, 1);
+  }
+
   function reportEntry(index: number, sendPosition = true) {
     const list = entries();
     if (list.length === 0) return;
     const entry = list[clamp(index, 0, list.length - 1)];
     if (!entry) return;
     if (entry.chapter !== chapter()) chapter.set(entry.chapter);
-    const total = Math.max(1, entry.layout.pages.length);
     if (!sendPosition) return;
-    const fraction = total > 1 ? entry.pageIndex / (total - 1) : 0;
+    const fraction = fractionOfEntry(entry);
     if (
       entry.chapter !== lastSentChapter ||
       Math.abs(fraction - lastSentFraction) > 0.002
@@ -294,19 +402,140 @@ export function PagedReader(props: PagedProps) {
     }
   }
 
+  function findActiveSegment(layout: ChapterLayout): number | null {
+    if (activeEntryId === null) return null;
+    for (const [segment, loaded] of layout.segments) {
+      if (loaded.ids.includes(activeEntryId)) return segment;
+    }
+    return null;
+  }
+
+  /** Segment containing a saved place, without needing its layouts loaded. */
+  function placeInPlan(plan: PreparedSegments, place: ReaderPlace): {
+    segment: number;
+    localFraction: number;
+  } {
+    if (plan.stream) {
+      if (place.anchor) {
+        while (
+          !plan.anchorSegments.has(place.anchor) &&
+          plan.stream.hasMore() &&
+          plan.stream.ensure(plan.segments.length)
+        ) {
+          // Generate only until the saved anchor is located.
+        }
+      } else if (place.fraction > 0) {
+        let loaded = 0;
+        for (const value of plan.segmentChars) loaded += value;
+        const target = place.fraction * Math.max(1, plan.totalChars);
+        while (loaded < target && plan.stream.hasMore()) {
+          const before = plan.segmentChars.length;
+          if (!plan.stream.ensure(before)) break;
+          for (let at = before; at < plan.segmentChars.length; at += 1) {
+            loaded += plan.segmentChars[at] ?? 0;
+          }
+        }
+      }
+    }
+    const count = Math.max(1, plan.segments.length);
+    let segment = 0;
+    let localFraction = clamp(place.fraction, 0, 1);
+    if (place.anchor) {
+      const found = plan.anchorSegments.get(place.anchor);
+      const located = locateFraction(plan, localFraction);
+      if (found !== undefined) {
+        segment = clamp(found, 0, count - 1);
+        localFraction = located.segment === segment ? located.localFraction : 0;
+      } else {
+        segment = located.segment;
+        localFraction = located.localFraction;
+      }
+    } else if (place.target?.blockId && count === 1) {
+      segment = 0;
+    } else {
+      const located = locateFraction(plan, localFraction);
+      segment = located.segment;
+      localFraction = located.localFraction;
+    }
+    return { segment, localFraction };
+  }
+
+  function placeSegment(layout: ChapterLayout, place: ReaderPlace): {
+    segment: number;
+    localFraction: number;
+  } {
+    return placeInPlan(layout.plan, place);
+  }
+
   function collectEntries(): PageEntry[] {
+    const focusChapter = restore
+      ? restore.chapter
+      : untracked(() => chapter());
+    const focusLayout = activeLayouts.get(focusChapter);
+    if (!focusLayout) return [];
+    let focusSegment = findActiveSegment(focusLayout);
+    if (focusSegment === null) {
+      focusSegment = restore
+        ? placeSegment(focusLayout, restore).segment
+        : 0;
+    }
+    const focusRun = runAround(focusLayout, focusSegment);
+    if (!focusRun) return [];
+
+    let loChapter = focusChapter;
+    if (focusRun[0] === 0) {
+      for (let index = focusChapter - 1; index >= rangeLo; index -= 1) {
+        const layout = activeLayouts.get(index);
+        if (!layout) break;
+        if (layout.complete) {
+          loChapter = index;
+          continue;
+        }
+        if (layout.segments.has(layout.segmentCount - 1)) loChapter = index;
+        break;
+      }
+    }
+    let hiChapter = focusChapter;
+    if (
+      focusRun[1] === focusLayout.segmentCount - 1 &&
+      !(focusLayout.plan.stream?.hasMore() ?? false)
+    ) {
+      for (let index = focusChapter + 1; index <= rangeHi; index += 1) {
+        const layout = activeLayouts.get(index);
+        if (!layout) break;
+        if (layout.complete) {
+          hiChapter = index;
+          continue;
+        }
+        if (layout.segments.has(0)) hiChapter = index;
+        break;
+      }
+    }
+
     const list: PageEntry[] = [];
-    for (let index = rangeLo; index <= rangeHi; index += 1) {
+    for (let index = loChapter; index <= hiChapter; index += 1) {
       const layout = activeLayouts.get(index);
       if (!layout) continue;
-      list.push(...entriesFor(layout, index));
+      let run: [number, number] | null;
+      if (index === focusChapter) run = focusRun;
+      else if (index < focusChapter) {
+        run = layout.complete
+          ? [0, layout.segmentCount - 1]
+          : runEndingAtLast(layout);
+      } else {
+        run = layout.complete
+          ? [0, layout.segmentCount - 1]
+          : runStartingAtZero(layout);
+      }
+      if (!run) continue;
+      list.push(...entriesFor(layout, index, run[0], run[1]));
     }
     return list;
   }
 
   function requestSync() {
     if (disposed) return;
-    if (interacting || scrolling) {
+    if ((interacting || scrolling) && advance === 0) {
       deferredSync = true;
       return;
     }
@@ -326,6 +555,7 @@ export function PagedReader(props: PagedProps) {
     entryIndex.set(target);
     activeEntryId = list[target]?.id ?? null;
     reportEntry(target, true);
+    schedulePump();
   }
 
   /**
@@ -371,6 +601,7 @@ export function PagedReader(props: PagedProps) {
     }
     animating = true;
     animTarget = target;
+    streamPrefetch = true;
     beginTurning();
     beginScrollAnimation();
     void position.stop();
@@ -398,6 +629,37 @@ export function PagedReader(props: PagedProps) {
       rangeLo = keepLo;
       syncEntries();
     }
+  }
+
+  function restoreLocation(
+    target: ReaderPlace,
+    layout: ChapterLayout,
+  ): { segment: number; pageIndex: number } | null {
+    const placed = placeSegment(layout, target);
+    const segment = layout.segments.get(placed.segment);
+    if (!segment) return null;
+    const total = Math.max(1, segment.pages.length);
+    let local =
+      total <= 1
+        ? 0
+        : clamp(
+            Math.round(placed.localFraction * (total - 1)),
+            0,
+            total - 1,
+          );
+    if (target.anchor) {
+      const y = yOfAnchor(segment.layout, target.anchor);
+      if (y !== null) local = clamp(pageIndexAtY(segment.pages, y), 0, total - 1);
+    }
+    if (target.target?.blockId && layout.segmentCount === 1) {
+      const y = yOfBlockOffset(
+        segment.layout,
+        target.target.blockId,
+        target.target.blockOffset,
+      );
+      if (y !== null) local = clamp(pageIndexAtY(segment.pages, y), 0, total - 1);
+    }
+    return { segment: placed.segment, pageIndex: local };
   }
 
   function syncEntries() {
@@ -429,21 +691,15 @@ export function PagedReader(props: PagedProps) {
       const target = restore;
       const layout = activeLayouts.get(target.chapter);
       if (!layout) return;
-      const total = Math.max(1, layout.pages.length);
-      let local =
-        total <= 1
-          ? 0
-          : clamp(Math.round(target.fraction * (total - 1)), 0, total - 1);
-      if (target.anchor) {
-        const y = yOfAnchor(layout.layout, target.anchor);
-        if (y !== null) local = clamp(pageIndexAtY(layout.pages, y), 0, total - 1);
-      }
-      if (target.target) {
-        const exact = pageIndexForTarget(layout, target.target);
-        if (exact >= 0) local = clamp(exact, 0, total - 1);
-      }
-      const first = list.findIndex((entry) => entry.chapter === target.chapter);
-      const index = first < 0 ? 0 : first + local;
+      const located = restoreLocation(target, layout);
+      if (!located) return;
+      const index = list.findIndex(
+        (entry) =>
+          entry.chapter === target.chapter &&
+          entry.segmentIndex === located.segment &&
+          entry.pageIndex === located.pageIndex,
+      );
+      if (index < 0) return;
       entries.set(list);
       entryIndex.set(index);
       activeEntryId = list[index]?.id ?? null;
@@ -502,50 +758,115 @@ export function PagedReader(props: PagedProps) {
       }
     }
 
-    if (advance !== 0) {
-      const current = list[targetIndex];
-      if (current) {
-        const wantedChapter = current.chapter + advance;
-        if (activeLayouts.has(wantedChapter)) {
-          const dir = advance;
-          let target = -1;
-          for (let i = 0; i < list.length; i += 1) {
-            if (list[i].chapter !== wantedChapter) continue;
-            target = i;
-            if (dir > 0) break;
-          }
-          advance = 0;
-          if (target >= 0) placeAt(target, true, 200);
-        }
+    if (advance !== 0 && activeEntryId !== null) {
+      const at = list.findIndex((entry) => entry.id === activeEntryId);
+      const target = at + advance;
+      if (at >= 0 && target >= 0 && target < list.length) {
+        advance = 0;
+        placeAt(target, true, 200);
       }
     }
   }
 
-  function ensureNeighbors(gen = generation) {
-    const current = untracked(() => chapter());
-    ensureLayout(current, gen);
-    ensureLayout(current - 1, gen);
-    ensureLayout(current + 1, gen);
-    // Have the chapter after next in memory already, so crossing into it has
-    // no read delay when the reader swipes quickly through short chapters.
-    if (current + 2 < props.chapters.length) props.source.ensure(current + 2);
-  }
-
-  function ensureLayout(index: number, gen = generation) {
-    if (disposed || gen !== generation) return;
-    if (index < 0 || index >= props.chapters.length) return;
+  function planFor(index: number): PlanEntry | null {
+    if (index < 0 || index >= props.chapters.length) return null;
     const raw = props.source.text(index);
     if (raw === undefined) {
       props.source.ensure(index);
-      return;
+      return null;
     }
+    const existing = chapterPlans.get(index);
+    if (existing && existing.raw === raw) {
+      chapterPlans.delete(index);
+      chapterPlans.set(index, existing);
+      return existing;
+    }
+    const html = chapterHtml(
+      props.format,
+      props.chapters[index]?.title ?? "",
+      raw,
+    );
+    const entry: PlanEntry = {
+      raw,
+      contentKey: contentFingerprint(raw),
+      plan:
+        props.format === "txt" && raw.length >= LAZY_TXT_THRESHOLD
+          ? prepareChapterSegmentsLazy(html, { nativeRoots: true })
+          : prepareChapterSegments(html, { nativeRoots: true }),
+    };
+    chapterPlans.set(index, entry);
+    while (chapterPlans.size > PLAN_CACHE_SIZE) {
+      const oldest = chapterPlans.keys().next().value;
+      if (oldest === undefined) break;
+      chapterPlans.delete(oldest);
+    }
+    return entry;
+  }
+
+  function schedulePump(gen = generation): void {
+    if (disposed || gen !== generation || prefetchTimer !== undefined) return;
+    prefetchTimer = setTimeout(() => {
+      prefetchTimer = undefined;
+      pump(gen);
+    }, 0);
+  }
+
+  function mergeSegment(
+    index: number,
+    segment: SegmentLayout,
+    entry: PlanEntry,
+    gen: number,
+  ): void {
+    if (disposed || gen !== generation) return;
+    let layout = activeLayouts.get(index);
+    if (!layout || layout.contentKey !== entry.contentKey) {
+      layout = {
+        chapter: index,
+        contentKey: entry.contentKey,
+        plan: entry.plan,
+        segmentCount: Math.max(1, entry.plan.segments.length),
+        segments: new Map(),
+        complete: false,
+      };
+      activeLayouts.set(index, layout);
+    }
+    layout.plan = entry.plan;
+    layout.segmentCount = Math.max(1, entry.plan.segments.length);
+    layout.segments.set(segment.segment, segment);
+    layout.complete =
+      !(entry.plan.stream?.hasMore() ?? false) &&
+      layout.segments.size >= layout.segmentCount;
+    requestSync();
+  }
+
+  function ensureSegment(
+    index: number,
+    segment: number,
+    gen: number,
+    planHint?: PlanEntry,
+    background = false,
+  ): void {
+    if (disposed || gen !== generation) return;
+    if (index < 0 || index >= props.chapters.length) return;
+    const entry = planHint ?? planFor(index);
+    if (!entry) return;
+    if (entry.plan.stream && segment >= entry.plan.segments.length) {
+      entry.plan.stream.ensure(segment);
+    }
+    const segmentCount = Math.max(1, entry.plan.segments.length);
+    const segIndex = clamp(segment, 0, segmentCount - 1);
+    const segId = `${index}:${segIndex}`;
     const width = Math.round(textWidth());
     const height = Math.round(textHeight());
-    if (width < 40 || height < 40) return;
+    if (width < 40 || height < 40) {
+      if (background && backgroundKey === segId) backgroundKey = null;
+      schedulePump(gen);
+      return;
+    }
     const settings = props.settings();
     const annotations = props.annotations();
     const key = flowCacheKey({
-      documentKey: `${index}:${contentFingerprint(raw)}`,
+      documentKey: `${index}:${segIndex}:${entry.contentKey}`,
       chapter: index,
       width,
       height,
@@ -553,50 +874,68 @@ export function PagedReader(props: PagedProps) {
       annotations,
       fontRevision: fontRevision(),
     });
-    const existing = activeLayouts.get(index);
-    if (existing && existing.key === key) {
+
+    const existingChapter = activeLayouts.get(index);
+    const existingSegment =
+      existingChapter && existingChapter.contentKey === entry.contentKey
+        ? existingChapter.segments.get(segIndex)
+        : undefined;
+    if (existingSegment && existingSegment.key === key) {
       if (advance !== 0) requestSync();
+      if (background) schedulePump(gen);
       return;
     }
 
     const cached = cache.get(key);
     if (cached) {
-      pendingLayouts.delete(index);
-      activeLayouts.set(index, cached);
-      requestSync();
+      pendingLayouts.delete(segId);
+      mergeSegment(index, cached, entry, gen);
+      if (background && backgroundKey === segId) backgroundKey = null;
+      schedulePump(gen);
       return;
     }
-    if (pendingLayouts.get(index) === key) return;
-    pendingLayouts.set(index, key);
+    if (pendingLayouts.get(segId) === key) {
+      if (background) schedulePump(gen);
+      return;
+    }
+    pendingLayouts.set(segId, key);
+    if (background) backgroundKey = segId;
 
-    let document: ChapterDocument;
-    try {
-      document = chapterDocument(props.format, props.chapters[index]?.title ?? "", raw);
-    } catch {
-      document = fallbackChapterDocument("此章节无法显示");
+    const root = entry.plan.segments[segIndex];
+    if (!root) {
+      pendingLayouts.delete(segId);
+      if (background && backgroundKey === segId) backgroundKey = null;
+      schedulePump(gen);
+      return;
     }
     const palette = props.palette();
     const isCancelled = () =>
-      disposed || gen !== generation || pendingLayouts.get(index) !== key;
+      disposed || gen !== generation || pendingLayouts.get(segId) !== key;
     const release = () => {
-      if (gen === generation && pendingLayouts.get(index) === key) {
-        pendingLayouts.delete(index);
+      if (gen === generation && pendingLayouts.get(segId) === key) {
+        pendingLayouts.delete(segId);
       }
+      if (gen === generation && backgroundKey === segId) backgroundKey = null;
+      if (gen === generation && !disposed) schedulePump(gen);
     };
     const commit = (laidOut: FlowLayout) => {
       if (isCancelled()) {
         release();
         return;
       }
-      pendingLayouts.delete(index);
-      const layout: ChapterLayout = {
+      pendingLayouts.delete(segId);
+      if (backgroundKey === segId) backgroundKey = null;
+      const pages = paginateFlow(laidOut, height, { orphans: 2, widows: 2 });
+      const segmentLayout: SegmentLayout = {
         key,
+        segment: segIndex,
         layout: laidOut,
-        pages: paginateFlow(laidOut, height, { orphans: 2, widows: 2 }),
+        pages,
+        ids: pages.map(() => nextPageId++),
       };
-      cache.set(key, layout);
-      activeLayouts.set(index, layout);
-      requestSync();
+      cache.set(key, segmentLayout);
+      mergeSegment(index, segmentLayout, entry, gen);
+      schedulePump(gen);
     };
     const options = {
       chapter: index,
@@ -610,7 +949,10 @@ export function PagedReader(props: PagedProps) {
     void (async () => {
       try {
         const laidOut = await layoutChapterFlow(
-          { document, ...options },
+          {
+            document: { root, sheets: entry.plan.sheets },
+            ...options,
+          },
           measurer,
           isCancelled,
         );
@@ -623,7 +965,10 @@ export function PagedReader(props: PagedProps) {
         }
         try {
           const fallback = await layoutChapterFlow(
-            { document: fallbackChapterDocument("此章节无法显示"), ...options },
+            {
+              document: fallbackChapterDocument("此章节无法显示"),
+              ...options,
+            },
             measurer,
             isCancelled,
           );
@@ -634,6 +979,122 @@ export function PagedReader(props: PagedProps) {
         }
       }
     })();
+  }
+
+  function ensureAround(gen = generation): void {
+    if (disposed || gen !== generation) return;
+    const current = untracked(() => chapter());
+    const currentEntry = planFor(current);
+    if (currentEntry) {
+      const existing = activeLayouts.get(current);
+      let preferred = 0;
+      if (restore && restore.chapter === current) {
+        const plan = existing ? existing.plan : currentEntry.plan;
+        preferred = placeInPlan(plan, restore).segment;
+      } else if (existing) {
+        preferred = findActiveSegment(existing) ?? 0;
+      }
+      ensureSegment(current, preferred, gen, currentEntry);
+    }
+    const next = current + 1;
+    if (next < props.chapters.length) {
+      const entry = planFor(next);
+      if (entry) ensureSegment(next, 0, gen, entry);
+    }
+    const previous = current - 1;
+    if (previous >= 0) {
+      const entry = planFor(previous);
+      if (entry) {
+        const last = Math.max(0, entry.plan.segments.length - 1);
+        ensureSegment(previous, last, gen, entry);
+      }
+    }
+    if (current + 2 < props.chapters.length) props.source.ensure(current + 2);
+    schedulePump(gen);
+  }
+
+  function nextMissingSegment(): SegmentRef | null {
+    const current = untracked(() => chapter());
+    const layout = activeLayouts.get(current);
+    if (layout) {
+      let focus = findActiveSegment(layout);
+      if (focus === null && restore && restore.chapter === current) {
+        focus = placeSegment(layout, restore).segment;
+      }
+      if (focus === null) focus = 0;
+      let count = Math.max(1, layout.segmentCount);
+      // A lazily split chapter stays small at first open; once the reader
+      // moves, grow its background window a segment at a time.
+      if (streamPrefetch && layout.plan.stream) {
+        while (count <= focus + PREFETCH_AHEAD && layout.plan.stream.hasMore()) {
+          if (!layout.plan.stream.ensure(count)) break;
+          const grown = Math.max(1, layout.plan.segments.length);
+          if (grown <= count) break;
+          count = grown;
+        }
+      }
+      // Keep a bounded buffer around the active segment instead of laying
+      // out a whole huge chapter up front. Normal chapters fit entirely in
+      // the window; long ones extend as the reader moves.
+      for (let distance = 1; distance <= PREFETCH_AHEAD; distance += 1) {
+        const forward = focus + distance;
+        if (
+          forward < count &&
+          !layout.segments.has(forward) &&
+          !pendingLayouts.has(`${current}:${forward}`)
+        ) {
+          return { chapter: current, segment: forward };
+        }
+      }
+      for (let distance = 1; distance <= PREFETCH_BEHIND; distance += 1) {
+        const backward = focus - distance;
+        if (
+          backward >= 0 &&
+          !layout.segments.has(backward) &&
+          !pendingLayouts.has(`${current}:${backward}`)
+        ) {
+          return { chapter: current, segment: backward };
+        }
+      }
+    }
+    // Only the immediate edge segment of each neighbouring chapter is kept
+    // warm so crossing a chapter edge stays immediate.
+    const next = current + 1;
+    if (next < props.chapters.length) {
+      const entry = planFor(next);
+      if (entry) {
+        const nextLayout = activeLayouts.get(next);
+        if (
+          (!nextLayout || !nextLayout.segments.has(0)) &&
+          !pendingLayouts.has(`${next}:0`)
+        ) {
+          return { chapter: next, segment: 0 };
+        }
+      }
+    }
+    const previous = current - 1;
+    if (previous >= 0) {
+      const entry = planFor(previous);
+      if (entry) {
+        const prevLayout = activeLayouts.get(previous);
+        const last = Math.max(0, entry.plan.segments.length - 1);
+        if (
+          (!prevLayout || !prevLayout.segments.has(last)) &&
+          !pendingLayouts.has(`${previous}:${last}`)
+        ) {
+          return { chapter: previous, segment: last };
+        }
+      }
+    }
+    return null;
+  }
+
+  function pump(gen = generation): void {
+    if (disposed || gen !== generation) return;
+    if (backgroundKey !== null) return;
+    const next = nextMissingSegment();
+    if (!next) return;
+    ensureSegment(next.chapter, next.segment, gen, undefined, true);
   }
 
   // Viewport or type settings changed: every layout is stale. Keep the
@@ -650,10 +1111,9 @@ export function PagedReader(props: PagedProps) {
       const oldEntries = entries();
       const old = oldEntries[entryIndex()];
       if (old) {
-        const total = Math.max(1, old.layout.pages.length);
         restore = {
           chapter: old.chapter,
-          fraction: total > 1 ? old.pageIndex / (total - 1) : 0,
+          fraction: fractionOfEntry(old),
         };
       } else if (!restore) {
         restore = {
@@ -662,7 +1122,7 @@ export function PagedReader(props: PagedProps) {
         };
       }
       resetWindow();
-      ensureNeighbors();
+      ensureAround();
     });
   });
 
@@ -675,14 +1135,13 @@ export function PagedReader(props: PagedProps) {
     untracked(() => {
       const old = entries()[entryIndex()];
       if (old) {
-        const total = Math.max(1, old.layout.pages.length);
         restore = {
           chapter: old.chapter,
-          fraction: total > 1 ? old.pageIndex / (total - 1) : 0,
+          fraction: fractionOfEntry(old),
         };
       }
       resetWindow();
-      ensureNeighbors();
+      ensureAround();
     });
   });
 
@@ -692,18 +1151,17 @@ export function PagedReader(props: PagedProps) {
     props.source.revision();
     untracked(() => {
       if (Math.round(textWidth()) < 40 || Math.round(textHeight()) < 40) return;
-      ensureNeighbors();
+      ensureAround();
     });
   });
 
   // The reader crossed into another chapter: preload its neighbours too.
   effect(() => {
     const current = chapter();
+    if (current < 0) return;
     untracked(() => {
       if (Math.round(textWidth()) < 40 || Math.round(textHeight()) < 40) return;
-      ensureLayout(current, generation);
-      ensureLayout(current - 1, generation);
-      ensureLayout(current + 1, generation);
+      ensureAround();
     });
   });
 
@@ -719,7 +1177,7 @@ export function PagedReader(props: PagedProps) {
       lastSentChapter = -1;
       lastSentFraction = -1;
       resetWindow();
-      ensureNeighbors();
+      ensureAround();
     });
   });
 
@@ -853,11 +1311,76 @@ export function PagedReader(props: PagedProps) {
   }
 
   function pagePercent(entry: PageEntry): number {
-    const total = Math.max(1, entry.layout.pages.length);
-    const fraction = total > 1 ? entry.pageIndex / (total - 1) : 0;
     const chapters = Math.max(1, props.chapters.length);
-    const value = ((entry.chapter + fraction) / chapters) * 100;
+    const value = ((entry.chapter + fractionOfEntry(entry)) / chapters) * 100;
     return Math.min(100, Math.max(0, Math.round(value)));
+  }
+
+  function hasForward(entry: PageEntry): boolean {
+    const layout = activeLayouts.get(entry.chapter);
+    if (layout) {
+      if (entry.segmentIndex < layout.segmentCount - 1) return true;
+      if (layout.plan.stream?.hasMore()) return true;
+    }
+    return entry.chapter < props.chapters.length - 1;
+  }
+
+  function hasBackward(entry: PageEntry): boolean {
+    if (entry.segmentIndex > 0) return true;
+    return entry.chapter > 0;
+  }
+
+  /** Starts loading the page just beyond the current list boundary. */
+  function requestBeyond(entry: PageEntry, direction: 1 | -1): void {
+    const gen = generation;
+    if (direction > 0) {
+      const layout = activeLayouts.get(entry.chapter);
+      if (layout) {
+        if (entry.segmentIndex + 1 < layout.segmentCount) {
+          ensureSegment(entry.chapter, entry.segmentIndex + 1, gen);
+          return;
+        }
+        if (
+          layout.plan.stream &&
+          layout.plan.stream.ensure(entry.segmentIndex + 1)
+        ) {
+          ensureSegment(entry.chapter, entry.segmentIndex + 1, gen);
+          return;
+        }
+      }
+      const next = entry.chapter + 1;
+      if (next < props.chapters.length) {
+        const plan = planFor(next);
+        if (plan) ensureSegment(next, 0, gen, plan);
+        else props.source.ensure(next);
+      }
+      return;
+    }
+    const layout = activeLayouts.get(entry.chapter);
+    if (layout && entry.segmentIndex > 0) {
+      ensureSegment(entry.chapter, entry.segmentIndex - 1, gen);
+      return;
+    }
+    const previous = entry.chapter - 1;
+    if (previous >= 0) {
+      const plan = planFor(previous);
+      if (plan) {
+        const last = Math.max(0, plan.plan.segments.length - 1);
+        ensureSegment(previous, last, gen, plan);
+      } else {
+        props.source.ensure(previous);
+      }
+    }
+  }
+
+  /** Handles a swipe or tap past the currently loaded page list.
+      Returns true when syncEntries already turned to the newly loaded page. */
+  function beginAdvance(entry: PageEntry, direction: 1 | -1): boolean {
+    advance = direction;
+    requestBeyond(entry, direction);
+    if ((advance as number) === 0) return true;
+    flushSync();
+    return (advance as number) === 0;
   }
 
   /** At rest only the current page shows its furniture; while turning, the
@@ -902,31 +1425,11 @@ export function PagedReader(props: PagedProps) {
       if (direction !== 0) {
         const entry = list[active];
         if (
-          direction > 0 &&
           entry &&
-          active === list.length - 1 &&
-          entry.chapter < props.chapters.length - 1
+          ((direction > 0 && active === list.length - 1 && hasForward(entry)) ||
+            (direction < 0 && active === 0 && hasBackward(entry)))
         ) {
-          advance = 1;
-          // If the next chapter is already laid out, syncEntries turns the
-          // pending advance into its own page animation; don't snap back.
-          if (activeLayouts.has(entry.chapter + 1)) {
-            flushSync();
-            return;
-          }
-          ensureLayout(entry.chapter + 1, generation);
-        } else if (
-          direction < 0 &&
-          entry &&
-          active === 0 &&
-          entry.chapter > 0
-        ) {
-          advance = -1;
-          if (activeLayouts.has(entry.chapter - 1)) {
-            flushSync();
-            return;
-          }
-          ensureLayout(entry.chapter - 1, generation);
+          if (beginAdvance(entry, direction as 1 | -1)) return;
         }
       }
     }
@@ -949,10 +1452,8 @@ export function PagedReader(props: PagedProps) {
       return true;
     }
     const entry = list[index];
-    if (entry && entry.chapter < props.chapters.length - 1) {
-      advance = 1;
-      if (activeLayouts.has(entry.chapter + 1)) flushSync();
-      else ensureLayout(entry.chapter + 1, generation);
+    if (entry && hasForward(entry)) {
+      beginAdvance(entry, 1);
       return true;
     }
     return false;
@@ -967,10 +1468,8 @@ export function PagedReader(props: PagedProps) {
       return true;
     }
     const entry = list[index];
-    if (entry && entry.chapter > 0) {
-      advance = -1;
-      if (activeLayouts.has(entry.chapter - 1)) flushSync();
-      else ensureLayout(entry.chapter - 1, generation);
+    if (entry && hasBackward(entry)) {
+      beginAdvance(entry, -1);
       return true;
     }
     return false;
@@ -986,6 +1485,7 @@ export function PagedReader(props: PagedProps) {
     measurer.cancel();
     if (interactionTimer !== undefined) clearTimeout(interactionTimer);
     if (scrollingTimer !== undefined) clearTimeout(scrollingTimer);
+    if (prefetchTimer !== undefined) clearTimeout(prefetchTimer);
   });
 
   return (
@@ -1171,9 +1671,9 @@ export function PagedReader(props: PagedProps) {
                           allowFontScaling={false}
                           style={{ color: props.palette().muted }}
                         >
-                          {`${item().entry.pageIndex + 1} / ${Math.max(
+                          {`${item().entry.pageNumber} / ${Math.max(
                             1,
-                            item().entry.layout.pages.length,
+                            item().entry.pageTotal,
                           )}`}
                         </Text>
                         <Text

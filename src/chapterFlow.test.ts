@@ -8,6 +8,8 @@ import {
   parseChapterDocument,
   styleChapter,
 } from "./chapterFlow";
+import { paginateFlow } from "./flowlayout";
+import { nativeSegmentRoot } from "./nativeSegment";
 import { PALETTES } from "./theme";
 import { DEFAULT_SETTINGS } from "./types";
 
@@ -133,4 +135,99 @@ test("shared layout job returns null when measurement is cancelled", async () =>
     { async measure() { return null; } },
   );
   expect(layout).toBeNull();
+});
+
+test("native DOM/CSS/flow pipeline lays out flat blocks and falls back for rich markup", async () => {
+  const sheets = [
+    "body{margin:0}p{margin:0;text-indent:2em;text-align:justify}h2{margin:0 0 1em 0;text-align:left}",
+  ];
+  const fakeSink = {
+    async measure(requests: readonly { id: string; width: number; textStyle: Record<string, unknown>; plain: string }[]) {
+      const results = new Map<string, { lines: { text: string; x: number; y: number; width: number; height: number }[]; height: number }>();
+      for (const request of requests) {
+        const fontSize = typeof request.textStyle.fontSize === "number" ? request.textStyle.fontSize : 16;
+        const lineHeight = typeof request.textStyle.lineHeight === "number" ? request.textStyle.lineHeight : fontSize * 1.4;
+        const perLine = Math.max(1, Math.floor(request.width / Math.max(1, fontSize)));
+        const lines = [];
+        for (let at = 0; at < Math.max(1, request.plain.length); at += perLine) {
+          lines.push({
+            text: request.plain.slice(at, at + perLine),
+            x: 0,
+            y: lines.length * lineHeight,
+            width: request.width,
+            height: lineHeight,
+          });
+        }
+        results.set(request.id, { lines, height: lines.length * lineHeight });
+      }
+      return results;
+    },
+  };
+  const html = `<h2>标题</h2><p>第一段正文。</p><p>第二段正文。</p>`;
+  const native = await layoutChapterFlow(
+    {
+      document: { root: nativeSegmentRoot(html), sheets },
+      chapter: 0,
+      width: 320,
+      height: 600,
+      settings,
+      palette: PALETTES.light,
+      annotations: [],
+      imageSizes: new Map(),
+    },
+    fakeSink as never,
+  );
+  expect(native).not.toBeNull();
+  expect(native!.nativeTextAt?.(0)).toBeTruthy();
+  expect(native!.nativeTextAt?.(1)?.node.plain).toBe("第一段正文。");
+  expect(native!.height).toBeGreaterThan(0);
+  expect(native!.pages).toBeTruthy();
+  expect(native!.pages!.length).toBeGreaterThan(0);
+  const firstPage = native!.pages![0];
+  expect(firstPage.nativePage).toBeTruthy();
+  expect(firstPage.nativePage![0]).toBe(0);
+  expect(firstPage.nativePage![1]).toBe(0);
+  expect(firstPage.nativePage![2]).toBe(0);
+  const firstText = native!.nativeTextAt!(firstPage.nativePage![0])!;
+  expect(firstText.node.plain).toBe("标题");
+
+  const js = await layoutChapterFlow(
+    {
+      document: parseChapterDocument(`<style>${sheets[0]}</style>${html}`),
+      chapter: 0,
+      width: 320,
+      height: 600,
+      settings,
+      palette: PALETTES.light,
+      annotations: [],
+      imageSizes: new Map(),
+    },
+    fakeSink as never,
+  );
+  expect(js).not.toBeNull();
+  expect(Math.abs(native!.height - js!.height)).toBeLessThan(0.01);
+  expect(native!.pages!.length).toBe(paginateFlow(js!, 600).length);
+
+  // Inline markup is rejected by the native flat fast path and parsed into a
+  // real DOM for the JS engine instead of losing the nested styling.
+  const rich = await layoutChapterFlow(
+    {
+      document: {
+        root: nativeSegmentRoot(`<p>前 <strong>后</strong></p>`),
+        sheets: ["p{margin:0}"],
+      },
+      chapter: 0,
+      width: 320,
+      height: 600,
+      settings,
+      palette: PALETTES.light,
+      annotations: [],
+      imageSizes: new Map(),
+    },
+    fakeSink as never,
+  );
+  expect(rich).not.toBeNull();
+  expect(rich!.texts.size).toBe(1);
+  const text = rich!.texts.values().next().value;
+  expect(text?.node.plain).toBe("前后");
 });

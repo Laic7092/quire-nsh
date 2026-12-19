@@ -92,6 +92,9 @@
   "dependencies": {
     "quire-legado": {
       "path": "ext/quire-legado"
+    },
+    "quire-layout": {
+      "path": "ext/quire-layout"
     }
   }
 }

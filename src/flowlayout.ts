@@ -297,6 +297,7 @@ export function toTextStyle(
 }
 
 function normalizeDecoration(value: string): TextStyle["textDecorationLine"] {
+  if (!value || value === "none") return "none";
   const parts = value.split(/\s+/).filter((part) => part === "underline" || part === "line-through");
   if (parts.length === 0) return "none";
   if (parts.includes("underline") && parts.includes("line-through")) return "underline line-through";
@@ -371,7 +372,7 @@ function attrLength(raw: string | undefined, base: number, fontSize: number): nu
 }
 
 function boxMetrics(
-  el: StyledElement,
+  attrs: Record<string, string>,
   style: ComputedStyle,
   parentWidth: number,
   isRoot: boolean,
@@ -396,8 +397,8 @@ function boxMetrics(
   let cssWidth: number | undefined;
   if (style.width) {
     cssWidth = Math.max(0, resolveLength(style.width, parentWidth));
-  } else if (el.attrs.width) {
-    cssWidth = attrLength(el.attrs.width, parentWidth, style.fontSize);
+  } else if (attrs.width) {
+    cssWidth = attrLength(attrs.width, parentWidth, style.fontSize);
   }
   if (cssWidth !== undefined) {
     if (style.boxSizing === "border-box") {
@@ -443,13 +444,8 @@ function resolveMetrics(
   ctx: BuildContext,
   tag: string,
 ): BoxMetrics {
-  return boxMetrics(
-    { type: "element", tag, attrs, style, children: [] },
-    style,
-    parentWidth,
-    isRoot,
-    ctx,
-  );
+  void tag;
+  return boxMetrics(attrs, style, parentWidth, isRoot, ctx);
 }
 
 function firstAttr(node: Record<string, string>, ...names: string[]): string | undefined {
@@ -740,6 +736,30 @@ function buildInline(
     const ws = style.whiteSpace;
     const preserve = ws === "pre" || ws === "pre-wrap";
     const preserveLines = ws === "pre-line" || preserve;
+    if (
+      !preserve &&
+      !preserveLines &&
+      style.textTransform === "none" &&
+      !/[\s\u00a0]/.test(text)
+    ) {
+      let value = text;
+      if (top.state.pendingSpace) {
+        if (
+          (top.state.hasContent || top.state.plain.length > 0) &&
+          !top.state.lastWasBreak
+        ) {
+          value = ` ${value}`;
+        }
+        top.state.pendingSpace = false;
+      }
+      const prev = top.state.nodes[top.state.nodes.length - 1];
+      if (prev && prev.type === "text" && prev.style === style) prev.text += value;
+      else top.state.nodes.push({ type: "text", text: value, style });
+      top.state.plain += value;
+      top.state.hasContent = true;
+      top.state.lastWasBreak = false;
+      return;
+    }
     const transform = (value: string) => {
       if (style.textTransform === "uppercase") return value.toUpperCase();
       if (style.textTransform === "lowercase") return value.toLowerCase();
@@ -933,12 +953,7 @@ function buildInline(
   let plain = finalState.state.plain.trimEnd();
   plainOut.value = plain;
   // Apply annotation highlights on the plain text.
-  const highlights = ctx.annotations.filter(
-    (item) =>
-      item.chapter === ctx.chapter &&
-      (item.kind === "highlight" || item.kind === "note") &&
-      item.text.trim().length > 0,
-  );
+  const highlights = ctx.annotations;
   if (highlights.length > 0 && plain.length > 0) {
     const ranges: { start: number; end: number; color: string }[] = [];
     for (const item of highlights) {
@@ -1307,6 +1322,76 @@ function containsBlockElement(node: StyledNode, root = true): boolean {
   return node.children.some((child) => containsBlockElement(child, false));
 }
 
+/** Collapses one plain text child exactly like the generic inline builder. */
+function plainSingleText(
+  style: ComputedStyle,
+  raw: string,
+): string | null {
+  const ws = style.whiteSpace;
+  if (ws === "pre" || ws === "pre-wrap" || ws === "pre-line") return null;
+  if (raw.includes("\u00a0")) return null;
+  let value = raw.replace(/[^\S\u00a0]+/g, " ");
+  if (value.startsWith(" ")) value = value.slice(1);
+  if (value.endsWith(" ")) value = value.slice(0, -1);
+  if (style.textTransform === "uppercase") value = value.toUpperCase();
+  else if (style.textTransform === "lowercase") value = value.toLowerCase();
+  else if (style.textTransform === "capitalize") {
+    value = value.replace(/(^|[\s\u00a0])(\S)/g, (_, a: string, b: string) => a + b.toUpperCase());
+  }
+  return value;
+}
+
+function buildSingleTextChild(
+  el: StyledElement,
+  contentWidth: number,
+  state: BuildState,
+  ctx: BuildContext,
+  pendingMarker: { marker?: MarkerInfo; attach?: (node: TextNode) => void; attached?: boolean } | undefined,
+): FlowNode[] | null {
+  if (el.children.length !== 1) return null;
+  const child = el.children[0];
+  if (child.type !== "text" || child.style !== el.style) return null;
+  if (ctx.annotations.length > 0) return null;
+  const plain = plainSingleText(el.style, child.text);
+  if (plain === null) return null;
+  if (plain.length === 0) return [];
+  const style = el.style;
+  const nodes: InlineNode[] = [{ type: "text", text: plain, style }];
+  const id = newTextId(state);
+  const textNode: TextNode = {
+    kind: "text",
+    id,
+    tag: el.tag,
+    attrs: el.attrs,
+    style,
+    width: contentWidth,
+    nodes,
+    plain,
+    breakBefore: normalizeBreak(style.breakBefore),
+    breakAfter: normalizeBreak(style.breakAfter),
+    breakInside: style.breakInside === "avoid" ? "avoid" : "auto",
+    keepWithNext: el.tag === "h1" || el.tag === "h2" || el.tag === "h3" || el.tag === "h4" || el.tag === "h5" || el.tag === "h6",
+    anchors: [],
+    highlighted: false,
+    ...(pendingMarker?.marker ? { marker: pendingMarker.marker } : {}),
+  };
+  if (pendingMarker?.marker) {
+    pendingMarker.attached = true;
+    pendingMarker.attach?.(textNode);
+  }
+  if (textNode.breakInside === "avoid") textNode.avoidGroup = textNode.id;
+  state.texts.set(id, textNode);
+  const textStyle = toTextStyle(style, ctx.palette, resolveLength(style.textIndent, contentWidth));
+  state.measures.push({
+    id,
+    width: contentWidth,
+    textStyle,
+    nodes,
+    plain,
+  });
+  return [textNode];
+}
+
 function buildChildren(
   el: StyledElement,
   contentWidth: number,
@@ -1315,17 +1400,32 @@ function buildChildren(
   pendingMarker: { marker?: MarkerInfo; attach?: (node: TextNode) => void; attached?: boolean } | undefined,
   linkHref?: string,
 ): FlowNode[] {
+  if (!linkHref) {
+    const fast = buildSingleTextChild(
+      el,
+      contentWidth,
+      state,
+      ctx,
+      pendingMarker,
+    );
+    if (fast) return fast;
+  }
   const out: FlowNode[] = [];
   let listCounter = 0;
   let listType: StyledElement | null = null;
   const style = el.style;
-  const listStyle = { ...style };
+  const listStyle = style;
   // The list's own computed style applies to its markers.
   const isList = el.tag === "ul" || el.tag === "ol" || el.tag === "menu";
   if (isList) {
     listType = el;
     listCounter = 0;
   }
+
+  const inheritedBreak: { before?: string; after?: string; avoidGroup?: string } = {};
+  if (style.breakBefore !== "auto") inheritedBreak.before = normalizeBreak(style.breakBefore);
+  if (style.breakAfter !== "auto") inheritedBreak.after = normalizeBreak(style.breakAfter);
+  if (style.breakInside === "avoid") inheritedBreak.avoidGroup = el.attrs.id ?? undefined;
 
   // Inline buffer.
   let inlineBuffer: StyledNode[] = [];
@@ -1428,16 +1528,6 @@ function buildChildren(
       continue;
     }
     flushInline();
-
-    const inheritedBreak = (() => {
-      let before: string | undefined;
-      let after: string | undefined;
-      let avoidGroup: string | undefined;
-      if (style.breakBefore !== "auto") before = normalizeBreak(style.breakBefore);
-      if (style.breakAfter !== "auto") after = normalizeBreak(style.breakAfter);
-      if (style.breakInside === "avoid") avoidGroup = el.attrs.id ?? undefined;
-      return { before, after, avoidGroup };
-    })();
 
     if (isTable) {
       const caption = child.children.find(
@@ -1574,7 +1664,7 @@ function buildBox(
 ): BoxNode | null {
   const style = el.style;
   if (style.display === "none") return null;
-  const metrics = resolveMetrics(style, parentWidth, el.tag === "body", el.attrs, ctx, el.tag);
+  const metrics = boxMetrics(el.attrs, style, parentWidth, el.tag === "body", ctx);
   const id = newId(state, "b");
   // Resolve list-item marker context before children.
   let markerCtx = pendingMarker;
@@ -1656,7 +1746,20 @@ function lastFlowNode(children: FlowNode[]): FlowNode | null {
   return null;
 }
 
-export function buildFlow(body: StyledElement, ctx: BuildContext): FlowBuild {
+export function buildFlow(body: StyledElement, inputCtx: BuildContext): FlowBuild {
+  // Highlights/notes for this chapter are the same for every text block;
+  // filter once instead of scanning all annotations per paragraph.
+  const ctx: BuildContext = inputCtx.annotations.length > 0
+    ? {
+        ...inputCtx,
+        annotations: inputCtx.annotations.filter(
+          (item) =>
+            item.chapter === inputCtx.chapter &&
+            (item.kind === "highlight" || item.kind === "note") &&
+            item.text.trim().length > 0,
+        ),
+      }
+    : inputCtx;
   const state: BuildState = {
     nextId: 0,
     nextText: 0,
@@ -1727,6 +1830,9 @@ export interface LayoutText {
   style: ComputedStyle;
   lines: MeasuredLine[];
   ranges: LineRange[] | null;
+  /** Native flat text line count/height for lazy page fragments. */
+  nativeLineCount?: number;
+  nativeLineHeight?: number;
   marker?: {
     x: number;
     y: number;
@@ -1764,6 +1870,17 @@ export interface LineRange {
  * skipped. Returns null for text whose mapping is ambiguous (callers can
  * still render the line strings as plain text).
  */
+function isSpaceCode(code: number): boolean {
+  return (
+    code === 32 ||
+    code === 9 ||
+    code === 10 ||
+    code === 13 ||
+    code === 12 ||
+    code === 160
+  );
+}
+
 export function lineRanges(
   plain: string,
   lineTexts: readonly string[],
@@ -1772,8 +1889,8 @@ export function lineRanges(
   let cursor = 0;
   for (const text of lineTexts) {
     let start = cursor;
-    if (text.length > 0 && !/^\s/.test(text)) {
-      while (start < plain.length && /\s/.test(plain[start])) start += 1;
+    if (text.length > 0 && !isSpaceCode(text.charCodeAt(0))) {
+      while (start < plain.length && isSpaceCode(plain.charCodeAt(start))) start += 1;
     }
     let end: number;
     if (plain.startsWith(text, start)) {
@@ -1833,6 +1950,9 @@ export interface FlowLayout {
   partial?: boolean;
   /** Fixed-height y buckets indexing `primitives` for scroll virtualization. */
   scrollBuckets?: Map<number, number[]>;
+  /** Lazily materializes a native flat text block by compact block index. */
+  nativeTextAt?: (index: number) => LayoutText | undefined;
+  pages?: PagePlan[];
 }
 
 export const SCROLL_BUCKET_HEIGHT = 400;
@@ -2074,26 +2194,47 @@ function* layoutNode(
       yield* layoutBox(node, x, cursor, availableWidth, state);
       break;
     case "text": {
-      const m = node.style.marginTop ? resolveLength(node.style.marginTop, availableWidth) : 0;
-      const marginBottom = node.style.marginBottom ? resolveLength(node.style.marginBottom, availableWidth) : 0;
-      // Text nodes sit inside their parent's content box and normally have no
-      // margins; the parent box carries them. But anonymous text under body
-      // may carry inherited margins from body style; avoid double-applying by
-      // keeping text margins at 0.
-      void m;
-      void marginBottom;
-      const measure = yield* measureForNode(node, state);
+      const present = state.measured.get(node.id);
+      let measure: TextMeasure;
+      if (present && present.lines.length > 0) {
+        measure = present;
+      } else if (!state.waitForMeasures) {
+        measure = fallbackMeasure(node, lineHeightOf(node));
+      } else {
+        measure = yield* measureForNode(node, state);
+      }
       const lh = lineHeightOf(node);
-      const height = measure.height > 0 ? measure.height : measure.lines.length * lh;
+      const measureLines = measure.lines;
+      const height = measure.height > 0 ? measure.height : measureLines.length * lh;
       const y = cursor.y;
-      const ranges = lineRanges(node.plain, measure.lines.map((line) => line.text));
-      const lines = measure.lines.map((line, index) => ({
-        text: line.text,
-        x: line.x,
-        y: line.y || index * lh,
-        width: line.width,
-        height: line.height || lh,
-      }));
+      const lineTexts = new Array<string>(measureLines.length);
+      for (let index = 0; index < measureLines.length; index += 1) {
+        lineTexts[index] = measureLines[index].text;
+      }
+      const ranges = lineRanges(node.plain, lineTexts);
+      const lines = new Array<{
+        text: string;
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+      }>(measureLines.length);
+      const blockLines = new Array<{ y: number; height: number; text: string }>(
+        measureLines.length,
+      );
+      for (let index = 0; index < measureLines.length; index += 1) {
+        const line = measureLines[index];
+        const lineY = line.y || index * lh;
+        const lineH = line.height || lh;
+        lines[index] = {
+          text: line.text,
+          x: line.x,
+          y: lineY,
+          width: line.width,
+          height: lineH,
+        };
+        blockLines[index] = { y: y + lineY, height: lineH, text: line.text };
+      }
       const marker = node.marker
         ? {
             x: x - node.marker.width - Math.round(node.style.fontSize * 0.2),
@@ -2122,7 +2263,7 @@ function* layoutNode(
         node,
         top: y,
         height,
-        lines: lines.map((line) => ({ y: y + line.y, height: line.height, text: line.text })),
+        lines: blockLines,
         ranges,
         plain: node.plain,
       });
@@ -2131,7 +2272,9 @@ function* layoutNode(
       const lineCount = Math.max(1, lines.length);
       const orphans = Math.max(1, Math.floor(node.style.orphans || 1));
       const widows = Math.max(1, Math.floor(node.style.widows || 1));
-      lines.forEach((line, index) => {
+      const avoidGroup = node.avoidGroup;
+      for (let index = 0; index < lines.length; index += 1) {
+        const line = lines[index];
         const lineTop = y + line.y;
         state.units.push({
           kind: "line",
@@ -2146,9 +2289,9 @@ function* layoutNode(
           keepWithNext: index === lineCount - 1 ? node.keepWithNext : false,
           orphans,
           widows,
-          ...(node.avoidGroup ? { avoidGroup: node.avoidGroup } : {}),
+          ...(avoidGroup ? { avoidGroup } : {}),
         });
-      });
+      }
       // Anchors inside this text block.
       for (const mark of node.anchors) {
         let lineIndex = 0;
@@ -2392,14 +2535,12 @@ function effectiveBorder(style: ComputedStyle, side: "Top" | "Right" | "Bottom" 
 }
 
 function hasBoxDecoration(style: ComputedStyle): boolean {
+  if (style.backgroundColor) return true;
   return (
-    !!style.backgroundColor ||
-    effectiveBorder(style, "Top") +
-      effectiveBorder(style, "Right") +
-      effectiveBorder(style, "Bottom") +
-      effectiveBorder(style, "Left") >
-      0 ||
-    (style.borderRadius > 0 && !!style.backgroundColor)
+    (style.borderTopWidth > 0 && style.borderTopStyle !== "none" && style.borderTopStyle !== "hidden") ||
+    (style.borderRightWidth > 0 && style.borderRightStyle !== "none" && style.borderRightStyle !== "hidden") ||
+    (style.borderBottomWidth > 0 && style.borderBottomStyle !== "none" && style.borderBottomStyle !== "hidden") ||
+    (style.borderLeftWidth > 0 && style.borderLeftStyle !== "none" && style.borderLeftStyle !== "hidden")
   );
 }
 
@@ -2429,9 +2570,18 @@ function finishLayout(build: FlowBuild, state: LayoutState): FlowLayout {
       if (box) state.anchors.set(id, box.y);
     }
   }
-  state.units.sort(
-    (a, b) => a.y - b.y || (a.kind === "line" ? 0 : 1) - (b.kind === "line" ? 0 : 1),
-  );
+  let unitsSorted = true;
+  for (let index = 1; index < state.units.length; index += 1) {
+    if (state.units[index].y < state.units[index - 1].y) {
+      unitsSorted = false;
+      break;
+    }
+  }
+  if (!unitsSorted) {
+    state.units.sort(
+      (a, b) => a.y - b.y || (a.kind === "line" ? 0 : 1) - (b.kind === "line" ? 0 : 1),
+    );
+  }
   indexScrollPrimitives(state);
   return {
     width: build.width,
@@ -2578,6 +2728,20 @@ export interface PagePlan {
   firstUnit: number;
   /** Index one past the last unit on this page (into `FlowLayout.units`). */
   endUnit: number;
+  /** Native flat pages carry direct render fragments (line + UTF-16 offsets). */
+  fragments?: {
+    block: number;
+    startLine: number;
+    endLine: number;
+    start?: number;
+    end?: number;
+    lineY?: number;
+  }[];
+  /**
+   * Compact [firstBlock, firstLine, firstChar, lastBlock, lastEndLine, lastChar]
+   * span for lazily computed native page fragments.
+   */
+  nativePage?: [number, number, number, number, number, number];
 }
 
 const EPS = 0.01;
@@ -2587,6 +2751,7 @@ export function paginateFlow(
   pageHeight: number,
   options: { orphans?: number; widows?: number } = {},
 ): PagePlan[] {
+  if (layout.pages) return layout.pages;
   const height = Math.max(1, pageHeight);
   const units = layout.units.filter((unit) => unit.height > 0.001);
   if (units.length === 0) return [{ start: 0, end: 0, height, firstUnit: 0, endUnit: 0 }];

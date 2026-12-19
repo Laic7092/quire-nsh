@@ -2,6 +2,12 @@
   "version": 2,
   "packages": [
     {
+      "name": "quire-layout",
+      "version": "0.1.0",
+      "path": "ext/quire-layout",
+      "module": "quire-layout"
+    },
+    {
       "name": "quire-legado",
       "version": "0.1.0",
       "path": "ext/quire-legado",

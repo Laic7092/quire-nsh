@@ -288,6 +288,7 @@ export function SeamlessReader(props: SeamlessProps) {
             palette,
             annotations,
             imageSizes,
+            paginate: false,
           },
           measurer,
           cancelled,

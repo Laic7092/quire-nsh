@@ -803,12 +803,24 @@ function siblingElement(node: StyleNode, direction: -1 | 1): StyleNode | null {
   return null;
 }
 
+const classListCache = new WeakMap<StyleNode, string[]>();
+
+/** Cached whitespace-separated class list for an element node. */
+export function nodeClassList(node: StyleNode): string[] {
+  const cached = classListCache.get(node);
+  if (cached) return cached;
+  const raw = node.attrs.class;
+  const list = raw ? raw.split(/\s+/).filter((name) => name.length > 0) : [];
+  classListCache.set(node, list);
+  return list;
+}
+
 function matchesCompound(node: StyleNode, compound: Compound): boolean {
   if (node.type !== "element") return false;
   if (compound.tag && node.tag !== compound.tag) return false;
   if (compound.id !== null && node.attrs.id !== compound.id) return false;
   if (compound.classes.length > 0) {
-    const classes = (node.attrs.class ?? "").split(/\s+/);
+    const classes = nodeClassList(node);
     for (const name of compound.classes) {
       if (!classes.includes(name)) return false;
     }

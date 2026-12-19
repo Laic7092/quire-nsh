@@ -3,19 +3,38 @@
 // in one place means scrolling and paging always agree on chapter parsing,
 // image sizing, error fallbacks and cache fingerprints.
 
+import { QuireLayout } from "quire-layout";
 import type { StyleNode } from "./css";
 import { unpackChapterCss } from "./chaptercss";
 import { parseChapter } from "./htmlcss";
-import { computeStyledChapter, type StyledChapter } from "./docstyle";
+import {
+  computeStyledChapter,
+  type ComputedStyle,
+  type StyledChapter,
+} from "./docstyle";
 import {
   buildFlow,
   collectImageSources,
   createFlowLayoutSession,
   loadImageSizes,
+  type BreakUnit,
   type FlowBuild,
   type FlowLayout,
   type ImageSize,
+  type LaidTextBlock,
+  type LayoutBox,
+  type LayoutPrimitive,
+  type LayoutText,
+  type MeasureRequest,
+  type PagePlan,
+  type TextMeasure,
+  type TextNode,
 } from "./flowlayout";
+import {
+  nativeSegmentHandle,
+  nativeSegmentHtml,
+  type NativeSegmentHandle,
+} from "./nativeSegment";
 import type { FlowMeasureSink } from "./flowSession";
 import { chapterHtml, readerImageLimits } from "./reading";
 import type { BookAnnotation } from "./annotations";
@@ -173,16 +192,22 @@ export function buildChapterFlow(options: ChapterFlowOptions): FlowBuild {
 
 /** Small synchronous content fingerprint for layout cache keys. */
 export function contentFingerprint(text: string): string {
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < text.length; index += 1) {
-    hash ^= text.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
+  try {
+    return QuireLayout.contentKey(text);
+  } catch {
+    let hash = 0x811c9dc5;
+    for (let index = 0; index < text.length; index += 1) {
+      hash ^= text.charCodeAt(index);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    return `${text.length.toString(36)}-${(hash >>> 0).toString(36)}`;
   }
-  return `${text.length.toString(36)}-${(hash >>> 0).toString(36)}`;
 }
 
 export interface ChapterFlowLayoutOptions {
   document: ChapterDocument;
+  /** Build native page plans during layout (false for scrolling mode). */
+  paginate?: boolean;
   chapter: number;
   width: number;
   height: number;
@@ -190,6 +215,194 @@ export interface ChapterFlowLayoutOptions {
   palette: Palette;
   annotations: readonly BookAnnotation[];
   imageSizes: Map<string, ImageSize>;
+}
+
+type NativeBlockTuple = [
+  string,
+  number,
+  number,
+  number,
+  number,
+  number,
+  boolean,
+  string,
+  string[],
+  number,
+];
+type NativePageTuple = [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+];
+
+interface NativeFinished {
+  ok?: boolean;
+  width?: number;
+  height?: number;
+  styles?: unknown[];
+  blocks?: NativeBlockTuple[];
+  pages?: NativePageTuple[];
+}
+
+
+function materializeNativeText(
+  rawBlocks: NativeBlockTuple[],
+  styles: ComputedStyle[],
+  index: number,
+): LayoutText | undefined {
+  const raw = rawBlocks[index];
+  if (!raw) return undefined;
+  const tag = raw[0];
+  const style = styles[raw[1]] ?? styles[0];
+  const boxX = raw[2];
+  const boxY = raw[3];
+  const boxWidth = raw[4];
+  const textHeight = raw[5];
+  const keepWithNext = raw[6];
+  const lineCount = raw[9];
+  const plain = raw[7];
+  if (plain.length === 0) return undefined;
+  const textId = `t${index + 1}`;
+  const node: TextNode = {
+    kind: "text",
+    id: textId,
+    tag,
+    attrs: {},
+    style,
+    width: boxWidth,
+    nodes: [{ type: "text", text: plain, style }],
+    plain,
+    breakBefore: "auto",
+    breakAfter: "auto",
+    breakInside: "auto",
+    keepWithNext,
+    anchors: [],
+    highlighted: false,
+  };
+  return {
+    kind: "text",
+    id: textId,
+    x: boxX,
+    y: boxY,
+    width: boxWidth,
+    height: textHeight,
+    node,
+    style,
+    lines: [],
+    ranges: null,
+    nativeLineCount: lineCount,
+    nativeLineHeight:
+      typeof style.lineHeight === "number"
+        ? style.lineHeight
+        : textHeight / Math.max(1, lineCount),
+    hidden: false,
+  };
+}
+
+function hydrateNativeLayout(payload: NativeFinished, paged: boolean): FlowLayout | null {
+  if (!payload || payload.ok !== true) return null;
+  const styles = (payload.styles ?? []) as ComputedStyle[];
+  if (styles.length === 0) return null;
+  const width = payload.width ?? 0;
+  const height = payload.height ?? 1;
+  const rawBlocks = payload.blocks ?? [];
+  const primitives: LayoutPrimitive[] = [];
+  const texts = new Map<string, LayoutText>();
+  const boxes = new Map<string, LayoutBox>();
+  const blocks = new Map<string, LaidTextBlock>();
+  const anchors = new Map<string, number>();
+  const units: BreakUnit[] = [];
+  let nativeTextAt: ((index: number) => LayoutText | undefined) | undefined;
+  if (paged) {
+    const cache = new Array<LayoutText | undefined>(rawBlocks.length);
+    nativeTextAt = (index: number) => {
+      const cached = cache[index];
+      if (cached) return cached;
+      const text = materializeNativeText(rawBlocks, styles, index);
+      if (text) cache[index] = text;
+      return text;
+    };
+    for (const raw of rawBlocks) {
+      const boxY = raw[3];
+      for (const key of raw[8]) anchors.set(key, boxY);
+    }
+  } else {
+    for (let index = 0; index < rawBlocks.length; index += 1) {
+      const raw = rawBlocks[index];
+      const text = materializeNativeText(rawBlocks, styles, index);
+      if (text) {
+        primitives.push(text);
+        texts.set(text.id, text);
+      }
+      const boxY = raw[3];
+      for (const key of raw[8]) anchors.set(key, boxY);
+    }
+  }
+  let pages: PagePlan[] | undefined;
+  if (paged && payload.pages) {
+    pages = payload.pages.map((page) => ({
+      start: page[0],
+      end: page[1],
+      height: page[2],
+      firstUnit: 0,
+      endUnit: 0,
+      nativePage: [page[3], page[4], page[5], page[6], page[7], page[8]],
+    }));
+  }
+  const layout: FlowLayout = {
+    width,
+    height,
+    primitives: paged ? [] : primitives,
+    boxes,
+    texts,
+    blocks,
+    anchors,
+    units,
+    ...(nativeTextAt ? { nativeTextAt } : {}),
+    ...(pages ? { pages } : {}),
+  };
+  return layout;
+}
+
+async function nativeLayoutChapterFlow(
+  html: string | null,
+  handle: NativeSegmentHandle | null,
+  options: ChapterFlowLayoutOptions,
+  isCancelled: () => boolean,
+): Promise<FlowLayout | null | "unsupported"> {
+  const { document, width, height, settings, palette, annotations } = options;
+  if (annotations.length > 0) return "unsupported";
+  const paged = options.paginate !== false;
+  let finished: NativeFinished;
+  try {
+    const optionsJson = JSON.stringify({
+      width,
+      height,
+      fontSize: settings.fontSize,
+      lineHeight: settings.lineHeight,
+      paragraphSpacing: settings.paragraphSpacing,
+      fontFamily: settings.fontFamily ?? "book",
+      palette: { foreground: palette.foreground, background: palette.background },
+      sheets: document.sheets,
+      paginate: paged,
+    });
+    const raw = handle
+      ? handle.layout(optionsJson)
+      : QuireLayout.flatFlowLayout(html ?? "", optionsJson);
+    if (!raw) return "unsupported";
+    finished = JSON.parse(raw) as NativeFinished;
+  } catch {
+    return "unsupported";
+  }
+  if (isCancelled()) return null;
+  const layout = hydrateNativeLayout(finished, paged);
+  return layout ?? "unsupported";
 }
 
 /**
@@ -204,7 +417,25 @@ export async function layoutChapterFlow(
 ): Promise<FlowLayout | null> {
   const { document, chapter, width, height, settings, palette, annotations, imageSizes } =
     options;
-  const styled = styleChapter(document, { settings, palette, width, height });
+  const handle = nativeSegmentHandle(document.root);
+  const nativeHtml = handle ? null : nativeSegmentHtml(document.root);
+  if (handle || nativeHtml !== null) {
+    const nativeResult = await nativeLayoutChapterFlow(
+      nativeHtml,
+      handle,
+      options,
+      isCancelled,
+    );
+    if (nativeResult !== "unsupported") return nativeResult;
+    if (isCancelled()) return null;
+  }
+  const fallbackHtml = handle ? handle.html() : nativeHtml;
+  const root =
+    fallbackHtml !== null ? parseChapter(fallbackHtml).root : document.root;
+  const styled = styleChapter(
+    { root, sheets: document.sheets },
+    { settings, palette, width, height },
+  );
   if (isCancelled()) return null;
   if (missingImageSources(styled, imageSizes).length > 0) {
     await loadChapterImageSizes(styled, imageSizes);

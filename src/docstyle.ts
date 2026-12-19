@@ -5,6 +5,7 @@
 
 import {
   matchSelector,
+  nodeClassList,
   parseDeclarations,
   parseSelectorList,
   parseStyleSheet,
@@ -154,6 +155,23 @@ interface CompiledRule {
   rule: CssRule;
   selectors: ParsedSelector[];
 }
+
+interface IndexedRule {
+  compiled: CompiledRule;
+  selector: ParsedSelector;
+}
+
+/** Selector index so styling an element only tests rules that can match it. */
+interface RuleIndex {
+  ruleCount: number;
+  universal: IndexedRule[];
+  byTag: Map<string, IndexedRule[]>;
+  byClass: Map<string, IndexedRule[]>;
+  byId: Map<string, IndexedRule[]>;
+  pseudoRules: { before: number; after: number };
+}
+
+const EMPTY_VARS = new Map<string, string>();
 
 const ZERO: Length = { px: 0, pct: 0 };
 const INHERITED_COLOR = "currentcolor";
@@ -448,12 +466,85 @@ export interface ChapterStyleContext {
 interface RuleSet {
   rules: CompiledRule[];
   fontFaces: ReturnType<typeof parseStyleSheet>["fontFaces"];
+  index: RuleIndex;
+  /** True when identical empty-attribute siblings under one parent share a style. */
+  cacheSiblings: boolean;
+}
+
+function pushIndexed(
+  map: Map<string, IndexedRule[]>,
+  key: string,
+  entry: IndexedRule,
+): void {
+  const list = map.get(key);
+  if (list) list.push(entry);
+  else map.set(key, [entry]);
+}
+
+function indexSelector(
+  index: RuleIndex,
+  compiled: CompiledRule,
+  selector: ParsedSelector,
+): void {
+  if (selector.pseudoElement === "before") index.pseudoRules.before += 1;
+  else if (selector.pseudoElement === "after") index.pseudoRules.after += 1;
+  const compound = selector.compounds[selector.compounds.length - 1];
+  const entry: IndexedRule = { compiled, selector };
+  if (!compound) index.universal.push(entry);
+  else if (compound.id !== null) pushIndexed(index.byId, compound.id, entry);
+  else if (compound.classes.length > 0) {
+    pushIndexed(index.byClass, compound.classes[0], entry);
+  } else if (compound.tag) pushIndexed(index.byTag, compound.tag, entry);
+  else index.universal.push(entry);
+}
+
+interface CompiledSheetCacheEntry {
+  key: string;
+  sheets: readonly string[];
+  ruleSet: RuleSet;
+}
+
+/** Reuses parsed rules across a chapter's segments and chapters of the same book. */
+const compiledSheetCache: CompiledSheetCacheEntry[] = [];
+const COMPILED_SHEET_CACHE_LIMIT = 8;
+
+function textHash(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${text.length.toString(36)}-${(hash >>> 0).toString(36)}`;
 }
 
 function compileSheets(sheets: readonly string[], env: StyleEnv): RuleSet {
+  const key =
+    `${env.width ?? ""}|${env.height ?? ""}|${env.colorScheme ?? ""}|` +
+    sheets.map(textHash).join(",");
+  for (let index = compiledSheetCache.length - 1; index >= 0; index -= 1) {
+    const entry = compiledSheetCache[index];
+    if (
+      entry.key === key &&
+      entry.sheets.length === sheets.length &&
+      entry.sheets.every((sheet, at) => sheet === sheets[at])
+    ) {
+      compiledSheetCache.splice(index, 1);
+      compiledSheetCache.push(entry);
+      return entry.ruleSet;
+    }
+  }
   const rules: CompiledRule[] = [];
   const fontFaces: RuleSet["fontFaces"] = [];
+  const index: RuleIndex = {
+    ruleCount: 0,
+    universal: [],
+    byTag: new Map(),
+    byClass: new Map(),
+    byId: new Map(),
+    pseudoRules: { before: 0, after: 0 },
+  };
   let order = 0;
+  let cacheSiblings = true;
   for (const css of sheets) {
     const sheet = parseStyleSheet(css, {
       width: env.width,
@@ -465,10 +556,28 @@ function compileSheets(sheets: readonly string[], env: StyleEnv): RuleSet {
       rule.order = order;
       order += 1;
       const selectors = parseSelectorList(rule.selectors);
-      if (selectors.length > 0) rules.push({ rule, selectors });
+      if (selectors.length === 0) continue;
+      const compiled: CompiledRule = { rule, selectors };
+      rules.push(compiled);
+      index.ruleCount += 1;
+      for (const selector of selectors) {
+        indexSelector(index, compiled, selector);
+        if (
+          cacheSiblings &&
+          (selector.combinators.some((item) => item === "+" || item === "~") ||
+            selector.compounds.some((compound) => compound.pseudos.length > 0))
+        ) {
+          cacheSiblings = false;
+        }
+      }
     }
   }
-  return { rules, fontFaces };
+  const ruleSet: RuleSet = { rules, fontFaces, index, cacheSiblings };
+  compiledSheetCache.push({ key, sheets: sheets.slice(), ruleSet });
+  while (compiledSheetCache.length > COMPILED_SHEET_CACHE_LIMIT) {
+    compiledSheetCache.shift();
+  }
+  return ruleSet;
 }
 
 interface Ctx {
@@ -858,39 +967,66 @@ function resolveVars(value: string, vars: Map<string, string>, depth = 0): strin
   return resolveVars(out, vars, depth + 1);
 }
 
+function hasNodeAttrs(node: StyleNode): boolean {
+  const attrs = node.attrs;
+  if (!attrs) return false;
+  for (const key in attrs) {
+    if (Object.prototype.hasOwnProperty.call(attrs, key)) return true;
+  }
+  return false;
+}
+
 function collectEntries(
   node: StyleNode,
-  rules: CompiledRule[],
+  rules: RuleIndex,
   pseudo: "before" | "after" | null,
 ): DeclEntry[] {
   const entries: DeclEntry[] = [];
-  for (const compiled of rules) {
-    let best: number | null = null;
-    for (const selector of compiled.selectors) {
-      if ((selector.pseudoElement ?? null) !== pseudo) continue;
-      const spec = matchSelector(node, selector, true);
-      if (spec !== null && (best === null || spec > best)) best = spec;
-    }
-    if (best === null) continue;
-    compiled.rule.declarations.forEach((decl, index) => {
-      entries.push({
-        decl,
-        spec: best!,
-        order: compiled.rule.order * 8192 + index,
-        inline: false,
+  if (rules.ruleCount > 0) {
+    const bestSpecs = new Map<CompiledRule, number>();
+    const consider = (list: readonly IndexedRule[] | undefined): void => {
+      if (!list) return;
+      for (const entry of list) {
+        const selector = entry.selector;
+        if ((selector.pseudoElement ?? null) !== pseudo) continue;
+        const spec = matchSelector(node, selector, true);
+        if (spec === null) continue;
+        const previous = bestSpecs.get(entry.compiled);
+        if (previous === undefined || spec > previous) {
+          bestSpecs.set(entry.compiled, spec);
+        }
+      }
+    };
+    consider(rules.universal);
+    consider(rules.byTag.get(node.tag));
+    if (node.attrs.id) consider(rules.byId.get(node.attrs.id));
+    for (const name of nodeClassList(node)) consider(rules.byClass.get(name));
+    for (const [compiled, spec] of bestSpecs) {
+      compiled.rule.declarations.forEach((decl, index) => {
+        entries.push({
+          decl,
+          spec,
+          order: compiled.rule.order * 8192 + index,
+          inline: false,
+        });
       });
-    });
+    }
   }
   if (!pseudo && node.attrs.style) {
     parseDeclarations(node.attrs.style).forEach((decl, index) => {
       entries.push({ decl, spec: 100_000, order: 2_000_000_000 + index, inline: true });
     });
   }
-  if (!pseudo) {
-    const attrDecls: [string, string | undefined][] = [
-      ["width", node.attrs.width],
-      ["height", node.attrs.height],
-    ];
+  if (
+    !pseudo &&
+    (node.attrs.width ||
+      node.attrs.height ||
+      "nowrap" in node.attrs ||
+      node.attrs.valign)
+  ) {
+    const attrDecls: [string, string | undefined][] = [];
+    if (node.attrs.width) attrDecls.push(["width", node.attrs.width]);
+    if (node.attrs.height) attrDecls.push(["height", node.attrs.height]);
     if ("nowrap" in node.attrs) attrDecls.push(["white-space", "nowrap"]);
     if (node.attrs.valign) attrDecls.push(["vertical-align", node.attrs.valign]);
     let index = 1;
@@ -907,39 +1043,43 @@ function collectEntries(
       index += 1;
     }
   }
-  entries.sort((a, b) => {
-    const ai = a.decl.important ? 1 : 0;
-    const bi = b.decl.important ? 1 : 0;
-    if (ai !== bi) return ai - bi;
-    // Author important beats inline normal; inline important still wins via order/spec.
-    if (a.spec !== b.spec) return a.spec - b.spec;
-    return a.order - b.order;
-  });
+  if (entries.length > 1) {
+    entries.sort((a, b) => {
+      const ai = a.decl.important ? 1 : 0;
+      const bi = b.decl.important ? 1 : 0;
+      if (ai !== bi) return ai - bi;
+      // Author important beats inline normal; inline important still wins via order/spec.
+      if (a.spec !== b.spec) return a.spec - b.spec;
+      return a.order - b.order;
+    });
+  }
   return entries;
 }
 
 function computeElementStyle(
   node: StyleNode,
   parentStyle: ComputedStyle,
-  rules: CompiledRule[],
+  rules: RuleIndex,
   ctx: Ctx,
   pseudo: "before" | "after" | null = null,
   parentVars?: Map<string, string>,
-  varsOut?: Map<string, string>,
+  varsOut?: { value: Map<string, string> },
 ): ComputedStyle {
   const style = pseudo ? inheritStyle(parentStyle, ctx) : uaStyle(node, parentStyle, ctx);
   if (pseudo) style.display = "inline";
   const entries = collectEntries(node, rules, pseudo);
-  const vars = new Map(parentVars);
+  let vars = parentVars ?? EMPTY_VARS;
+  let ownsVars = false;
   for (const entry of entries) {
     if (entry.decl.name.startsWith("--")) {
+      if (!ownsVars) {
+        vars = new Map(vars);
+        ownsVars = true;
+      }
       vars.set(entry.decl.name, resolveVars(entry.decl.value.trim(), vars));
     }
   }
-  if (varsOut) {
-    varsOut.clear();
-    for (const [key, value] of vars) varsOut.set(key, value);
-  }
+  if (varsOut) varsOut.value = vars;
   for (const entry of entries) {
     const name = entry.decl.name;
     if (name.startsWith("--")) continue;
@@ -972,7 +1112,12 @@ function computeElementStyle(
     }
   }
   if (!pseudo) {
-    normalizeThemeColor(style, ctx);
+    if (
+      style.color !== parentStyle.color ||
+      style.backgroundColor !== parentStyle.backgroundColor
+    ) {
+      normalizeThemeColor(style, ctx);
+    }
     if (style.backgroundColor) style.backdrop = style.backgroundColor;
   }
   return style;
@@ -1896,11 +2041,18 @@ export function computeStyledChapter(
   const styles = new Map<StyleNode, ComputedStyle>();
   const pseudoStyles = new Map<StyleNode, { before?: ComputedStyle; after?: ComputedStyle }>();
   const stylesheets = rules;
+  interface CachedElementStyle {
+    style: ComputedStyle;
+    vars: Map<string, string>;
+    before: ComputedStyle | null;
+    after: ComputedStyle | null;
+  }
 
   function visit(
     node: StyleNode,
     parentStyle: ComputedStyle,
     parentVars: Map<string, string>,
+    siblingCache?: Map<string, CachedElementStyle>,
   ): void {
     if (node.type !== "element") return;
     let style = parentStyle;
@@ -1908,17 +2060,68 @@ export function computeStyledChapter(
     if (node.tag === "#document") {
       style = base;
     } else {
-      const vars = new Map<string, string>();
-      style = computeElementStyle(node, parentStyle, stylesheets.rules, ctx, null, parentVars, vars);
-      nodeVars = vars;
-      styles.set(node, style);
-      const before = computePseudoIfAny(node, style, "before", rules.rules, ctx, parentVars);
-      const after = computePseudoIfAny(node, style, "after", rules.rules, ctx, parentVars);
-      if (before || after) pseudoStyles.set(node, { ...(before ? { before } : {}), ...(after ? { after } : {}) });
+      const cacheable =
+        !!siblingCache && rules.cacheSiblings && !hasNodeAttrs(node);
+      const cached = cacheable ? siblingCache!.get(node.tag) : undefined;
+      if (cached) {
+        style = cached.style;
+        nodeVars = cached.vars;
+        styles.set(node, style);
+        if (cached.before || cached.after) {
+          pseudoStyles.set(node, {
+            ...(cached.before ? { before: cached.before } : {}),
+            ...(cached.after ? { after: cached.after } : {}),
+          });
+        }
+      } else {
+        const varsOut = { value: parentVars };
+        style = computeElementStyle(
+          node,
+          parentStyle,
+          stylesheets.index,
+          ctx,
+          null,
+          parentVars,
+          varsOut,
+        );
+        nodeVars = varsOut.value;
+        styles.set(node, style);
+        const before = computePseudoIfAny(
+          node,
+          style,
+          "before",
+          rules.index,
+          ctx,
+          parentVars,
+        );
+        const after = computePseudoIfAny(
+          node,
+          style,
+          "after",
+          rules.index,
+          ctx,
+          parentVars,
+        );
+        if (before || after) {
+          pseudoStyles.set(node, {
+            ...(before ? { before } : {}),
+            ...(after ? { after } : {}),
+          });
+        }
+        if (cacheable) {
+          siblingCache!.set(node.tag, { style, vars: nodeVars, before, after });
+        }
+      }
     }
-    for (const child of node.children) visit(child, style, nodeVars);
+    const childCache =
+      rules.cacheSiblings && node.children.length > 1
+        ? new Map<string, CachedElementStyle>()
+        : undefined;
+    for (const child of node.children) {
+      visit(child, style, nodeVars, childCache);
+    }
   }
-  visit(root, base, new Map());
+  visit(root, base, EMPTY_VARS);
 
   function buildNode(node: StyleNode, inherited: ComputedStyle): StyledNode | null {
     if (node.type === "text") return { type: "text", text: node.text ?? "", style: inherited };
@@ -1972,21 +2175,30 @@ function computePseudoIfAny(
   node: StyleNode,
   parentStyle: ComputedStyle,
   pseudo: "before" | "after",
-  rules: CompiledRule[],
+  rules: RuleIndex,
   ctx: Ctx,
   parentVars?: Map<string, string>,
 ): ComputedStyle | null {
+  if (rules.pseudoRules[pseudo] === 0) return null;
   // Check whether any rule matches this pseudo before doing the full apply.
-  let matched = false;
-  for (const compiled of rules) {
-    for (const selector of compiled.selectors) {
-      if (selector.pseudoElement !== pseudo) continue;
-      if (matchSelector(node, selector, true) !== null) {
+  const consider = (list: readonly IndexedRule[] | undefined): boolean => {
+    if (!list) return false;
+    for (const entry of list) {
+      if (entry.selector.pseudoElement !== pseudo) continue;
+      if (matchSelector(node, entry.selector, true) !== null) return true;
+    }
+    return false;
+  };
+  let matched = consider(rules.universal) ||
+    consider(rules.byTag.get(node.tag)) ||
+    (!!node.attrs.id && consider(rules.byId.get(node.attrs.id)));
+  if (!matched) {
+    for (const name of nodeClassList(node)) {
+      if (consider(rules.byClass.get(name))) {
         matched = true;
         break;
       }
     }
-    if (matched) break;
   }
   if (!matched) return null;
   return computeElementStyle(node, parentStyle, rules, ctx, pseudo, parentVars);
