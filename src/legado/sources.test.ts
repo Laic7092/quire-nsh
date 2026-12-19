@@ -1,5 +1,12 @@
 import { expect, test } from "nsh/test";
-import { sourceExploreCategories, sourceNeedsSession, sourceSessionSupport } from "./sources";
+import {
+  parseDownloadOptions,
+  sourceExploreCategories,
+  sourceLoginUrl,
+  sourceNeedsSession,
+  sourceSessionSupport,
+  sourceTypeOf,
+} from "./sources";
 import type { BookSourceEntry } from "./types";
 
 function source(json: Record<string, unknown>): BookSourceEntry {
@@ -78,4 +85,45 @@ test("only exposes variable and cookie editors when the source needs them", () =
       }),
     ),
   ).toBe(true);
+});
+
+test("parses downloadUrls and identifies file sources", () => {
+  expect(
+    parseDownloadOptions(
+      "简体(G)::https://dl.example.com/down?type=txt&id=1\n简体(U)::https://dl.example.com/down?type=utf8&id=1",
+    ),
+  ).toEqual([
+    { name: "简体(G)", url: "https://dl.example.com/down?type=txt&id=1" },
+    { name: "简体(U)", url: "https://dl.example.com/down?type=utf8&id=1" },
+  ]);
+  expect(parseDownloadOptions("https://example.com/book.txt")).toEqual([
+    { name: "下载", url: "https://example.com/book.txt" },
+  ]);
+  expect(parseDownloadOptions("")).toEqual([]);
+
+  expect(sourceTypeOf(source({ bookSourceType: 3 }))).toBe(3);
+  expect(sourceTypeOf(source({ bookSourceType: 0 }))).toBe(0);
+  expect(sourceTypeOf(source({}))).toBe(0);
+});
+
+test("resolves the source login browser URL", () => {
+  expect(
+    sourceLoginUrl(
+      source({
+        bookSourceName: "login",
+        bookSourceUrl: "https://example.test",
+        loginUrl: "https://example.test/login.php",
+      }),
+    ),
+  ).toBe("https://example.test/login.php");
+  expect(
+    sourceLoginUrl(
+      source({
+        bookSourceName: "relative",
+        bookSourceUrl: "https://example.test",
+        loginUrl: "/user/login",
+      }),
+    ),
+  ).toBe("https://example.test/user/login");
+  expect(sourceLoginUrl(source({ bookSourceName: "none" }))).toBeNull();
 });

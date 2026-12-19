@@ -69,6 +69,8 @@ export interface EngineBook {
   intro?: string | null;
   kind?: string | null;
   origin?: string;
+  sourceType?: number;
+  downloadUrls?: string | null;
   [key: string]: unknown;
 }
 
@@ -80,9 +82,60 @@ export interface EngineChapter {
   isPay?: boolean;
 }
 
+export interface SourceDownloadOption {
+  name: string;
+  url: string;
+}
+
+export interface SourceDownloadResult {
+  path: string;
+  size: number;
+  contentType?: string | null;
+  charset: string;
+  url: string;
+}
+
+export interface SourceCookie {
+  name: string;
+  value: string;
+  domain?: string;
+  path?: string;
+  secure?: boolean;
+  httpOnly?: boolean;
+}
+
+export interface SourceBrowserRequest {
+  url: string;
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string | null;
+  title?: string | null;
+  html?: string | null;
+  preloadJs?: string | null;
+  webJs?: string | null;
+  delayMs?: number;
+  awaitResult?: boolean;
+  reason?: string;
+  bookSourceUrl?: string | null;
+}
+
+export interface SourceBrowserTaskRequest extends SourceBrowserRequest {
+  sourceJson: string;
+  sourceName: string;
+}
+
+export interface WebViewCapture {
+  url: string;
+  title: string;
+  html: string;
+  cookie: string;
+}
+
 export interface SourceDetail {
   book: EngineBook;
   chapters: EngineChapter[];
+  sourceType: number;
+  downloads: SourceDownloadOption[];
 }
 
 export interface ImportedSources {

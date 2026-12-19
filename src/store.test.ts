@@ -69,3 +69,16 @@ test("refuses a duplicate import before writing another copy", async () => {
 
   await deleteContent(first.id);
 });
+
+test("importBook accepts metadata for a downloaded source book", async () => {
+  const bytes = new TextEncoder().encode("第一章 起风\n风从海上来。\n\n第二章 落雨\n雨落在窗上。");
+  const book = await importBook("下载.txt", bytes, [], {
+    title: "带着书名下载",
+    author: "某作者",
+  });
+  expect(book.title).toBe("带着书名下载");
+  expect(book.author).toBe("某作者");
+  const content = await loadBook(book.id);
+  expect(content?.title).toBe("带着书名下载");
+  await deleteContent(book.id);
+});

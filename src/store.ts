@@ -843,6 +843,7 @@ export async function importBook(
   name: string,
   bytes: Uint8Array,
   existingBooks: BookMeta[] = [],
+  options?: { title?: string; author?: string },
 ): Promise<BookMeta> {
   const format = formatOf(name);
   if (!format) throw new Error("只支持 EPUB 和 TXT 文件");
@@ -858,6 +859,8 @@ export async function importBook(
 
   if (content.chapters.length === 0) throw new Error("这本书里没有能读的内容");
   if (!content.title.trim()) content.title = fallbackTitle;
+  if (options?.title?.trim()) content.title = options.title.trim();
+  if (options?.author !== undefined) content.author = options.author.trim();
 
   const contentHash = await sha256Hex(packBook(content));
   const sourceHash = await sha256Hex(bytes);

@@ -4,9 +4,14 @@ import { effect, Scroll, signal, Text, token, View, type Accessor } from "nsh";
 import { Input } from "nsh/base";
 import checkIcon from "../icons/check.svg";
 import closeIcon from "../icons/close.svg";
-import { getCookieHeader } from "../legado/engine";
+import {
+  clearSourceCookies,
+  getCookieHeader,
+  importWebViewCapture,
+} from "../legado/engine";
 import {
   saveSourceSession,
+  sourceLoginUrl,
   sourceSessionSupport,
   sourceVariableHint,
   sourceVariableOf,
@@ -16,6 +21,7 @@ import { messageOf } from "../theme";
 import { IconButton } from "../ui/IconButton";
 import { Sheet } from "../ui/Sheet";
 import { TextButton } from "../ui/TextButton";
+import { SourceWebView, type WebPage } from "./SourceWebView";
 
 interface PairRow {
   id: number;
@@ -78,6 +84,7 @@ export function SourceSessionDialog(props: {
   const cookieRows = signal<PairRow[]>([]);
   const busy = signal(false);
   const note = signal("");
+  const web = signal<WebPage | null>(null);
   let loadedId = "";
 
   effect(() => {
@@ -95,6 +102,7 @@ export function SourceSessionDialog(props: {
       variableRaw.set(parsed.raw);
       cookieRows.set([]);
       note.set("");
+      web.set(null);
     }
     if (showCookie()) {
       void getCookieHeader(source.json, source.url).then((value) => {
@@ -138,6 +146,65 @@ export function SourceSessionDialog(props: {
       .join("; ");
   }
 
+  function canWebLogin(): boolean {
+    const source = props.source();
+    return !!source && sourceLoginUrl(source) !== null;
+  }
+
+  async function syncWebLogin(
+    source: BookSourceEntry,
+    capture: { url: string; title: string; html: string; cookie: string },
+  ) {
+    note.set("正在同步网页登录状态…");
+    try {
+      await importWebViewCapture(source.json, source.url, capture, false);
+      if (props.source()?.id === source.id) {
+        const value = await getCookieHeader(source.json, source.url);
+        const rows = parseCookie(value);
+        cookieRows.set(rows);
+        note.set(
+          rows.length > 0
+            ? `已同步网页登录状态（${rows.length} 个 Cookie），可以关闭后重试。`
+            : "已读取网页 Cookie，但引擎中没有可用的 Cookie。",
+        );
+      }
+    } catch (error) {
+      note.set(messageOf(error));
+    }
+  }
+
+  function openWebLogin() {
+    const source = props.source();
+    if (!source) return;
+    const url = sourceLoginUrl(source);
+    if (!url) return;
+    note.set("");
+    web.set({
+      url,
+      title: `登录 ${source.name}`,
+      note: "在网页里完成登录或验证，然后点“完成”。Cookie 会同步给这个书源。",
+      harvest: true,
+      onDone: (capture) => {
+        void syncWebLogin(source, capture);
+      },
+    });
+  }
+
+  async function clearCookies() {
+    const source = props.source();
+    if (!source || busy()) return;
+    busy.set(true);
+    note.set("");
+    try {
+      await clearSourceCookies(source.json);
+      cookieRows.set([]);
+      note.set("已清除这个书源的 Cookie。");
+    } catch (error) {
+      note.set(messageOf(error));
+    }
+    busy.set(false);
+  }
+
   async function save() {
     const source = props.source();
     if (!source || busy()) return;
@@ -164,6 +231,7 @@ export function SourceSessionDialog(props: {
   };
 
   return (
+    <>
     <Sheet
       open={props.open()}
       onOpenChange={props.onOpenChange}
@@ -264,6 +332,27 @@ export function SourceSessionDialog(props: {
                     保存后会随这个书源的请求自动带上。
                   </Text>
                 </View>
+                <If when={canWebLogin() || cookieRows().length > 0}>
+                  <View class="flex-row flex-wrap items-center gap-2">
+                    <If when={canWebLogin()}>
+                      <TextButton
+                        testID="source-cookie-web-login"
+                        label="网页登录 / 验证"
+                        color={token("primary")}
+                        onPress={openWebLogin}
+                      />
+                    </If>
+                    <If when={cookieRows().length > 0}>
+                      <TextButton
+                        testID="source-cookie-clear"
+                        label="清除 Cookie"
+                        color={token("muted-foreground")}
+                        disabled={busy()}
+                        onPress={() => void clearCookies()}
+                      />
+                    </If>
+                  </View>
+                </If>
                 <View testID="source-cookie-editor" class="gap-2">
                   <If when={cookieRows().length === 0}>
                     <Text class="text-sm text-muted-foreground">还没有 Cookie。</Text>
@@ -332,5 +421,7 @@ export function SourceSessionDialog(props: {
         </View>
       </View>
     </Sheet>
+    <SourceWebView page={web} onClose={() => web.set(null)} />
+    </>
   );
 }

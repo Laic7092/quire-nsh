@@ -6,6 +6,7 @@ import { CenterDialog } from "./src/ui/Overlay";
 import { Page } from "./src/ui/Page";
 import { DiscoverPage } from "./src/DiscoverPage";
 import { BookDetailPage } from "./src/discover/BookDetailPage";
+import { SourceBrowserHost } from "./src/discover/SourceBrowserHost";
 import type { SourceSearchHit } from "./src/legado/types";
 import { pickImportBatch, readDroppedItems, readOpenedPaths } from "./src/importing";
 import { Library } from "./src/Library";
@@ -746,6 +747,7 @@ function App() {
         onClose={() => editingBook.set(null)}
         onSave={handleSaveBookMeta}
       />
+      <SourceBrowserHost />
     </View>
   );
 }

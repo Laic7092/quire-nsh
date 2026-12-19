@@ -12,6 +12,7 @@ import type {
   BookSourceEntry,
   ExploreCategory,
   RssSourceEntry,
+  SourceDownloadOption,
 } from "./types";
 
 const SOURCES_KEY = "quire.sources";
@@ -477,4 +478,52 @@ export function searchUrlFor(source: BookSourceEntry, query: string): string {
     }
   }
   return /^[a-z][a-z0-9+.-]*:/i.test(filled) ? filled : source.url;
+}
+
+/** `bookSourceType`: 0 text, 2 comic, 3 file/download-only. */
+export function sourceTypeOf(source: BookSourceEntry): number {
+  try {
+    const parsed = JSON.parse(source.json) as { bookSourceType?: unknown };
+    const value = Number(parsed.bookSourceType);
+    return Number.isFinite(value) ? value : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** A browser URL for the source's login flow, or null when it has none. */
+export function sourceLoginUrl(source: BookSourceEntry): string | null {
+  try {
+    const parsed = JSON.parse(source.json) as Record<string, unknown>;
+    const raw = typeof parsed.loginUrl === "string" ? parsed.loginUrl.trim() : "";
+    if (!raw) return null;
+    if (/^https?:\/\//i.test(raw)) return raw;
+    if (raw.startsWith("//")) return `https:${raw}`;
+    if (/^https?:\/\//i.test(source.url)) {
+      try {
+        return new URL(raw, source.url).toString();
+      } catch {
+        return source.url;
+      }
+    }
+    return source.url;
+  } catch {
+    return null;
+  }
+}
+
+/** Legado `downloadUrls`: one `名称::URL` pair per line. */
+export function parseDownloadOptions(raw: unknown): SourceDownloadOption[] {
+  if (typeof raw !== "string") return [];
+  const options: SourceDownloadOption[] = [];
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const separator = line.indexOf("::");
+    const name = separator >= 0 ? line.slice(0, separator).trim() : "";
+    const url = separator >= 0 ? line.slice(separator + 2).trim() : line;
+    if (!url) continue;
+    options.push({ name: name || "下载", url });
+  }
+  return options;
 }

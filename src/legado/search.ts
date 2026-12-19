@@ -9,7 +9,7 @@ import {
 } from "./engine";
 import { bodyToHtml } from "./body";
 import { htmlSummary } from "../text";
-import { loadSources } from "./sources";
+import { loadSources, parseDownloadOptions, sourceTypeOf } from "./sources";
 import type {
   EngineBook,
   EngineChapter,
@@ -122,13 +122,34 @@ export async function fetchSourceDetail(
     author: parsed.author || book.author,
     bookUrl: parsed.bookUrl || book.bookUrl,
   };
-  const chapters = await fetchToc(source.json, engineBook);
+  const sourceType =
+    typeof parsed.sourceType === "number" ? parsed.sourceType : sourceTypeOf(source);
+  const downloads = parseDownloadOptions(parsed.downloadUrls);
+  let chapters: EngineChapter[] = [];
+  if (sourceType === 3) {
+    if (downloads.length === 0) {
+      throw new Error("这是下载型书源，但没有解析到可下载的文件链接");
+    }
+  } else {
+    try {
+      chapters = await fetchToc(source.json, engineBook);
+    } catch (error) {
+      if (downloads.length === 0) throw error;
+      // A source with download links can still be readable after downloading;
+      // do not strand the user on a toc error.
+    }
+    if (chapters.length === 0 && downloads.length === 0) {
+      throw new Error("没有解析到章节或下载链接");
+    }
+  }
   return {
     book: {
       ...engineBook,
       intro: cleanIntro(engineBook.intro) ?? null,
     },
     chapters,
+    sourceType,
+    downloads,
   };
 }
 

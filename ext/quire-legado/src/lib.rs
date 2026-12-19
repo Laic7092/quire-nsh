@@ -101,6 +101,29 @@ impl Legado {
     ) -> Result<String, String> {
         imp::content(source_json, book_json, chapter_json).await
     }
+
+    pub async fn download(
+        source_json: String,
+        url: String,
+        dest_path: String,
+    ) -> Result<String, String> {
+        imp::download(source_json, url, dest_path).await
+    }
+
+    pub async fn webview_result(
+        source_json: String,
+        result_json: String,
+    ) -> Result<String, String> {
+        imp::webview_result(source_json, result_json).await
+    }
+
+    pub async fn cookies(source_json: String) -> Result<String, String> {
+        imp::cookies(source_json).await
+    }
+
+    pub async fn clear_cookies(source_json: String) -> Result<String, String> {
+        imp::clear_cookies(source_json).await
+    }
 }
 
 #[cfg(legado_prebuilt)]
@@ -187,6 +210,27 @@ mod imp {
             book_json: *const c_char,
             chapter_json: *const c_char,
         ) -> *mut c_char;
+        fn legado_download(
+            engine: *mut LegadoEngine,
+            source_json: *const c_char,
+            url: *const c_char,
+            dest_path: *const c_char,
+        ) -> *mut c_char;
+        fn legado_webview_result(
+            engine: *mut LegadoEngine,
+            source_json: *const c_char,
+            result_json: *const c_char,
+        ) -> *mut c_char;
+        fn legado_cookies(
+            engine: *mut LegadoEngine,
+            source_json: *const c_char,
+        ) -> *mut c_char;
+        fn legado_clear_cookies(
+            engine: *mut LegadoEngine,
+            source_json: *const c_char,
+        ) -> *mut c_char;
+        fn legado_last_error_code(engine: *const LegadoEngine) -> *mut c_char;
+        fn legado_take_browser_requests() -> *mut c_char;
     }
 
     #[derive(Clone, Copy)]
@@ -247,28 +291,60 @@ mod imp {
         }
     }
 
+    unsafe fn take_owned(text: *mut c_char) -> String {
+        if text.is_null() {
+            return String::new();
+        }
+        let value = unsafe { CStr::from_ptr(text) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { legado_free(text) };
+        value
+    }
+
     unsafe fn take_answer(engine: *mut LegadoEngine, answer: *mut c_char) -> Result<String, String> {
+        // Browser requests are thread-local: drain them while still on the
+        // worker thread that ran the engine call.
+        let browser_json = unsafe { take_owned(legado_take_browser_requests()) };
+        let browser_requests: serde_json::Value =
+            serde_json::from_str(&browser_json).unwrap_or_else(|_| serde_json::Value::Array(Vec::new()));
+        let has_browser = browser_requests
+            .as_array()
+            .is_some_and(|items| !items.is_empty());
         if answer.is_null() {
-            let reason = unsafe { legado_last_error(engine) };
-            let message = if reason.is_null() {
-                "书源请求失败".to_string()
-            } else {
-                let text = unsafe { CStr::from_ptr(reason) }
-                    .to_string_lossy()
-                    .into_owned();
-                unsafe { legado_free(reason) };
+            let code = unsafe { take_owned(legado_last_error_code(engine)) };
+            let message = {
+                let text = unsafe { take_owned(legado_last_error(engine)) };
                 if text.is_empty() {
                     "书源请求失败".to_string()
                 } else {
                     text
                 }
             };
+            if code == "browser_required" || code == "login" || has_browser {
+                let effective = if (code.is_empty() || code == "internal") && has_browser {
+                    "browser_required"
+                } else {
+                    code.as_str()
+                };
+                let envelope = serde_json::json!({
+                    "code": effective,
+                    "message": message,
+                    "browserRequests": browser_requests,
+                });
+                return Err(format!("LEGADO_JSON_ERROR:{envelope}"));
+            }
             return Err(message);
         }
-        let text = unsafe { CStr::from_ptr(answer) }
-            .to_string_lossy()
-            .into_owned();
-        unsafe { legado_free(answer) };
+        let text = unsafe { take_owned(answer) };
+        if has_browser {
+            let envelope = serde_json::json!({
+                "code": "browser_required",
+                "message": "这个书源需要打开网页继续",
+                "browserRequests": browser_requests,
+            });
+            return Err(format!("LEGADO_JSON_ERROR:{envelope}"));
+        }
         Ok(text)
     }
 
@@ -463,6 +539,60 @@ mod imp {
         })
         .await
     }
+
+    pub async fn download(
+        source_json: String,
+        url: String,
+        dest_path: String,
+    ) -> Result<String, String> {
+        run(move || {
+            let handle = handle()?;
+            let source = cstring(&source_json, "source")?;
+            let url = cstring(&url, "url")?;
+            let dest = cstring(&dest_path, "dest_path")?;
+            let answer = unsafe {
+                legado_download(handle.0, source.as_ptr(), url.as_ptr(), dest.as_ptr())
+            };
+            unsafe { take_answer(handle.0, answer) }
+        })
+        .await
+    }
+
+    pub async fn webview_result(
+        source_json: String,
+        result_json: String,
+    ) -> Result<String, String> {
+        run(move || {
+            let handle = handle()?;
+            let source = cstring(&source_json, "source")?;
+            let result = cstring(&result_json, "result")?;
+            let answer = unsafe {
+                legado_webview_result(handle.0, source.as_ptr(), result.as_ptr())
+            };
+            unsafe { take_answer(handle.0, answer) }
+        })
+        .await
+    }
+
+    pub async fn cookies(source_json: String) -> Result<String, String> {
+        run(move || {
+            let handle = handle()?;
+            let source = cstring(&source_json, "source")?;
+            let answer = unsafe { legado_cookies(handle.0, source.as_ptr()) };
+            unsafe { take_answer(handle.0, answer) }
+        })
+        .await
+    }
+
+    pub async fn clear_cookies(source_json: String) -> Result<String, String> {
+        run(move || {
+            let handle = handle()?;
+            let source = cstring(&source_json, "source")?;
+            let answer = unsafe { legado_clear_cookies(handle.0, source.as_ptr()) };
+            unsafe { take_answer(handle.0, answer) }
+        })
+        .await
+    }
 }
 
 #[cfg(not(legado_prebuilt))]
@@ -548,6 +678,29 @@ mod imp {
         _book_json: String,
         _chapter_json: String,
     ) -> Result<String, String> {
+        err()
+    }
+
+    pub async fn download(
+        _source_json: String,
+        _url: String,
+        _dest_path: String,
+    ) -> Result<String, String> {
+        err()
+    }
+
+    pub async fn webview_result(
+        _source_json: String,
+        _result_json: String,
+    ) -> Result<String, String> {
+        err()
+    }
+
+    pub async fn cookies(_source_json: String) -> Result<String, String> {
+        err()
+    }
+
+    pub async fn clear_cookies(_source_json: String) -> Result<String, String> {
         err()
     }
 

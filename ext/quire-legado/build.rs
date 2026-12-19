@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const VERSION: &str = "v0.5.1";
+const VERSION: &str = "v0.6.1";
 
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(legado_prebuilt)");
@@ -73,6 +73,21 @@ fn find_or_fetch(artifact: &str, out: &Path) -> PathBuf {
             return path;
         }
     }
+    // During development the engine is usually checked out next to this app.
+    // Reuse its release static library instead of downloading an older release.
+    if let Ok(manifest) = env::var("CARGO_MANIFEST_DIR") {
+        let sibling = Path::new(&manifest)
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .map(|workspace| workspace.join("legado-engine/target/release/liblegado_engine.a"));
+        if let Some(sibling) = sibling {
+            if sibling.is_file() {
+                println!("cargo:rerun-if-changed={}", sibling.display());
+                return sibling;
+            }
+        }
+    }
     let dir = cache_dir(artifact);
     let raw = dir.join("liblegado_engine_raw.a");
     if raw.is_file() {
@@ -128,6 +143,7 @@ fn localize_quickjs(raw: &Path, artifact: &str, out: &Path) -> PathBuf {
         }
         return cache;
     }
+    let _ = fs::create_dir_all(&cache);
     let tool = ["objcopy", "llvm-objcopy"]
         .into_iter()
         .find(|tool| Command::new(tool).arg("--version").output().is_ok());
