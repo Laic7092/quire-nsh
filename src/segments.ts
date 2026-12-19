@@ -7,8 +7,7 @@
 // can be reused when font size, theme or window width changes.
 
 import type { StyleNode } from "./css";
-import { parseChapter } from "./htmlcss";
-import { unpackChapterCss } from "./chaptercss";
+import { fallbackChapterRoot, parseChapterDocument } from "./chapterFlow";
 
 export interface PreparedSegments {
   /** Stylesheet sources collected while parsing (inline style/link bundles). */
@@ -182,41 +181,9 @@ function trimTree(node: StyleNode, budget: { left: number }, depth: number): voi
 }
 
 function fallbackPlan(message: string): PreparedSegments {
-  const text: StyleNode = {
-    type: "text",
-    tag: "",
-    attrs: {},
-    text: message,
-    children: [],
-    parent: null,
-  };
-  const p: StyleNode = {
-    type: "element",
-    tag: "p",
-    attrs: {},
-    children: [],
-    parent: null,
-  };
-  attach(p, [text]);
-  const body: StyleNode = {
-    type: "element",
-    tag: "body",
-    attrs: {},
-    children: [],
-    parent: null,
-  };
-  attach(body, [p]);
-  const doc: StyleNode = {
-    type: "element",
-    tag: "#document",
-    attrs: {},
-    children: [],
-    parent: null,
-  };
-  attach(doc, [body]);
   return {
     sheets: [],
-    segments: [doc],
+    segments: [fallbackChapterRoot(message)],
     anchorSegments: new Map(),
     segmentChars: [message.length],
     totalChars: message.length,
@@ -226,14 +193,7 @@ function fallbackPlan(message: string): PreparedSegments {
 /** Parses a chapter and cuts it into bounded, independent segment roots. */
 export function prepareChapterSegments(html: string): PreparedSegments {
   try {
-    const unpacked = unpackChapterCss(html);
-    const parsed = parseChapter(unpacked.html);
-    const sheets = [
-      ...unpacked.sheets,
-      ...parsed.sources
-        .filter((source): source is Extract<typeof source, { kind: "inline" }> => source.kind === "inline")
-        .map((source) => source.text),
-    ];
+    const parsed = parseChapterDocument(html);
 
     if (countNodes(parsed.root) > MAX_NODES) {
       const budget = { left: MAX_NODES };
@@ -263,14 +223,10 @@ export function prepareChapterSegments(html: string): PreparedSegments {
       segmentChars.push(counter.chars);
     }
     const totalChars = segmentChars.reduce((sum, value) => sum + value, 0);
-    return { sheets, segments, anchorSegments, segmentChars, totalChars };
+    return { sheets: parsed.sheets, segments, anchorSegments, segmentChars, totalChars };
   } catch {
     return fallbackPlan("此章节无法显示");
   }
-}
-
-export function fallbackSegments(message = "此章节无法显示"): PreparedSegments {
-  return fallbackPlan(message);
 }
 
 export interface LocatedSegment {

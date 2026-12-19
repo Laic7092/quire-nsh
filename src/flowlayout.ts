@@ -18,7 +18,6 @@ import {
   type StyledNode,
   type StyledText,
 } from "./docstyle";
-import { lineRanges, type LineRange } from "./flow";
 import type { Palette } from "./theme";
 import type { ReaderSettings } from "./types";
 
@@ -170,6 +169,7 @@ export interface ImageNode {
   alt: string;
   width: number;
   height: number;
+  href?: string;
   breakBefore: string;
   breakAfter: string;
   breakInside: string;
@@ -648,7 +648,7 @@ function inlineLength(node: InlineNode): number {
     case "br":
       return 1;
     case "image":
-      return Math.max(1, node.alt.length);
+      return 1;
     case "ruby":
       return node.base.reduce((sum, item) => sum + inlineLength(item), 0) + node.rt.length;
     case "group":
@@ -714,6 +714,7 @@ function buildInline(
   plainOut: { value: string },
   pendingMarker: { marker?: MarkerInfo; attach?: (textNode: TextNode) => void; attached?: boolean } | undefined,
   availableWidth: number,
+  linkHref?: string,
 ): InlineNode[] {
   const root = { nodes: [] as InlineNode[] };
   const stack: { container: InlineGroup | typeof root; state: InlineState; close?: () => void }[] = [];
@@ -840,7 +841,10 @@ function buildInline(
         style,
         onImage: true,
       });
-      top.state.plain += alt.length > 0 ? alt : "\ufffc";
+      // Native text layout reports an inline attachment as one U+FFFC
+      // character whatever its alt text is; matching that keeps line ranges
+      // aligned so paged fragments can slice the real image and its links.
+      top.state.plain += "\ufffc";
       top.state.hasContent = true;
       top.state.lastWasBreak = false;
       top.state.pendingSpace = false;
@@ -953,6 +957,22 @@ function buildInline(
     }
     if (ranges.length > 0) nodes = applyHighlightRanges(nodes, ranges, ctx.palette);
   }
+  // A link around block content (HTML allows it) hands its href down to
+  // the inline runs built inside; wrap the run so its text and inline
+  // images keep their link.
+  if (linkHref && nodes.length > 0) {
+    const zero: Length = { px: 0, pct: 0 };
+    const linkStyle: ComputedStyle = {
+      ...baseStyle,
+      backgroundColor: null,
+      paddingTop: zero,
+      paddingRight: zero,
+      paddingBottom: zero,
+      paddingLeft: zero,
+      borderRadius: 0,
+    };
+    nodes = [{ type: "group", style: linkStyle, href: linkHref, children: nodes }];
+  }
   // Anchor offsets were recorded before trailing trim; clamp them.
   for (const anchor of anchors) anchor.offset = Math.min(anchor.offset, plain.length);
   return nodes;
@@ -966,6 +986,7 @@ function buildTable(
   ctx: BuildContext,
   attrs: Record<string, string>,
   inheritedBreak: { before?: string; after?: string; avoidGroup?: string },
+  linkHref?: string,
 ): TableNode {
   const metrics = resolveMetrics(style, parentWidth, false, attrs, ctx, "table");
   const id = newId(state, "b");
@@ -1107,7 +1128,7 @@ function buildTable(
       if (cellEl.attrs.id || cellEl.attrs.name) {
         state.anchors.set(cellEl.attrs.id ?? cellEl.attrs.name!, { kind: "box", nodeId });
       }
-      cellNode.children = buildChildren(cellEl, cellMetrics.contentWidth, state, ctx, undefined);
+      cellNode.children = buildChildren(cellEl, cellMetrics.contentWidth, state, ctx, undefined, linkHref);
       cells.push({ node: cellNode, colspan, rowspan, width: cellWidth, x: 0 });
       col += colspan;
     }
@@ -1279,12 +1300,20 @@ function toChineseNumber(n: number): string {
   return String(value);
 }
 
+function containsBlockElement(node: StyledNode, root = true): boolean {
+  if (node.type !== "element") return false;
+  if (node.style.display === "none") return false;
+  if (!root && (isBlockDisplay(node.style.display) || node.tag === "table")) return true;
+  return node.children.some((child) => containsBlockElement(child, false));
+}
+
 function buildChildren(
   el: StyledElement,
   contentWidth: number,
   state: BuildState,
   ctx: BuildContext,
   pendingMarker: { marker?: MarkerInfo; attach?: (node: TextNode) => void; attached?: boolean } | undefined,
+  linkHref?: string,
 ): FlowNode[] {
   const out: FlowNode[] = [];
   let listCounter = 0;
@@ -1313,6 +1342,7 @@ function buildChildren(
       plainBox,
       pendingMarker,
       contentWidth,
+      linkHref,
     );
     inlineBuffer = [];
     const plain = plainBox.value;
@@ -1378,6 +1408,20 @@ function buildChildren(
     const fitsInline =
       !hasImage ||
       inlineImagesFitLine(child, contentWidth, ctx, inlineLineHeight);
+    const childHref = tag === "a" && child.attrs.href ? child.attrs.href : linkHref;
+    // An <a> around blocks (or around an image too tall for a line) keeps
+    // its link by unwrapping into the children with the href handed down.
+    const blockLink =
+      tag === "a" &&
+      !!child.attrs.href &&
+      (isBlock || !fitsInline || containsBlockElement(child));
+    if (blockLink) {
+      flushInline();
+      out.push(
+        ...buildChildren(child, contentWidth, state, ctx, pendingMarker, child.attrs.href),
+      );
+      continue;
+    }
 
     if (!isBlock && fitsInline) {
       inlineBuffer.push(child);
@@ -1403,7 +1447,9 @@ function buildChildren(
         const captionBox = buildBox(caption, contentWidth, state, ctx, {});
         if (captionBox) out.push(captionBox);
       }
-      out.push(buildTable(child, childStyle, contentWidth, state, ctx, child.attrs, inheritedBreak));
+      out.push(
+        buildTable(child, childStyle, contentWidth, state, ctx, child.attrs, inheritedBreak, childHref),
+      );
       continue;
     }
     if ((tag === "img" || tag === "svg" || tag === "image") && imageSrc(child)) {
@@ -1432,6 +1478,7 @@ function buildChildren(
         alt: child.attrs.alt ?? "",
         width: size.width,
         height: size.height,
+        ...(childHref ? { href: childHref } : {}),
         breakBefore: inheritedBreak.before ?? normalizeBreak(childStyle.breakBefore),
         breakAfter: inheritedBreak.after ?? normalizeBreak(childStyle.breakAfter),
         breakInside: childStyle.breakInside === "avoid" ? "avoid" : "auto",
@@ -1484,7 +1531,7 @@ function buildChildren(
           };
         })()
       : undefined;
-    const box = buildBox(child, contentWidth, state, ctx, inheritedBreak, liMarker);
+    const box = buildBox(child, contentWidth, state, ctx, inheritedBreak, liMarker, childHref);
     if (box && liMarker && !liMarker.attached) {
       // No text child: attach the marker to the first descendant text node.
       attachMarkerToFirstText(box, liMarker.marker);
@@ -1523,6 +1570,7 @@ function buildBox(
   ctx: BuildContext,
   inheritedBreak: { before?: string; after?: string; avoidGroup?: string },
   pendingMarker?: { marker: MarkerInfo; attach?: (node: TextNode) => void; attached?: boolean },
+  linkHref?: string,
 ): BoxNode | null {
   const style = el.style;
   if (style.display === "none") return null;
@@ -1555,7 +1603,7 @@ function buildBox(
   }
   // Propagate avoid group to all descendants when break-inside avoid.
   const groupId = style.breakInside === "avoid" ? id : inheritedBreak.avoidGroup;
-  node.children = buildChildren(el, metrics.contentWidth, state, ctx, markerCtx);
+  node.children = buildChildren(el, metrics.contentWidth, state, ctx, markerCtx, linkHref);
   if (groupId) markAvoidGroup(node.children, groupId);
   // Propagate break-before/after to first/last descendant unit if the box
   // itself has no direct drawable unit.
@@ -1698,11 +1746,50 @@ export interface LayoutImage {
   height: number;
   src: string;
   alt: string;
+  href?: string;
   style: ComputedStyle;
   hidden: boolean;
 }
 
 export type LayoutPrimitive = LayoutBox | LayoutText | LayoutImage;
+
+export interface LineRange {
+  start: number;
+  end: number;
+}
+
+/**
+ * Maps each laid-out line's text back to its UTF-16 range in the source
+ * plain text. Native layout can trim spaces at line breaks; those gaps are
+ * skipped. Returns null for text whose mapping is ambiguous (callers can
+ * still render the line strings as plain text).
+ */
+export function lineRanges(
+  plain: string,
+  lineTexts: readonly string[],
+): LineRange[] | null {
+  const ranges: LineRange[] = [];
+  let cursor = 0;
+  for (const text of lineTexts) {
+    let start = cursor;
+    if (text.length > 0 && !/^\s/.test(text)) {
+      while (start < plain.length && /\s/.test(plain[start])) start += 1;
+    }
+    let end: number;
+    if (plain.startsWith(text, start)) {
+      end = start + text.length;
+    } else {
+      const found = plain.indexOf(text, cursor);
+      if (found < 0 || plain.slice(cursor, found).trim() !== "") return null;
+      start = found;
+      end = found + text.length;
+    }
+    ranges.push({ start, end });
+    cursor = end;
+  }
+  if (plain.slice(cursor).trim() !== "") return null;
+  return ranges;
+}
 
 export interface LaidTextBlock {
   node: TextNode;
@@ -2123,6 +2210,7 @@ function* layoutNode(
         height: node.height,
         src: node.src,
         alt: node.alt,
+        ...(node.href ? { href: node.href } : {}),
         style: node.style,
         hidden: node.style.visibility === "hidden",
       };

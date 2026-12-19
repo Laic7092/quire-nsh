@@ -1,7 +1,6 @@
 // A small CSS subset for EPUB chapters: stylesheet parsing, selector matching
 // and the cascade. The reader does not have a browser layout engine, so only
-// properties that map to TextView's semantic markup or its few inline styles
-// are kept; layout properties stay with the reader's own settings.
+// the properties the flow layout engine understands are kept.
 
 export interface CssDeclaration {
   name: string;

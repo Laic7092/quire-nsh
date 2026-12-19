@@ -1,7 +1,12 @@
 import { expect, open, test } from "nsh/test";
-import { TextView } from "nsh/base";
-import { flattenDocument } from "../src/flow";
-import { paginateLines } from "../src/layout";
+import {
+  buildChapterFlow,
+  parseChapterDocument,
+  styleChapter,
+} from "../src/chapterFlow";
+import { computeFlowLayout, paginateFlow, type TextMeasure } from "../src/flowlayout";
+import { PALETTES } from "../src/theme";
+import { DEFAULT_SETTINGS, type ReaderSettings } from "../src/types";
 
 function seed(paragraphs: number): Record<string, string> {
   const body = "<p>海风一直吹着，船一直往前。船上的灯亮了一夜，天亮时才慢慢暗下去。</p>".repeat(paragraphs);
@@ -109,34 +114,70 @@ test("paged benchmark", async () => {
 
   console.log("");
   console.log("pure pipeline (ms)");
-  console.log("paragraphs\tparse\tflatten\tpaginate\tpages");
+  console.log("paragraphs\tparse\tstyle\tlayout\tpaginate\tpages");
+  const settings: ReaderSettings = {
+    ...DEFAULT_SETTINGS,
+    fontSize: 18,
+    lineHeight: 1.75,
+    pageMargin: 22,
+    paragraphSpacing: 0,
+    theme: "light",
+    mode: "paged",
+    pageAnimation: "slide",
+  };
+  const width = 346;
+  const height = 704;
   for (const count of [60, 300, 1000, 3000]) {
     const html = "<p>海风一直吹着，船一直往前。船上的灯亮了一夜，天亮时才慢慢暗下去。</p>".repeat(count);
     const t0 = performance.now();
-    const document = TextView.parseHtml(html);
+    const document = parseChapterDocument(html);
     const t1 = performance.now();
-    const blocks = flattenDocument(
-      document,
-      { fontSize: 18, lineHeight: 1.75, pageMargin: 22, paragraphSpacing: 0, theme: "light", mode: "paged", pageAnimation: "slide" },
-      346,
-    );
+    const styled = styleChapter(document, {
+      settings,
+      palette: PALETTES.light,
+      width,
+      height,
+    });
     const t2 = performance.now();
-    const pages = paginateLines(
-      blocks.map((block) => ({
-        id: block.id,
-        lines: 2,
-        lineHeight: 32,
-        marginBefore: block.marginBefore,
-        marginAfter: block.marginAfter,
-        keepWithNext: block.keepWithNext,
-        flushable: block.flushable,
-      })),
-      704,
-      { orphans: 2, widows: 2, flushBottom: true },
-    );
+    const flow = buildChapterFlow({
+      styled,
+      width,
+      height,
+      settings,
+      palette: PALETTES.light,
+      annotations: [],
+      chapter: 0,
+      imageSizes: new Map(),
+    });
+    const measured = new Map<string, TextMeasure>();
+    for (const request of flow.measures) {
+      const fontSize = typeof request.textStyle.fontSize === "number" ? request.textStyle.fontSize : 16;
+      const lineHeight =
+        typeof request.textStyle.lineHeight === "number"
+          ? request.textStyle.lineHeight
+          : fontSize * 1.4;
+      const perLine = Math.max(1, Math.floor(request.width / Math.max(1, fontSize)));
+      const lines = [];
+      for (let at = 0; at < Math.max(1, request.plain.length); at += perLine) {
+        const text = request.plain.slice(at, at + perLine);
+        lines.push({
+          text,
+          x: 0,
+          y: lines.length * lineHeight,
+          width: request.width,
+          height: lineHeight,
+          ascender: lineHeight * 0.8,
+          descender: lineHeight * 0.2,
+        });
+      }
+      measured.set(request.id, { lines, height: lines.length * lineHeight });
+    }
+    const laidOut = computeFlowLayout(flow, measured, settings);
     const t3 = performance.now();
+    const pages = paginateFlow(laidOut, height, { orphans: 2, widows: 2 });
+    const t4 = performance.now();
     console.log(
-      `${count}\t\t${(t1 - t0).toFixed(1)}\t${(t2 - t1).toFixed(1)}\t${(t3 - t2).toFixed(1)}\t${pages.length}`,
+      `${count}\t\t${(t1 - t0).toFixed(1)}\t${(t2 - t1).toFixed(1)}\t${(t3 - t2).toFixed(1)}\t${(t4 - t3).toFixed(1)}\t${pages.length}`,
     );
   }
   expect(true).toBe(true);

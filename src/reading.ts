@@ -1,11 +1,8 @@
-// What both reading modes share: how a chapter turns into the text a
-// `TextView` shows, the styles that keep pages line-aligned, and the little
-// messages between the reader and the screen that holds it.
+// What both reading modes share: chapter formatting, position messages and
+// the image bounds used by the flow layout.
 
 import type { Accessor } from "nsh";
-import type { TextViewStyles } from "nsh/base";
-import { escapeHtml } from "./text";
-import type { Palette } from "./theme";
+import { decodeComponent, escapeHtml, resolvePath } from "./text";
 import type { BookFormat, ChapterInfo, ReaderSettings } from "./types";
 
 /** One part of where the reader is: a chapter and how far into it. */
@@ -36,6 +33,16 @@ export interface JumpRequest {
   target?: SearchTarget;
   /** An element id / fragment to land on inside the chapter. */
   anchor?: string;
+}
+
+/** A resolved reading position inside one chapter. */
+export interface ReaderPlace {
+  chapter: number;
+  fraction: number;
+  /** An element id / fragment to land on inside the chapter. */
+  anchor?: string;
+  /** Set by a search result: locate a block and line instead of only a fraction. */
+  target?: SearchTarget;
 }
 
 /** What the footer's arrows can ask a paged chapter. */
@@ -117,42 +124,33 @@ export function chapterHtml(format: BookFormat, title: string, html: string): st
   return `<style>${TXT_CSS}</style><h2>${escapeHtml(title)}</h2>${html}`;
 }
 
-/**
- * The text styles of both modes. Paragraphs are indented and have no margins,
- * and every margin is a whole line: in paged mode a page starts at a multiple
- * of the line height, so no page boundary cuts a line in half.
- */
-export function readingStyles(
-  settings: ReaderSettings,
-  palette: Palette,
-  paragraphGap = 0,
-): TextViewStyles {
-  const line = lineHeightOf(settings);
+export function placeOf(
+  chapter: number,
+  fraction: number,
+  chapterCount: number,
+  extra: Pick<ReaderPlace, "anchor" | "target"> = {},
+): ReaderPlace {
   return {
-    root: {
-      fontSize: settings.fontSize,
-      lineHeight: line,
-      color: palette.foreground,
-      gap: 0,
-    },
-    paragraph: {
-      marginTop: 0,
-      marginBottom: Math.round(line * settings.paragraphSpacing) + paragraphGap,
-      textIndent: "2em",
-      // Chinese books justify their body text (ebook-engine's ZH profile).
-      textAlign: "justify",
-    },
-    heading: {
-      fontSize: settings.fontSize + 2,
-      lineHeight: line,
-      fontWeight: "bold",
-      marginTop: 0,
-      marginBottom: line,
-      color: palette.foreground,
-    },
-    blockquote: { marginTop: line, marginBottom: line, color: palette.muted },
-    link: { color: palette.accent },
-    code: { color: palette.foreground },
+    chapter: clamp(Math.round(chapter), 0, Math.max(0, chapterCount - 1)),
+    fraction: clamp(fraction, 0, 1),
+    ...(extra.anchor ? { anchor: extra.anchor } : {}),
+    ...(extra.target ? { target: extra.target } : {}),
+  };
+}
+
+export function placeFromJump(request: JumpRequest, chapterCount: number): ReaderPlace {
+  return placeOf(request.chapter, request.fraction, chapterCount, {
+    anchor: request.anchor,
+    target: request.target,
+  });
+}
+
+export function copyPlace(place: ReaderPlace): ReaderPlace {
+  return {
+    chapter: place.chapter,
+    fraction: clamp(place.fraction, 0, 1),
+    ...(place.anchor ? { anchor: place.anchor } : {}),
+    ...(place.target ? { target: place.target } : {}),
   };
 }
 
@@ -176,10 +174,10 @@ export function linkTarget(
 /** The fragment part of a link (`#fn1` -> `fn1`). */
 export function linkAnchor(url: string): string | undefined {
   if (!url) return undefined;
-  if (url.startsWith("#")) return decodeURIComponent(url.slice(1));
+  if (url.startsWith("#")) return decodeComponent(url.slice(1));
   const hash = url.indexOf("#");
   if (hash < 0) return undefined;
-  return decodeURIComponent(url.slice(hash + 1));
+  return decodeComponent(url.slice(hash + 1));
 }
 
 /** True for a same-chapter fragment link. */
@@ -187,3 +185,30 @@ export function isFragmentLink(url: string): boolean {
   return !!url && url.startsWith("#");
 }
 
+
+/** Resolves a chapter link to the chapter and anchor the reader should open. */
+export function linkDestination(
+  chapters: ChapterInfo[],
+  from: number,
+  url: string,
+): { chapter: number; anchor?: string } | null {
+  const anchor = linkAnchor(url);
+  if (isFragmentLink(url)) return { chapter: from, ...(anchor ? { anchor } : {}) };
+  const target = linkTarget(chapters, chapters[from], url, resolvePath);
+  return target >= 0 ? { chapter: target, ...(anchor ? { anchor } : {}) } : null;
+}
+
+/** The URL to hand to the system, or null for chapter links. Some EPUBs
+    write a web address without its scheme (`www.example.com`). */
+export function externalUrl(url: string): string | null {
+  const value = url.trim();
+  if (/^(https?:|mailto:|tel:)/i.test(value)) return value;
+  if (/^www\./i.test(value)) return `https://${value}`;
+  if (value.startsWith("//")) return `https:${value}`;
+  return null;
+}
+
+/** True for links meant to be handed to the system browser or another app. */
+export function isExternalLink(url: string): boolean {
+  return externalUrl(url) !== null;
+}

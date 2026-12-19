@@ -12,9 +12,10 @@
   是一段，超大或畸形章节会按块拆成多个受控分段；每段先在列表外完成测量，再把确定高度的
   行插入列表，向上加载上一段时把固定高度行插到顶部，不改变已显示行的高度，滚动不会
   重新排版或回弹。
-- **分页**：一屏一页，左右滑动（iOS / Android 是原生分页滚动）或点屏幕两侧翻页；
-  当前章前后各预排相邻章节，章节头尾可以在同一个横向分页列表里连续滑动过去，
-  章末再往前就进入下一章，章首往回就落到上一章的最后一页，不用重新排版等待。
+- **分页**：一屏一页，左右滑动或点屏幕两侧翻页；连续快速点击时，每次点击都会立即
+  结束上一次翻页动画并开始下一次，不会在松手后继续排队把剩余计数翻完；
+  当前章前后各预排相邻章节，章末继续往后就进入下一章，章首往回就落到上一章的最后一页，
+  不用重新排版等待。
   页尾显示“第 n / 共 m 页”。翻页动画在「Aa → 翻页动画」里选：
   **滑动**是整个页面滑动、下一页从底下层叠露出的覆盖式翻页，
   **淡入淡出**是上下两页原地的交叉淡入；切换动画不会重新分页。
@@ -55,7 +56,8 @@ content inset 避开刘海，滚动时文字可以进入状态栏和 Home 指示
   仍留在行内流里；
   `#id` 锚点、目录锚点、脚注回跳和搜索命中都能定位到具体行/页。
   取 EPUB 3 的 `cover-image` / EPUB 2 的 `meta name="cover"` 作书架封面；
-  同一张图片按路径只存一份，显示某章时再解析成 data URL；文内链接可在章之间跳转。
+  同一张图片按路径只存一份，显示某章时再解析成 data URL；文内链接可在章之间跳转，
+  点击外部链接交给系统打开，长按（桌面右键）链接可以打开或复制链接地址。
 - **TXT**：自动识别 UTF-8（含 BOM）、UTF-16、GBK/GB18030 编码；
   按「第…章 / 序章 / 番外 / Chapter N」等标题分章，没有标题时按长度分节；
   自动丢掉书站留下的横幅和广告行。
@@ -130,9 +132,10 @@ nsh package          # 打包安装包
 ```
 
 `nsh.json` 里声明了 `picker`（选文件）、`statusBar`（状态栏跟随主题）、
-`openUrl`（打开正文外链）、`fs`（读写 `${dataDir}`）和 `network`（WebDAV 同步）几项能力，
-分别用于导入书籍、夜间模式的状态栏、外链、把书的内容写到 App 数据目录和同步。删除这些项仍可运行，
-但导入按钮会报权限错误、外链打不开、状态栏不跟随主题、同步请求会被拒绝，内容只能存进键值存储。
+`openUrl`（打开正文外链）、`clipboard`（复制链接）、`fs`（读写 `${dataDir}`）和
+`network`（WebDAV 同步）几项能力，分别用于导入书籍、夜间模式的状态栏、外链、复制链接、
+把书的内容写到 App 数据目录和同步。删除这些项仍可运行，但导入按钮会报权限错误、外链打不开、
+复制链接失败、状态栏不跟随主题、同步请求会被拒绝，内容只能存进键值存储。
 `fileTypes` 让系统把 EPUB / TXT 交给 Quire 打开（文件 App、Safari、AirDrop、桌面双击），
 应用会监听 `Application.on("openFiles")` 并直接导入。
 
@@ -147,18 +150,17 @@ src/importing.ts      导入：选文件、系统打开、拖放的统一读取�
 src/syncRun.ts        完整同步：执行 WebDAV 同步并把结果写回本地存储
 src/Reader.tsx        阅读界面的外壳：悬浮 chrome、章节目录、进度保存
 src/reader/ReaderSettings.tsx  阅读设置面板：翻页方式、背景主题与字号/行距/边距控制
-src/Seamless.tsx      无缝滚动：按章虚拟化的 List，跨章连续滚动与位置恢复
-src/Paged.tsx         分页：铺满屏幕的横向原生分页容器、层叠滑动/淡入淡出、整页页头页尾、翻页接口
+src/Seamless.tsx      无缝滚动：按章虚拟化的 List，分段窗口、跨章连续滚动与位置恢复
+src/Paged.tsx         分页：共享流按断页规则切成页（只挂载附近页）、层叠滑动/淡入淡出、整页页头页尾、翻页接口
+src/chapterFlow.ts    共享章节管线：解析/样式/图片尺寸/flow 构建与排版任务、错误兜底与内容指纹
+src/flowSession.ts    共享排版会话：缓存键、LRU 布局缓存与分批离屏测量队列
+src/segments.ts       滚动模式章节分段、锚点段索引与章节比例定位
 src/docstyle.ts       CSS 计算样式：盒模型、字体、颜色、列表、表格、断页、媒体查询与变量
 src/flowlayout.ts     排版引擎：样式 DOM -> 盒/行内树 -> 测量请求 -> 连续流 + 断页单元
-src/FlowRender.tsx    原生渲染：Text/View/Image 图元、测量组件、分页裁剪窗口
+src/FlowRender.tsx    原生渲染：Text/View/Image 图元、共享测量组件与超时兜底、分页裁剪窗口
 src/chaptercss.ts     章节样式包（随章节保存的 CSS）
 src/fonts.ts          书内 @font-face 的运行时注册与字体族别名
-src/flow.ts           旧版 TextView 文档拍平（保留给旧分页与测试）
-src/layout.ts         旧版分页装箱（保留兼容与测试）
-src/FlowText.tsx      旧版页面片段渲染（保留兼容与测试）
-src/paginate.ts       旧版基于 TextView 高度测量的分页（保留兼容与测试）
-src/reading.ts        两种模式共用的排版样式、章标题、位置类型
+src/reading.ts        两种模式共用的章标题格式化、位置/跳转/链接解析与图片边界
 src/search.ts         全文搜索：纯文本抽取、归一化与位置映射、分批扫描、片段高亮
 src/store.ts          持久化：书架索引、拆分后的书内容、派生搜索缓存、设置、阅读进度
 src/sync.ts           同步：catalog/内容包、合并规则、墓碑、进度/封面同步
@@ -168,16 +170,17 @@ src/types.ts          共享类型
 src/theme.ts          阅读配色、封面配色与共用颜色常量、错误文案
 src/epub.ts           EPUB 解析（container / OPF / spine / nav / NCX / 图片引用 / 样式表加载）
 src/css.ts            EPUB CSS 子集：样式表、选择器、@media/@import 与层叠
-src/htmlcss.ts        章节 XHTML 解析与归一化：套用 CSS 子集，输出 TextView 支持的语义 HTML
+src/htmlcss.ts        章节 XHTML 解析与归一化：产出小 DOM 并收集样式来源
 src/txt.ts            TXT 分章与段落
 src/text.ts           编码识别（UTF-8 / UTF-16 / GBK）、HTML 工具、路径解析
 src/gbk-table.ts      GBK 码表（生成的字符串，供没有 GBK 解码器的平台使用）
 src/zip.ts            ZIP 目录与条目读取；解压走平台 zlib
 src/inflate.ts        纯 TypeScript 的 DEFLATE 解压（Web 上没有 zlib 时的回退）
-src/layout.test.ts    行盒分页与文档拍平的单元测试
-src/paginate.test.ts  旧版分页单元测试
+src/chapterFlow.test.ts 共享章节管线、排版任务与缓存指纹的单元测试
+src/flowSession.test.ts 布局缓存键、LRU 缓存与测量队列的单元测试
+src/reading.test.ts   位置换算与章节链接解析的单元测试
 src/import.test.ts    解析层单元测试
-bench/paged.test.tsx  分页性能基准（打开章节、翻页、纯解析/拍平/分页耗时）
+bench/paged.test.tsx  分页性能基准（打开章节、翻页、纯解析/样式/排版/分页耗时）
 src/store.test.ts     拆分存储与旧格式兼容的单元测试
 App.test.tsx          界面的端到端测试（导入、阅读、目录、删除、两种模式、进度恢复）
 ```

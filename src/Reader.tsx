@@ -4,12 +4,14 @@
 
 import {
   cleanup,
+  Clipboard,
   computed,
   effect,
   Image,
   Keyboard,
   lifecycle,
   List,
+  openUrl,
   safeArea,
   Scroll,
   setColorScheme,
@@ -38,7 +40,7 @@ import {
   type SelectionInfo,
 } from "./annotations";
 import { IconButton } from "./ui/IconButton";
-import { FullscreenDialog } from "./ui/Overlay";
+import { CenterDialog, FullscreenDialog } from "./ui/Overlay";
 import { Page } from "./ui/Page";
 import { Sheet } from "./ui/Sheet";
 import { glassSurface, glassTintSurface, isMobile } from "./ui/surface";
@@ -47,6 +49,9 @@ import { PagedReader } from "./Paged";
 import { SeamlessReader } from "./Seamless";
 import {
   clamp,
+  externalUrl,
+  isExternalLink,
+  linkDestination,
   type ChapterSource,
   type JumpRequest,
   type PagedApi,
@@ -130,6 +135,12 @@ export function Reader(props: ReaderProps) {
   const noteTarget = signal<SelectionInfo | null>(null);
   const preview = signal<{ src: string; alt?: string } | null>(null);
   const viewerHeight = signal(0);
+  const linkMenu = signal<{
+    chapter: number;
+    url: string;
+    destination: { chapter: number; anchor?: string } | null;
+  } | null>(null);
+  const linkNotice = signal<string | null>(null);
   // Immersive reading: one tap on the text brings the chrome back.
   const chrome = signal(true);
   const surfaceWidth = signal(0);
@@ -196,6 +207,24 @@ export function Reader(props: ReaderProps) {
         Math.abs(item.fraction - fraction()) < 0.01,
     ),
   );
+
+  const linkMenuTarget = computed(() => {
+    const link = linkMenu();
+    if (!link) return "";
+    if (!link.destination) return link.url;
+    const title =
+      props.content.chapters[link.destination.chapter]?.title ||
+      `第 ${link.destination.chapter + 1} 章`;
+    return link.destination.anchor ? `${title} · #${link.destination.anchor}` : title;
+  });
+  const linkMenuCanOpen = computed(() => {
+    const link = linkMenu();
+    return !!link && (!!link.destination || isExternalLink(link.url));
+  });
+  const linkMenuOpenLabel = computed(() => {
+    const link = linkMenu();
+    return link?.destination ? "跳转到链接" : "打开链接";
+  });
 
   const visibleSearchResults = computed(() =>
     searchResults().slice(0, searchDisplayLimit()),
@@ -391,14 +420,66 @@ export function Reader(props: ReaderProps) {
     if (chapter() > 0) jumpTo(chapter() - 1, 1);
   }
 
-  /** An in-text link: jump there (or to a fragment), and swallow the press. */
-  function handleLink(target: number, anchor?: string) {
-    tapSuppressedUntil = Date.now() + 350;
-    if (target === chapter() && anchor) {
-      jumpTo(target, fraction(), undefined, anchor);
+  /** Follow a resolved in-text link, or hand an external URL to the system. */
+  function followLink(
+    fromChapter: number,
+    url: string,
+    destination: { chapter: number; anchor?: string } | null,
+  ) {
+    if (destination) {
+      if (destination.chapter === chapter() && destination.anchor) {
+        jumpTo(destination.chapter, fraction(), undefined, destination.anchor);
+        return;
+      }
+      jumpTo(destination.chapter, 0, undefined, destination.anchor);
       return;
     }
-    jumpTo(target, 0, undefined, anchor);
+    const external = externalUrl(url);
+    if (external) {
+      void openUrl(external)
+        .then((result) => {
+          if (!result.opened) linkNotice.set("无法打开链接");
+        })
+        .catch(() => linkNotice.set("无法打开链接"));
+    }
+  }
+
+  /** An in-text link tap: follow it, and swallow the surface tap. */
+  function handleLink(fromChapter: number, url: string) {
+    tapSuppressedUntil = Date.now() + 350;
+    followLink(
+      fromChapter,
+      url,
+      linkDestination(props.content.chapters, fromChapter, url),
+    );
+  }
+
+  /** A long press or secondary click on a link: offer its actions. */
+  function handleLinkLongPress(fromChapter: number, url: string) {
+    tapSuppressedUntil = Date.now() + 350;
+    linkMenu.set({
+      chapter: fromChapter,
+      url,
+      destination: linkDestination(props.content.chapters, fromChapter, url),
+    });
+  }
+
+  function openMenuLink() {
+    const link = linkMenu();
+    if (!link) return;
+    linkMenu.set(null);
+    followLink(link.chapter, link.url, link.destination);
+  }
+
+  function copyMenuLink() {
+    const link = linkMenu();
+    if (!link) return;
+    linkMenu.set(null);
+    void Clipboard.writeText(link.url)
+      .then((status) => {
+        if (status === "failed") linkNotice.set("复制链接失败");
+      })
+      .catch(() => linkNotice.set("复制链接失败"));
   }
 
   function turn(delta: 1 | -1) {
@@ -688,6 +769,7 @@ export function Reader(props: ReaderProps) {
               annotationRevision={annotationRevision}
               onPosition={reportPosition}
               onLink={handleLink}
+              onLinkLongPress={handleLinkLongPress}
               onImage={(image) => preview.set(image)}
               onSelection={reportSelection}
               onHighlight={(chapterIndex) => addHighlight(chapterIndex)}
@@ -713,6 +795,7 @@ export function Reader(props: ReaderProps) {
             annotations={displayAnnotations}
             onPosition={reportPosition}
             onLink={handleLink}
+            onLinkLongPress={handleLinkLongPress}
             onImage={(image) => preview.set(image)}
             onSelection={reportSelection}
             onHighlight={(chapterIndex) => addHighlight(chapterIndex)}
@@ -1272,6 +1355,103 @@ export function Reader(props: ReaderProps) {
           </View>
         </If>
       </Sheet>
+
+      <Sheet
+        open={linkMenu() !== null}
+        onOpenChange={(open) => {
+          if (!open) linkMenu.set(null);
+        }}
+        title="链接"
+        closeLabel="关闭链接菜单"
+        closeTestID="link-menu-close"
+        onClose={() => linkMenu.set(null)}
+        detents={["medium"]}
+        defaultDetent="medium"
+        background={palette().bar}
+        foreground={palette().foreground}
+        border={palette().border}
+        overlay={palette().overlay}
+        closeSurface={glassSurface(true, palette())}
+      >
+        <If when={linkMenu() !== null}>
+          <View testID="link-menu-sheet">
+            <View
+              style={{
+                paddingHorizontal: 16,
+                paddingVertical: 12,
+                borderBottomWidth: 1,
+                borderColor: palette().border,
+              }}
+            >
+              <Text
+                testID="link-menu-target"
+                class="text-xs"
+                style={{ color: palette().muted, numberOfLines: 3 }}
+              >
+                {linkMenuTarget()}
+              </Text>
+            </View>
+            <If when={linkMenuCanOpen()}>
+              <View
+                testID="link-menu-open"
+                role="button"
+                accessibilityLabel={linkMenuOpenLabel()}
+                onPress={openMenuLink}
+                class="flex-row items-center gap-3 px-4 py-3.5 active:opacity-70"
+                style={{
+                  borderBottomWidth: 1,
+                  borderColor: palette().border,
+                }}
+              >
+                <Text class="text-sm" style={{ color: palette().accent }}>
+                  {linkMenuOpenLabel()}
+                </Text>
+              </View>
+            </If>
+            <View
+              testID="link-menu-copy"
+              role="button"
+              accessibilityLabel="复制链接"
+              onPress={copyMenuLink}
+              class="flex-row items-center gap-3 px-4 py-3.5 active:opacity-70"
+              style={{
+                borderBottomWidth: 1,
+                borderColor: palette().border,
+              }}
+            >
+              <Text class="text-sm" style={{ color: palette().foreground }}>
+                复制链接
+              </Text>
+            </View>
+          </View>
+        </If>
+      </Sheet>
+
+      <CenterDialog open={linkNotice() !== null} testID="reader-notice">
+        <View class="items-center" style={{ gap: 14 }}>
+          <Text
+            testID="reader-notice-text"
+            class="text-sm"
+            style={{ color: palette().foreground, textAlign: "center" }}
+          >
+            {linkNotice() ?? ""}
+          </Text>
+          <View
+            testID="reader-notice-close"
+            role="button"
+            onPress={() => linkNotice.set(null)}
+            class="rounded-lg px-4 py-2 active:opacity-70"
+            style={{ backgroundColor: palette().accent }}
+          >
+            <Text
+              class="text-sm font-medium"
+              style={{ color: palette().accentForeground }}
+            >
+              知道了
+            </Text>
+          </View>
+        </View>
+      </CenterDialog>
 
       <FullscreenDialog
         open={preview() !== null}

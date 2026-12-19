@@ -1,9 +1,7 @@
-// Paged reading: the chapter is measured once by native `<Text>` layout,
-// turned into line boxes, paginated by our own rules, and drawn as native
-// `<Text>` page fragments. Blocks that need `TextView`'s richer renderer
-// (tables, formulas, images, details) stay atomic. The list around the
-// current chapter also holds its neighbours' pages, so a swipe or a tap at
-// a chapter edge turns the page without rebuilding or waiting.
+// Paged reading: the chapter's shared flow layout is cut into pages by our
+// own break rules and drawn as native `<Text>` page fragments. The page list
+// around the current chapter also holds its neighbours' pages, so a swipe or
+// a tap at a chapter edge turns the page without rebuilding or waiting.
 
 import {
   cleanup,
@@ -22,40 +20,40 @@ import {
   type PanEvent,
   type ViewStyle,
 } from "nsh";
-import { parseChapter } from "./htmlcss";
-import { unpackChapterCss } from "./chaptercss";
-import { computeStyledChapter } from "./docstyle";
 import {
-  buildFlow,
-  collectImageSources,
-  createFlowLayoutSession,
-  loadImageSizes,
+  chapterDocument,
+  contentFingerprint,
+  fallbackChapterDocument,
+  layoutChapterFlow,
+  type ChapterDocument,
+} from "./chapterFlow";
+import {
   paginateFlow,
   pageIndexAtY,
   yOfAnchor,
   yOfBlockOffset,
-  type FlowBuild,
   type FlowLayout,
   type ImageSize,
-  type MeasureRequest,
   type PagePlan,
-  type TextMeasure,
 } from "./flowlayout";
-import { FlowLayer, MeasureFlowText } from "./FlowRender";
-import { fontRevision } from "./fonts";
-import { resolvePath } from "./text";
+import { FlowLayer, MeasurePass } from "./FlowRender";
 import {
-  chapterHtml,
+  LayoutCache,
+  createFlowMeasurer,
+  flowCacheKey,
+  flowSettingsSignature,
+} from "./flowSession";
+import { fontRevision } from "./fonts";
+import {
   clamp,
-  isFragmentLink,
   lineHeightOf,
-  linkAnchor,
-  linkTarget,
-  readerImageLimits,
+  placeFromJump,
+  placeOf,
   type ChapterSource,
   type JumpRequest,
   type PagedApi,
   type PositionReport,
+  type ReaderPlace,
   type SearchTarget,
 } from "./reading";
 import {
@@ -80,7 +78,8 @@ export interface PagedProps {
   annotations: Accessor<BookAnnotation[]>;
   annotationRevision: Accessor<number>;
   onPosition: (position: PositionReport) => void;
-  onLink: (chapter: number, anchor?: string) => void;
+  onLink: (chapter: number, url: string) => void;
+  onLinkLongPress: (chapter: number, url: string) => void;
   onImage: (image: { src: string; alt?: string }) => void;
   onSelection: (selection: SelectionInfo) => void;
   onHighlight: (chapter: number) => void;
@@ -111,18 +110,6 @@ interface PageEntry {
   page: PagePlan;
 }
 
-interface MeasurePass {
-  version: number;
-  requests: MeasureRequest[];
-}
-
-interface RestorePlace {
-  chapter: number;
-  fraction: number;
-  target?: SearchTarget;
-  anchor?: string;
-}
-
 /** The page holding a search target's block and line, or -1 when unknown. */
 function pageIndexForTarget(layout: ChapterLayout, target: SearchTarget): number {
   if (!target.blockId) return -1;
@@ -130,25 +117,6 @@ function pageIndexForTarget(layout: ChapterLayout, target: SearchTarget): number
   if (y === null) return -1;
   return pageIndexAtY(layout.pages, y);
 }
-
-interface MeasureJob {
-  generation: number;
-  version: number;
-  requests: MeasureRequest[];
-  resolve: (results: Map<string, TextMeasure> | null) => void;
-  onResult?: (id: string, result: TextMeasure) => void;
-}
-
-interface ActiveMeasure extends MeasureJob {
-  results: Map<string, TextMeasure>;
-  queue: MeasureRequest[];
-  expected: Set<string>;
-  timer: number;
-}
-
-/** Text blocks measured in parallel per batch; keeps the number of hidden
-    native text views bounded even for very long chapters. */
-const MEASURE_BATCH_SIZE = 24;
 
 export function PagedReader(props: PagedProps) {
   const start = props.start();
@@ -163,7 +131,6 @@ export function PagedReader(props: PagedProps) {
   const entryIndex = signal(0);
   const entries = signal<PageEntry[]>([]);
   const building = signal(true);
-  const measureRequest = signal<MeasurePass | null>(null);
   // True while a swipe or a page-turn animation is in flight: neighbouring
   // pages need their own head and tail while both are on screen.
   const turning = signal(false);
@@ -231,27 +198,24 @@ export function PagedReader(props: PagedProps) {
   let disposed = false;
   let generation = 0;
   let nextPageId = 1;
-  let nextMeasureVersion = 1;
-  let activeMeasure: ActiveMeasure | null = null;
-  let measureJobs: MeasureJob[] = [];
-  const cache = new Map<string, ChapterLayout>();
+  const measurer = createFlowMeasurer();
+  const cache = new LayoutCache<ChapterLayout>(24);
   const imageSizes = new Map<string, ImageSize>();
   const activeLayouts = new Map<number, ChapterLayout>();
   const pendingLayouts = new Map<number, string>();
   const entryCache = new WeakMap<ChapterLayout, PageEntry[]>();
   let rangeLo = -1;
   let rangeHi = -1;
-  let restore: RestorePlace | null = {
-    chapter: startChapter,
-    fraction: clamp(start.fraction, 0, 1),
-  };
+  let restore: ReaderPlace | null = placeOf(
+    startChapter,
+    start.fraction,
+    props.chapters.length,
+  );
   let activeEntryId: number | null = null;
-  // Where a run of taps is heading. Each tap extends the goal by one page and
-  // the pager animates one page at a time towards it, so rapid taps chain
-  // smoothly instead of interrupting or queuing one long jump.
-  let goal: number | null = null;
   let animToken = 0;
   let animating = false;
+  /** Page index the running animation is heading towards, if any. */
+  let animTarget: number | null = null;
   let lastSentChapter = -1;
   let lastSentFraction = -1;
   let lastMetrics = "";
@@ -265,132 +229,14 @@ export function PagedReader(props: PagedProps) {
   // While the finger is down (or a page-turn animation is running), both
   // pages on screen keep their own head and tail.
   let dragging = false;
-  let turnTimer: number | undefined;
-
-  function clearTurnTimer() {
-    if (turnTimer !== undefined) {
-      clearTimeout(turnTimer);
-      turnTimer = undefined;
-    }
-  }
 
   function beginTurning() {
-    clearTurnTimer();
     turning.set(true);
   }
 
   function stopTurning() {
-    clearTurnTimer();
     dragging = false;
     turning.set(false);
-  }
-
-  function finishMeasure(results: Map<string, TextMeasure> | null) {
-    const active = activeMeasure;
-    if (!active) return;
-    clearTimeout(active.timer);
-    activeMeasure = null;
-    measureRequest.set(null);
-    active.resolve(results);
-  }
-
-  function cancelMeasurements() {
-    const jobs = measureJobs;
-    measureJobs = [];
-    for (const job of jobs) job.resolve(null);
-    if (activeMeasure) finishMeasure(null);
-  }
-
-  function armMeasureTimeout(active: ActiveMeasure) {
-    clearTimeout(active.timer);
-    active.timer = setTimeout(() => {
-      if (activeMeasure !== active) return;
-      // Let the layout session synthesize approximate lines for anything that
-      // did not report; keep whatever real measurements arrived.
-      const done = active.results;
-      finishMeasure(done);
-      pumpMeasure();
-    }, 3000);
-  }
-
-  function startMeasureBatch(active: ActiveMeasure) {
-    if (active.queue.length === 0) {
-      const done = active.results;
-      finishMeasure(done);
-      pumpMeasure();
-      return;
-    }
-    const batch = active.queue.splice(0, MEASURE_BATCH_SIZE);
-    active.expected = new Set(batch.map((request) => request.id));
-    measureRequest.set({ version: active.version, requests: batch });
-    armMeasureTimeout(active);
-  }
-
-  function pumpMeasure() {
-    if (activeMeasure || disposed) return;
-    while (measureJobs.length > 0) {
-      const job = measureJobs.shift()!;
-      if (job.generation !== generation) {
-        job.resolve(null);
-        continue;
-      }
-      if (job.requests.length === 0) {
-        job.resolve(new Map());
-        continue;
-      }
-      const active: ActiveMeasure = {
-        ...job,
-        results: new Map(),
-        queue: job.requests.slice(),
-        expected: new Set(),
-        timer: 0,
-      };
-      activeMeasure = active;
-      startMeasureBatch(active);
-      return;
-    }
-  }
-
-  function measureTexts(
-    requests: MeasureRequest[],
-    gen: number,
-    onResult?: (id: string, result: TextMeasure) => void,
-  ): Promise<Map<string, TextMeasure> | null> {
-    return new Promise((resolve) => {
-      if (gen !== generation || disposed) {
-        resolve(null);
-        return;
-      }
-      measureJobs.push({
-        generation: gen,
-        version: nextMeasureVersion++,
-        requests,
-        resolve,
-        onResult,
-      });
-      pumpMeasure();
-    });
-  }
-
-  function reportMeasure(
-    version: number | string,
-    id: string,
-    result: TextMeasure,
-  ) {
-    const active = activeMeasure;
-    if (!active || active.version !== Number(version)) return;
-    if (!active.expected.has(id)) return;
-    active.results.set(id, result);
-    active.onResult?.(id, result);
-    active.expected.delete(id);
-    if (active.expected.size === 0) {
-      if (active.queue.length > 0) startMeasureBatch(active);
-      else {
-        const done = active.results;
-        finishMeasure(done);
-        pumpMeasure();
-      }
-    }
   }
 
   function entriesFor(layout: ChapterLayout, index: number): PageEntry[] {
@@ -408,25 +254,15 @@ export function PagedReader(props: PagedProps) {
     return list;
   }
 
-  function layoutKey(
-    index: number,
-    raw: string,
-    width: number,
-    height: number,
-    settings: ReaderSettings,
-  ): string {
-    return `${index}|${raw.length}|${width}|${height}|${settings.fontSize}|${settings.lineHeight}|${settings.pageMargin}|${settings.paragraphSpacing}|${settings.fontFamily ?? "book"}|${settings.theme}|${annotationSignature(props.annotations(), index)}|${fontRevision()}`;
-  }
-
   function resetWindow() {
     finishTimers();
     generation += 1;
     animToken += 1;
     animating = false;
-    goal = null;
+    animTarget = null;
     stopTurning();
     position.set(0);
-    cancelMeasurements();
+    measurer.cancel();
     activeLayouts.clear();
     pendingLayouts.clear();
     rangeLo = -1;
@@ -492,8 +328,28 @@ export function PagedReader(props: PagedProps) {
     reportEntry(target, true);
   }
 
-  /** Place the pager at page `index`, immediately or with one page's
-      animation. If a run of taps left a `goal`, the animation chains on. */
+  /**
+   * Ends the running page animation immediately at its target, committing
+   * that page. Rapid taps use this to turn each tap into its own page turn
+   * instead of queuing animations behind the finger.
+   */
+  function settleRunningAnimation(): number {
+    if (!animating || animTarget === null) return entryIndex();
+    const list = entries();
+    const target = clamp(animTarget, 0, Math.max(0, list.length - 1));
+    animToken += 1;
+    animating = false;
+    animTarget = null;
+    void position.stop();
+    position.set(-target * Math.max(1, areaWidth()));
+    commitPage(target);
+    stopTurning();
+    finishTimers();
+    if (deferredSync) flushSync();
+    return target;
+  }
+
+  /** Place the pager at page `index`, immediately or with one page's animation. */
   function placeAt(index: number, animated: boolean, duration = 200) {
     const width = Math.max(1, areaWidth());
     const list = entries();
@@ -504,7 +360,8 @@ export function PagedReader(props: PagedProps) {
     const token = animToken;
     if (!animated) {
       animating = false;
-      goal = null;
+      animTarget = null;
+      void position.stop();
       stopTurning();
       finishTimers();
       position.set(to);
@@ -513,24 +370,16 @@ export function PagedReader(props: PagedProps) {
       return;
     }
     animating = true;
+    animTarget = target;
     beginTurning();
     beginScrollAnimation();
     void position.stop();
     void position.timing(to, { duration, easing: Easing.out(Easing.cubic) }).then(({ finished }) => {
       if (disposed || token !== animToken) return;
       if (!finished) return;
-      commitPage(target);
-      position.set(to);
-      const wanted = goal;
-      if (wanted !== null && wanted !== target) {
-        const next = target + (wanted > target ? 1 : -1);
-        if (next >= 0 && next < entries().length) {
-          placeAt(next, true, 170);
-          return;
-        }
-      }
-      goal = null;
       animating = false;
+      animTarget = null;
+      commitPage(target);
       position.set(to);
       stopTurning();
       finishTimers();
@@ -600,7 +449,7 @@ export function PagedReader(props: PagedProps) {
       activeEntryId = list[index]?.id ?? null;
       animToken += 1;
       animating = false;
-      goal = null;
+      animTarget = null;
       stopTurning();
       position.set(-index * Math.max(1, areaWidth()));
       restore = null;
@@ -637,7 +486,7 @@ export function PagedReader(props: PagedProps) {
       if (changed) {
         animToken += 1;
         animating = false;
-        goal = null;
+        animTarget = null;
         stopTurning();
         position.set(-targetIndex * Math.max(1, areaWidth()));
       }
@@ -647,7 +496,7 @@ export function PagedReader(props: PagedProps) {
       if (targetIndex !== previousIndex) {
         animToken += 1;
         animating = false;
-        goal = null;
+        animTarget = null;
         stopTurning();
         position.set(-targetIndex * Math.max(1, areaWidth()));
       }
@@ -666,10 +515,7 @@ export function PagedReader(props: PagedProps) {
             if (dir > 0) break;
           }
           advance = 0;
-          if (target >= 0) {
-            goal = null;
-            placeAt(target, true, 200);
-          }
+          if (target >= 0) placeAt(target, true, 200);
         }
       }
     }
@@ -697,7 +543,16 @@ export function PagedReader(props: PagedProps) {
     const height = Math.round(textHeight());
     if (width < 40 || height < 40) return;
     const settings = props.settings();
-    const key = layoutKey(index, raw, width, height, settings);
+    const annotations = props.annotations();
+    const key = flowCacheKey({
+      documentKey: `${index}:${contentFingerprint(raw)}`,
+      chapter: index,
+      width,
+      height,
+      settings,
+      annotations,
+      fontRevision: fontRevision(),
+    });
     const existing = activeLayouts.get(index);
     if (existing && existing.key === key) {
       if (advance !== 0) requestSync();
@@ -714,94 +569,71 @@ export function PagedReader(props: PagedProps) {
     if (pendingLayouts.get(index) === key) return;
     pendingLayouts.set(index, key);
 
-    const palette = props.palette();
-    const env = {
-      width,
-      height,
-      colorScheme: settings.theme === "dark" ? ("dark" as const) : ("light" as const),
-    };
-    let styled: ReturnType<typeof computeStyledChapter>;
+    let document: ChapterDocument;
     try {
-      const unpacked = unpackChapterCss(chapterHtml(props.format, props.chapters[index]?.title ?? "", raw));
-      const parsed = parseChapter(unpacked.html);
-      const sheets = [
-        ...unpacked.sheets,
-        ...parsed.sources
-          .filter((source): source is Extract<typeof source, { kind: "inline" }> => source.kind === "inline")
-          .map((source) => source.text),
-      ];
-      styled = computeStyledChapter(
-        parsed.root,
-        sheets,
-        {
-          fontSize: settings.fontSize,
-          lineHeight: settings.lineHeight,
-          paragraphSpacing: settings.paragraphSpacing,
-          fontFamily: settings.fontFamily,
-        },
-        palette,
-        env,
-      );
+      document = chapterDocument(props.format, props.chapters[index]?.title ?? "", raw);
     } catch {
-      const parsed = parseChapter("<body></body>");
-      styled = computeStyledChapter(
-        parsed.root,
-        [],
-        {
-          fontSize: settings.fontSize,
-          lineHeight: settings.lineHeight,
-          paragraphSpacing: settings.paragraphSpacing,
-          fontFamily: settings.fontFamily,
-        },
-        palette,
-        env,
-      );
+      document = fallbackChapterDocument("此章节无法显示");
     }
-    const sources = collectImageSources(styled.body);
-    const missing = sources.filter((src) => !imageSizes.has(src));
-    if (missing.length > 0) {
-      void loadImageSizes(missing, imageSizes).then(() => {
-        if (disposed || gen !== generation) return;
-        if (pendingLayouts.get(index) !== key) return;
+    const palette = props.palette();
+    const isCancelled = () =>
+      disposed || gen !== generation || pendingLayouts.get(index) !== key;
+    const release = () => {
+      if (gen === generation && pendingLayouts.get(index) === key) {
         pendingLayouts.delete(index);
-        ensureLayout(index, gen);
-      });
-      return;
-    }
-    const imageLimits = readerImageLimits(width, height);
-    const flow = buildFlow(styled.body, {
-      width,
-      settings,
-      palette,
-      annotations: props.annotations(),
-      chapter: index,
-      imageSizes,
-      maxImageWidth: imageLimits.maxWidth,
-      maxImageHeight: imageLimits.maxHeight,
-    });
-    const session = createFlowLayoutSession(flow, settings);
-    void measureTexts(flow.measures, gen, (id, result) => {
-      if (disposed || gen !== generation) return;
-      if (pendingLayouts.get(index) !== key) return;
-      session.setMeasure(id, result);
-      session.step();
-    }).then((measured) => {
-      if (disposed || gen !== generation) return;
-      if (pendingLayouts.get(index) !== key) return;
+      }
+    };
+    const commit = (laidOut: FlowLayout) => {
+      if (isCancelled()) {
+        release();
+        return;
+      }
       pendingLayouts.delete(index);
-      if (!measured) return;
-      const laidOut = session.finish();
-      const pages = paginateFlow(laidOut, height, { orphans: 2, widows: 2 });
       const layout: ChapterLayout = {
         key,
         layout: laidOut,
-        pages,
+        pages: paginateFlow(laidOut, height, { orphans: 2, widows: 2 }),
       };
-      if (cache.size > 24) cache.clear();
       cache.set(key, layout);
       activeLayouts.set(index, layout);
       requestSync();
-    });
+    };
+    const options = {
+      chapter: index,
+      width,
+      height,
+      settings,
+      palette,
+      annotations,
+      imageSizes,
+    };
+    void (async () => {
+      try {
+        const laidOut = await layoutChapterFlow(
+          { document, ...options },
+          measurer,
+          isCancelled,
+        );
+        if (laidOut) commit(laidOut);
+        else release();
+      } catch {
+        if (isCancelled()) {
+          release();
+          return;
+        }
+        try {
+          const fallback = await layoutChapterFlow(
+            { document: fallbackChapterDocument("此章节无法显示"), ...options },
+            measurer,
+            isCancelled,
+          );
+          if (fallback) commit(fallback);
+          else release();
+        } catch {
+          release();
+        }
+      }
+    })();
   }
 
   // Viewport or type settings changed: every layout is stale. Keep the
@@ -811,7 +643,7 @@ export function PagedReader(props: PagedProps) {
     const width = Math.round(textWidth());
     const height = Math.round(textHeight());
     if (width < 40 || height < 40) return;
-    const metrics = `${width}|${height}|${settings.fontSize}|${settings.lineHeight}|${settings.pageMargin}|${settings.paragraphSpacing}|${settings.fontFamily ?? "book"}|${settings.theme}`;
+    const metrics = `${width}|${height}|${flowSettingsSignature(settings)}`;
     if (metrics === lastMetrics) return;
     lastMetrics = metrics;
     untracked(() => {
@@ -881,18 +713,9 @@ export function PagedReader(props: PagedProps) {
     if (request.seq === lastSeq || disposed) return;
     lastSeq = request.seq;
     untracked(() => {
-      const target = clamp(
-        Math.round(request.chapter),
-        0,
-        Math.max(0, props.chapters.length - 1),
-      );
-      chapter.set(target);
-      restore = {
-        chapter: target,
-        fraction: clamp(request.fraction, 0, 1),
-        ...(request.target ? { target: request.target } : {}),
-        ...(request.anchor ? { anchor: request.anchor } : {}),
-      };
+      const target = placeFromJump(request, props.chapters.length);
+      chapter.set(target.chapter);
+      restore = target;
       lastSentChapter = -1;
       lastSentFraction = -1;
       resetWindow();
@@ -1047,7 +870,7 @@ export function PagedReader(props: PagedProps) {
     dragging = true;
     animToken += 1;
     animating = false;
-    goal = null;
+    animTarget = null;
     void position.stop();
     beginInteraction();
     beginTurning();
@@ -1088,7 +911,6 @@ export function PagedReader(props: PagedProps) {
           // If the next chapter is already laid out, syncEntries turns the
           // pending advance into its own page animation; don't snap back.
           if (activeLayouts.has(entry.chapter + 1)) {
-            goal = null;
             flushSync();
             return;
           }
@@ -1101,7 +923,6 @@ export function PagedReader(props: PagedProps) {
         ) {
           advance = -1;
           if (activeLayouts.has(entry.chapter - 1)) {
-            goal = null;
             flushSync();
             return;
           }
@@ -1109,7 +930,6 @@ export function PagedReader(props: PagedProps) {
         }
       }
     }
-    goal = null;
     if (target === active) {
       placeAt(active, true, 160);
       return;
@@ -1120,25 +940,16 @@ export function PagedReader(props: PagedProps) {
     placeAt(target, true, duration);
   }
 
-  /** The page a tap should turn from: the requested goal, else the page at rest. */
-  function pageIndex(): number {
-    const list = entries();
-    const index = goal ?? entryIndex();
-    return clamp(index, 0, Math.max(0, list.length - 1));
-  }
-
   function next(): boolean {
     const list = entries();
     if (list.length === 0) return false;
-    const index = pageIndex();
+    const index = clamp(settleRunningAnimation(), 0, list.length - 1);
     if (index < list.length - 1) {
-      goal = index + 1;
-      if (!animating) placeAt(entryIndex() + 1, true, 200);
+      placeAt(index + 1, true, 200);
       return true;
     }
     const entry = list[index];
     if (entry && entry.chapter < props.chapters.length - 1) {
-      goal = null;
       advance = 1;
       if (activeLayouts.has(entry.chapter + 1)) flushSync();
       else ensureLayout(entry.chapter + 1, generation);
@@ -1150,15 +961,13 @@ export function PagedReader(props: PagedProps) {
   function prev(): boolean {
     const list = entries();
     if (list.length === 0) return false;
-    const index = pageIndex();
+    const index = clamp(settleRunningAnimation(), 0, list.length - 1);
     if (index > 0) {
-      goal = index - 1;
-      if (!animating) placeAt(entryIndex() - 1, true, 200);
+      placeAt(index - 1, true, 200);
       return true;
     }
     const entry = list[index];
     if (entry && entry.chapter > 0) {
-      goal = null;
       advance = -1;
       if (activeLayouts.has(entry.chapter - 1)) flushSync();
       else ensureLayout(entry.chapter - 1, generation);
@@ -1174,10 +983,9 @@ export function PagedReader(props: PagedProps) {
     void position.stop();
     props.register(null);
     generation += 1;
-    cancelMeasurements();
+    measurer.cancel();
     if (interactionTimer !== undefined) clearTimeout(interactionTimer);
     if (scrollingTimer !== undefined) clearTimeout(scrollingTimer);
-    if (turnTimer !== undefined) clearTimeout(turnTimer);
   });
 
   return (
@@ -1310,20 +1118,10 @@ export function PagedReader(props: PagedProps) {
                       clip={true}
                       palette={props.palette()}
                       handlers={{
-                        onLink: (url) => {
-                          const anchor = linkAnchor(url);
-                          if (isFragmentLink(url)) {
-                            props.onLink(item().entry.chapter, anchor);
-                            return;
-                          }
-                          const target = linkTarget(
-                            props.chapters,
-                            props.chapters[item().entry.chapter],
-                            url,
-                            resolvePath,
-                          );
-                          if (target >= 0) props.onLink(target, anchor);
-                        },
+                        onLink: (url) =>
+                          props.onLink(item().entry.chapter, url),
+                        onLinkLongPress: (url) =>
+                          props.onLinkLongPress(item().entry.chapter, url),
                         onImage: (image) => props.onImage(image),
                       }}
                     />
@@ -1423,19 +1221,12 @@ export function PagedReader(props: PagedProps) {
           opacity: 0,
         }}
       >
-        <Each
-          of={measureRequest()?.requests ?? []}
-          key={(request) => `${measureRequest()?.version ?? 0}:${request.id}`}
-        >
-          {(request) => (
-            <MeasureFlowText
-              version={measureRequest()?.version ?? 0}
-              request={request()}
-              palette={props.palette()}
-              onMeasure={reportMeasure}
-            />
-          )}
-        </Each>
+        <MeasurePass
+          version={measurer.version}
+          requests={measurer.requests}
+          palette={props.palette}
+          onMeasure={measurer.report}
+        />
       </View>
     </View>
   );

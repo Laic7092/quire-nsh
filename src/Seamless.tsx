@@ -18,32 +18,31 @@ import {
   type ListRef,
   type ScrollEvent,
 } from "nsh";
-import { computeStyledChapter } from "./docstyle";
+import { contentFingerprint, layoutChapterFlow } from "./chapterFlow";
 import {
-  buildFlow,
-  collectImageSources,
-  computeFlowLayout,
-  loadImageSizes,
   yOfAnchor,
   yOfBlockOffset,
   type FlowLayout,
   type ImageSize,
-  type MeasureRequest,
-  type TextMeasure,
 } from "./flowlayout";
-import { MeasureFlowText, FlowScrollView } from "./FlowRender";
+import { MeasurePass, FlowScrollView } from "./FlowRender";
+import {
+  LayoutCache,
+  createFlowMeasurer,
+  flowCacheKey,
+  flowSettingsSignature,
+} from "./flowSession";
 import { fontRevision } from "./fonts";
-import { resolvePath } from "./text";
 import {
   chapterHtml,
   clamp,
-  isFragmentLink,
-  linkAnchor,
-  linkTarget,
-  readerImageLimits,
+  copyPlace,
+  placeFromJump,
+  placeOf,
   type ChapterSource,
   type JumpRequest,
   type PositionReport,
+  type ReaderPlace,
 } from "./reading";
 import {
   locateFraction,
@@ -71,7 +70,8 @@ export interface SeamlessProps {
   palette: Accessor<Palette>;
   annotations: Accessor<BookAnnotation[]>;
   onPosition: (position: PositionReport) => void;
-  onLink: (chapter: number, anchor?: string) => void;
+  onLink: (chapter: number, url: string) => void;
+  onLinkLongPress: (chapter: number, url: string) => void;
   onImage: (image: { src: string; alt?: string }) => void;
   onSelection: (selection: SelectionInfo) => void;
   onHighlight: (chapter: number) => void;
@@ -87,12 +87,17 @@ const LAYOUT_VIEWPORT_HEIGHT = 800;
 const PREFETCH_PREV = 1;
 const PREFETCH_NEXT = 4;
 
-function metricsOf(settings: ReaderSettings): string {
-  return `${settings.fontSize}/${settings.lineHeight}/${settings.pageMargin}/${settings.paragraphSpacing}/${settings.fontFamily ?? "book"}`;
+const PLAN_CACHE_SIZE = 16;
+
+interface ChapterPlan {
+  raw: string;
+  contentKey: string;
+  plan: PreparedSegments;
 }
 
 interface SegmentRef {
   key: string;
+  contentKey: string;
   chapter: number;
   segment: number;
   count: number;
@@ -109,27 +114,8 @@ interface MeasuredSegment {
 
 interface WindowItem extends SegmentRef, MeasuredSegment {}
 
-interface MeasureJob extends SegmentRef {
-  id: string;
-  generation: number;
-  width: number;
-  settings: ReaderSettings;
-  palette: Palette;
-  annotations: BookAnnotation[];
-  imageSizes: Map<string, ImageSize>;
-  onDone: (job: MeasureJob, result: MeasuredSegment) => void;
-}
-
-interface RawPlace {
-  chapter: number;
-  fraction: number;
-  anchor?: string;
-  blockId?: string;
-  blockOffset?: number;
-}
-
 interface Placing {
-  raw: RawPlace;
+  raw: ReaderPlace;
   showOverlay: boolean;
   resolved?: { ref: SegmentRef; localFraction: number };
 }
@@ -147,18 +133,10 @@ interface PrefetchIntent {
   generation: number;
 }
 
-function rawOf(place: RawPlace): RawPlace {
-  return {
-    chapter: place.chapter,
-    fraction: place.fraction,
-    ...(place.anchor ? { anchor: place.anchor } : {}),
-    ...(place.blockId ? { blockId: place.blockId, blockOffset: place.blockOffset ?? 0 } : {}),
-  };
-}
-
 function windowItemOf(ref: SegmentRef, measured: MeasuredSegment): WindowItem {
   return {
     key: ref.key,
+    contentKey: ref.contentKey,
     chapter: ref.chapter,
     segment: ref.segment,
     count: ref.count,
@@ -171,13 +149,13 @@ function windowItemOf(ref: SegmentRef, measured: MeasuredSegment): WindowItem {
 }
 
 export function SeamlessReader(props: SeamlessProps) {
-  const plans = new Map<number, { raw: string; plan: PreparedSegments }>();
-  const cache = new Map<string, MeasuredSegment>();
+  const plans = new Map<number, ChapterPlan>();
+  const cache = new LayoutCache<MeasuredSegment>(64);
   const activeJobs = new Map<string, string>();
+  const measurer = createFlowMeasurer();
   const imageSizes = new Map<string, ImageSize>();
   const listWidth = signal(0);
   const windowSig = signal<WindowItem[]>([]);
-  const jobsSig = signal<MeasureJob[]>([]);
   const estimatedHeightSig = signal(ESTIMATED_SEGMENT_HEIGHT);
   const jumping = signal(false);
   let listRef: ListRef | null = null;
@@ -197,11 +175,12 @@ export function SeamlessReader(props: SeamlessProps) {
 
   const start = props.start();
   let lastSeq = props.jump().seq;
-  let lastPlace: RawPlace = {
-    chapter: clamp(Math.round(start.chapter), 0, Math.max(0, props.chapters.length - 1)),
-    fraction: clamp(start.fraction, 0, 1),
-  };
-  let lastMetrics = metricsOf(props.settings());
+  let lastPlace: ReaderPlace = placeOf(
+    start.chapter,
+    start.fraction,
+    props.chapters.length,
+  );
+  let lastMetrics = flowSettingsSignature(props.settings());
   let lastFontRevision = fontRevision();
   let lastAnnotations = props.annotations();
 
@@ -212,19 +191,39 @@ export function SeamlessReader(props: SeamlessProps) {
     return Math.max(0, width - margin * 2);
   });
 
-  function planFor(chapter: number): { raw: string; plan: PreparedSegments } | null {
+  function cacheKeyOf(ref: { key: string; contentKey: string; chapter: number }): string {
+    return flowCacheKey({
+      documentKey: `${ref.key}:${ref.contentKey}`,
+      chapter: ref.chapter,
+      width: contentWidth(),
+      height: LAYOUT_VIEWPORT_HEIGHT,
+      settings: props.settings(),
+      annotations: props.annotations(),
+      fontRevision: fontRevision(),
+    });
+  }
+
+  function planFor(chapter: number): ChapterPlan | null {
     if (chapter < 0 || chapter >= props.chapters.length) return null;
     const raw = props.source.text(chapter);
     if (raw === undefined) {
       props.source.ensure(chapter);
       return null;
     }
-    let entry = plans.get(chapter);
-    if (!entry || entry.raw !== raw) {
-      const html = chapterHtml(props.format, props.chapters[chapter]?.title ?? "", raw);
-      const plan = prepareChapterSegments(html);
-      entry = { raw, plan };
-      plans.set(chapter, entry);
+    const existing = plans.get(chapter);
+    if (existing && existing.raw === raw) {
+      plans.delete(chapter);
+      plans.set(chapter, existing);
+      return existing;
+    }
+    const html = chapterHtml(props.format, props.chapters[chapter]?.title ?? "", raw);
+    const plan = prepareChapterSegments(html);
+    const entry: ChapterPlan = { raw, contentKey: contentFingerprint(raw), plan };
+    plans.set(chapter, entry);
+    while (plans.size > PLAN_CACHE_SIZE) {
+      const oldest = plans.keys().next().value;
+      if (oldest === undefined) break;
+      plans.delete(oldest);
     }
     return entry;
   }
@@ -239,6 +238,7 @@ export function SeamlessReader(props: SeamlessProps) {
     if (!root) return null;
     return {
       key: `${chapter}:${seg}`,
+      contentKey: entry.contentKey,
       chapter,
       segment: seg,
       count,
@@ -265,21 +265,60 @@ export function SeamlessReader(props: SeamlessProps) {
   }
 
   function requestMeasure(ref: SegmentRef) {
-    if (disposed || cache.has(ref.key) || activeJobs.has(ref.key)) return;
-    const id = `${generation}:${ref.key}`;
-    activeJobs.set(ref.key, id);
-    const job: MeasureJob = {
-      id,
-      generation,
-      ...ref,
-      width: contentWidth(),
-      settings: props.settings(),
-      palette: props.palette(),
-      annotations: props.annotations().slice(),
-      imageSizes,
-      onDone: handleJobDone,
-    };
-    jobsSig.set([...jobsSig(), job]);
+    const cacheKey = cacheKeyOf(ref);
+    if (disposed || cache.has(cacheKey) || activeJobs.has(cacheKey)) return;
+    const id = `${generation}:${cacheKey}`;
+    const jobGeneration = generation;
+    activeJobs.set(cacheKey, id);
+    const width = contentWidth();
+    const settings = props.settings();
+    const palette = props.palette();
+    const annotations = props.annotations().slice();
+    const cancelled = () => disposed || jobGeneration !== generation;
+    void (async () => {
+      let result: MeasuredSegment | null = null;
+      try {
+        const layout = await layoutChapterFlow(
+          {
+            document: { root: ref.root, sheets: ref.sheets },
+            chapter: ref.chapter,
+            width,
+            height: LAYOUT_VIEWPORT_HEIGHT,
+            settings,
+            palette,
+            annotations,
+            imageSizes,
+          },
+          measurer,
+          cancelled,
+        );
+        if (layout) {
+          result = {
+            layout,
+            error: "",
+            height: layout.height + ROW_PADDING_TOP + ROW_PADDING_BOTTOM,
+          };
+        }
+      } catch {
+        if (!cancelled()) {
+          const fallback = plainText(ref.root) || "此章节无法显示";
+          result = {
+            layout: null,
+            error: fallback.slice(0, 200),
+            height: PLACEHOLDER_HEIGHT,
+          };
+        }
+      } finally {
+        if (activeJobs.get(cacheKey) === id) activeJobs.delete(cacheKey);
+      }
+      if (disposed || jobGeneration !== generation || !result) return;
+      cache.set(cacheKey, result);
+      if (placing && placing.resolved?.ref.key === ref.key) {
+        finishPlacement(placing, result);
+        return;
+      }
+      integrateCachedNeighbors();
+    })();
   }
 
   function runPrefetch(intent: PrefetchIntent, direction: -1 | 1) {
@@ -310,7 +349,7 @@ export function SeamlessReader(props: SeamlessProps) {
     }
   }
 
-  function resolvePlace(raw: RawPlace): { ref: SegmentRef; localFraction: number } | null {
+  function resolvePlace(raw: ReaderPlace): { ref: SegmentRef; localFraction: number } | null {
     const count = props.chapters.length;
     if (count <= 0) return null;
     const chapter = clamp(Math.round(raw.chapter), 0, count - 1);
@@ -345,8 +384,9 @@ export function SeamlessReader(props: SeamlessProps) {
     const layout = measured.layout;
     if (layout) {
       let offset: number | null = null;
-      if (pending.raw.blockId) {
-        const y = yOfBlockOffset(layout, pending.raw.blockId, pending.raw.blockOffset ?? 0);
+      const target = pending.raw.target;
+      if (target?.blockId) {
+        const y = yOfBlockOffset(layout, target.blockId, target.blockOffset);
         if (y !== null) offset = -Math.round(y + ROW_PADDING_TOP);
       }
       if (offset === null && pending.raw.anchor) {
@@ -389,7 +429,7 @@ export function SeamlessReader(props: SeamlessProps) {
     // exact. Further cached predecessors are integrated on the next turn.
     const first = current[0];
     const prev = neighborRef(first, -1);
-    const prevMeasured = prev ? cache.get(prev.key) : undefined;
+    const prevMeasured = prev ? cache.get(cacheKeyOf(prev)) : undefined;
     if (prev && prevMeasured) {
       const item = windowItemOf(prev, prevMeasured);
       estimatedHeightSig.set(item.height);
@@ -399,7 +439,7 @@ export function SeamlessReader(props: SeamlessProps) {
     } else {
       let last = current[current.length - 1];
       let next = neighborRef(last, 1);
-      let nextMeasured = next ? cache.get(next.key) : undefined;
+      let nextMeasured = next ? cache.get(cacheKeyOf(next)) : undefined;
       while (next && nextMeasured) {
         const item = windowItemOf(next, nextMeasured);
         estimatedHeightSig.set(item.height);
@@ -407,7 +447,7 @@ export function SeamlessReader(props: SeamlessProps) {
         last = item;
         changed = true;
         next = neighborRef(last, 1);
-        nextMeasured = next ? cache.get(next.key) : undefined;
+        nextMeasured = next ? cache.get(cacheKeyOf(next)) : undefined;
       }
     }
 
@@ -426,24 +466,13 @@ export function SeamlessReader(props: SeamlessProps) {
     const prior = neighborRef(headed, -1);
     const following = neighborRef(trailing, 1);
     const hasCachedNeighbor =
-      (!!prior && cache.has(prior.key)) || (!!following && cache.has(following.key));
+      (!!prior && cache.has(cacheKeyOf(prior))) ||
+      (!!following && cache.has(cacheKeyOf(following)));
     if (hasCachedNeighbor) {
       setTimeout(() => {
         if (!disposed) integrateCachedNeighbors();
       }, 0);
     }
-  }
-
-  function handleJobDone(job: MeasureJob, result: MeasuredSegment) {
-    if (activeJobs.get(job.key) === job.id) activeJobs.delete(job.key);
-    jobsSig.set(jobsSig().filter((item) => item.id !== job.id));
-    if (disposed || job.generation !== generation) return;
-    cache.set(job.key, result);
-    if (placing && placing.resolved?.ref.key === job.key) {
-      finishPlacement(placing, result);
-      return;
-    }
-    integrateCachedNeighbors();
   }
 
   function tryBeginPlacement() {
@@ -454,7 +483,7 @@ export function SeamlessReader(props: SeamlessProps) {
       placing.resolved = resolved;
     }
     const ref = placing.resolved.ref;
-    const cached = cache.get(ref.key);
+    const cached = cache.get(cacheKeyOf(ref));
     if (cached) {
       finishPlacement(placing, cached);
       return;
@@ -462,19 +491,18 @@ export function SeamlessReader(props: SeamlessProps) {
     requestMeasure(ref);
   }
 
-  function place(raw: RawPlace, showOverlay: boolean) {
-    lastPlace = rawOf(raw);
+  function place(raw: ReaderPlace, showOverlay: boolean) {
+    lastPlace = copyPlace(raw);
     props.source.ensure(lastPlace.chapter);
     generation += 1;
     activeJobs.clear();
-    jobsSig.set([]);
-    cache.clear();
+    measurer.cancel();
     windowSig.set([]);
     pendingScroll = null;
     pendingOffset = null;
     prevIntent = null;
     nextIntent = null;
-    placing = { raw: rawOf(raw), showOverlay };
+    placing = { raw: copyPlace(raw), showOverlay };
     if (showOverlay) jumping.set(true);
     tryBeginPlacement();
   }
@@ -519,7 +547,7 @@ export function SeamlessReader(props: SeamlessProps) {
       0,
       1,
     );
-    lastPlace = { chapter: item.chapter, fraction };
+    lastPlace = placeOf(item.chapter, fraction, props.chapters.length);
     props.onPosition({ chapter: item.chapter, fraction });
 
     const topRef = refOf(item.chapter, item.segment) ?? item;
@@ -591,23 +619,16 @@ export function SeamlessReader(props: SeamlessProps) {
     const request = props.jump();
     if (request.seq === lastSeq || disposed) return;
     lastSeq = request.seq;
-    const raw: RawPlace = {
-      chapter: request.chapter,
-      fraction: clamp(request.fraction, 0, 1),
-      ...(request.anchor ? { anchor: request.anchor } : {}),
-      ...(request.target
-        ? { blockId: request.target.blockId, blockOffset: request.target.blockOffset }
-        : {}),
-    };
+    const raw = placeFromJump(request, props.chapters.length);
     untracked(() => {
-      lastPlace = rawOf(raw);
+      lastPlace = copyPlace(raw);
       if (started) place(raw, true);
     });
   });
 
   effect(() => {
     const settings = props.settings();
-    const metrics = metricsOf(settings);
+    const metrics = flowSettingsSignature(settings);
     if (metrics === lastMetrics || disposed) return;
     lastMetrics = metrics;
     untracked(resetLayout);
@@ -639,6 +660,7 @@ export function SeamlessReader(props: SeamlessProps) {
   cleanup(() => {
     disposed = true;
     measureToken += 1;
+    measurer.cancel();
     if (measureTimer !== undefined) clearTimeout(measureTimer);
   });
 
@@ -663,9 +685,8 @@ export function SeamlessReader(props: SeamlessProps) {
           viewportHeight = size.height;
           listWidth.set(size.width);
           if (widthChanged) {
-            cache.clear();
             activeJobs.clear();
-            jobsSig.set([]);
+            measurer.cancel();
             resetLayout();
           } else if (!started && contentWidth() >= 40) {
             started = true;
@@ -693,25 +714,28 @@ export function SeamlessReader(props: SeamlessProps) {
             onSelection={props.onSelection}
             onHighlight={props.onHighlight}
             onNote={props.onNote}
-            onLink={(chapter, anchor) => props.onLink(chapter, anchor)}
+            onLink={(chapter, url) => props.onLink(chapter, url)}
+            onLinkLongPress={(chapter, url) => props.onLinkLongPress(chapter, url)}
           />
         )}
       </List>
 
-      {jobsSig().length > 0 ? (
-        <View
-          style={{
-            position: "absolute",
-            left: -20000,
-            top: 0,
-            opacity: 0,
-          }}
-        >
-          <Each of={jobsSig()} key={(job) => job.id}>
-            {(job) => <SegmentMeasure job={job()} />}
-          </Each>
-        </View>
-      ) : null}
+      <View
+        style={{
+          position: "absolute",
+          left: -20000,
+          top: 0,
+          width: contentWidth(),
+          opacity: 0,
+        }}
+      >
+        <MeasurePass
+          version={measurer.version}
+          requests={measurer.requests}
+          palette={props.palette}
+          onMeasure={measurer.report}
+        />
+      </View>
 
       {jumping() || (started && windowSig().length === 0) ? (
         <View
@@ -752,166 +776,6 @@ export function SeamlessReader(props: SeamlessProps) {
   );
 }
 
-/** Off-list measurement of one segment. It only reports a final layout. */
-function SegmentMeasure(props: { job: MeasureJob }) {
-  const job = props.job;
-  const requestsSig = signal<MeasureRequest[]>([]);
-  const versionSig = signal(0);
-  let token = 0;
-  let nextVersion = 0;
-  let disposed = false;
-  let active:
-    | {
-        token: number;
-        version: number;
-        flow: ReturnType<typeof buildFlow>;
-        settings: ReaderSettings;
-        measured: Map<string, TextMeasure>;
-        total: number;
-        key: string;
-      }
-    | null = null;
-
-  function finishLayout(
-    flow: ReturnType<typeof buildFlow>,
-    measured: Map<string, TextMeasure>,
-    settings: ReaderSettings,
-    jobToken: number,
-    key: string,
-  ) {
-    if (disposed || jobToken !== token) return;
-    try {
-      const laidOut = computeFlowLayout(flow, measured, settings);
-      requestsSig.set([]);
-      active = null;
-      job.onDone(job, {
-        layout: laidOut,
-        error: "",
-        height: laidOut.height + ROW_PADDING_TOP + ROW_PADDING_BOTTOM,
-      });
-    } catch {
-      requestsSig.set([]);
-      active = null;
-      job.onDone(job, {
-        layout: null,
-        error: "此章节无法显示",
-        height: PLACEHOLDER_HEIGHT,
-      });
-    }
-  }
-
-  async function startJob() {
-    const jobToken = ++token;
-    const version = ++nextVersion;
-    versionSig.set(version);
-    requestsSig.set([]);
-    active = null;
-    try {
-      const styled = computeStyledChapter(
-        job.root,
-        job.sheets,
-        {
-          fontSize: job.settings.fontSize,
-          lineHeight: job.settings.lineHeight,
-          paragraphSpacing: job.settings.paragraphSpacing,
-          fontFamily: job.settings.fontFamily,
-        },
-        job.palette,
-        {
-          width: job.width,
-          height: LAYOUT_VIEWPORT_HEIGHT,
-          colorScheme: job.settings.theme === "dark" ? "dark" : "light",
-        },
-      );
-      if (disposed || jobToken !== token) return;
-      const sources = collectImageSources(styled.body);
-      const missing = sources.filter((src) => !job.imageSizes.has(src));
-      if (missing.length > 0) {
-        await loadImageSizes(missing, job.imageSizes);
-        if (disposed || jobToken !== token) return;
-      }
-      const limits = readerImageLimits(job.width, LAYOUT_VIEWPORT_HEIGHT);
-      const flow = buildFlow(styled.body, {
-        width: job.width,
-        settings: job.settings,
-        palette: job.palette,
-        annotations: job.annotations,
-        chapter: job.chapter,
-        imageSizes: job.imageSizes,
-        maxImageWidth: limits.maxWidth,
-        maxImageHeight: limits.maxHeight,
-      });
-      if (disposed || jobToken !== token) return;
-      if (flow.measures.length === 0) {
-        finishLayout(flow, new Map(), job.settings, jobToken, job.key);
-        return;
-      }
-      active = {
-        token: jobToken,
-        version,
-        flow,
-        settings: job.settings,
-        measured: new Map(),
-        total: flow.measures.length,
-        key: job.key,
-      };
-      requestsSig.set(flow.measures);
-    } catch {
-      if (disposed || jobToken !== token) return;
-      const fallback = plainText(job.root) || "此章节无法显示";
-      requestsSig.set([]);
-      active = null;
-      job.onDone(job, {
-        layout: null,
-        error: fallback.slice(0, 200),
-        height: PLACEHOLDER_HEIGHT,
-      });
-    }
-  }
-
-  function handleMeasure(version: number | string, id: string, result: TextMeasure) {
-    const current = active;
-    if (!current || current.version !== Number(version)) return;
-    if (disposed || current.token !== token) return;
-    current.measured.set(id, result);
-    if (current.measured.size >= current.total) {
-      const flow = current.flow;
-      const measured = current.measured;
-      const settings = current.settings;
-      const jobToken = current.token;
-      const key = current.key;
-      finishLayout(flow, measured, settings, jobToken, key);
-    }
-  }
-
-  cleanup(() => {
-    disposed = true;
-    token += 1;
-    active = null;
-  });
-
-  effect(() => {
-    void startJob();
-  });
-
-  return (
-    <View>
-      {requestsSig().length > 0 ? (
-        <Each of={requestsSig()} key={(request) => `${versionSig()}:${request.id}`}>
-          {(request) => (
-            <MeasureFlowText
-              version={versionSig()}
-              request={request()}
-              palette={job.palette}
-              onMeasure={handleMeasure}
-            />
-          )}
-        </Each>
-      ) : null}
-    </View>
-  );
-}
-
 function SegmentRow(props: {
   item: WindowItem;
   settings: Accessor<ReaderSettings>;
@@ -922,7 +786,8 @@ function SegmentRow(props: {
   onSelection: (selection: SelectionInfo) => void;
   onHighlight: (chapter: number) => void;
   onNote: (chapter: number) => void;
-  onLink: (chapter: number, anchor?: string) => void;
+  onLink: (chapter: number, url: string) => void;
+  onLinkLongPress: (chapter: number, url: string) => void;
 }) {
   return (
     <View
@@ -961,16 +826,9 @@ function SegmentRow(props: {
             layout={props.item.layout}
             palette={props.palette()}
             handlers={{
-              onLink: (url) => {
-                const chapter = props.item.chapter;
-                const anchor = linkAnchor(url);
-                if (isFragmentLink(url)) {
-                  props.onLink(chapter, anchor);
-                  return;
-                }
-                const target = linkTarget(props.chapters, props.chapters[chapter], url, resolvePath);
-                if (target >= 0) props.onLink(target, anchor);
-              },
+              onLink: (url) => props.onLink(props.item.chapter, url),
+              onLinkLongPress: (url) =>
+                props.onLinkLongPress(props.item.chapter, url),
               onImage: props.onImage,
             }}
           />

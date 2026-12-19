@@ -146,12 +146,22 @@ export class ZipFile {
     if (eocd < 0) throw new Error("不是有效的 EPUB（缺少 ZIP 目录）");
 
     const total = u16(d, eocd + 10);
+    const cdSize = u32(d, eocd + 12);
     const cdOffset = u32(d, eocd + 16);
     if (cdOffset === 0xffffffff || total === 0xffff) {
       throw new Error("暂不支持 ZIP64 格式的 EPUB");
     }
 
+    // Some files were saved with bytes prepended (a multipart form wrapper,
+    // for instance): the central directory and local headers have no prefix
+    // in their offsets, so shift every offset by where the directory really is.
     let p = cdOffset;
+    let delta = 0;
+    const expected = eocd - cdSize;
+    if (expected >= 0 && u32(d, expected) === CENTRAL_SIG && expected !== cdOffset) {
+      p = expected;
+      delta = expected - cdOffset;
+    }
     for (let i = 0; i < total; i++) {
       if (p + 46 > d.length || u32(d, p) !== CENTRAL_SIG) break;
       const method = u16(d, p + 10);
@@ -160,7 +170,7 @@ export class ZipFile {
       const nameLen = u16(d, p + 28);
       const extraLen = u16(d, p + 30);
       const commentLen = u16(d, p + 32);
-      const offset = u32(d, p + 42);
+      const offset = u32(d, p + 42) + delta;
       const nameStart = p + 46;
       const name = utf8.decode(d.subarray(nameStart, nameStart + nameLen)).replace(/^\.?\//, "");
       const entry: ZipEntry = { name, method, compressedSize, size, offset };

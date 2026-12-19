@@ -164,9 +164,30 @@ export function fromBase64(text: string): Uint8Array {
 
 /** Reads an attribute out of a tag's text (`<a href="x">`). */
 export function attr(tag: string, name: string): string | null {
-  const match = tag.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i"));
+  const match = tag.match(
+    new RegExp(`(?:^|[\\s/])${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i"),
+  );
   if (!match) return null;
-  return match[1] ?? match[2] ?? "";
+  return decodeEntities(match[1] ?? match[2] ?? "");
+}
+
+/** Decodes a percent-encoded path or anchor without failing on bad input. */
+export function decodeComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/** Resolves a link target against `baseFile`, keeping its `#fragment`. */
+export function resolveHref(baseFile: string, href: string): string {
+  const hash = href.indexOf("#");
+  const before = hash >= 0 ? href.slice(0, hash) : href;
+  const fragment = hash >= 0 ? href.slice(hash) : "";
+  const clean = before.split("?")[0];
+  const path = clean === "" ? baseFile : resolvePath(baseFile, clean);
+  return path + fragment;
 }
 
 /** Resolves `href` against the path of `baseFile` (both inside the archive). */

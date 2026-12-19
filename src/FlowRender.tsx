@@ -2,7 +2,7 @@
 // positioned in one continuous chapter flow; a page clips a window of that
 // flow with a negative top offset instead of re-rendering paragraph slices.
 
-import { Image, Text, View, type TextStyle, type ViewStyle } from "nsh";
+import { effect, Image, Text, View, type Accessor, type TextStyle, type ViewStyle } from "nsh";
 import type { TextLayoutLine } from "nsh/types";
 import {
   inlineTextStyle,
@@ -24,6 +24,7 @@ import type { ComputedStyle } from "./docstyle";
 
 export interface InlineHandlers {
   onLink?: (url: string) => void;
+  onLinkLongPress?: (url: string) => void;
   onImage?: (image: { src: string; alt?: string }) => void;
 }
 
@@ -43,12 +44,16 @@ export function renderInline(
   nodes: readonly InlineNode[],
   palette: Palette,
   handlers: InlineHandlers,
+  link?: { href: string },
 ): ReturnType<typeof Text>[] {
   const out: ReturnType<typeof Text>[] = [];
   for (const node of nodes) {
     switch (node.type) {
       case "text": {
-        if (node.highlight || node.style.backgroundColor) {
+        // A block's background and padding are already drawn by its box;
+        // text nodes carry the parent's whole computed style, so only an
+        // annotation highlight needs a span around the string.
+        if (node.highlight) {
           out.push(
             <Text style={groupStyle(node.style, node.highlight, palette)}>{node.text}</Text>,
           );
@@ -63,18 +68,19 @@ export function renderInline(
       case "group": {
         const style = groupStyle(node.style, node.highlight, palette);
         const href = node.href;
-        const children = renderInline(node.children, palette, handlers);
+        const activeLink = href ? { href } : link;
+        const children = renderInline(node.children, palette, handlers, activeLink);
         if (href) {
           out.push(
             <Text
               style={style}
               onPress={() => handlers.onLink?.(href)}
+              onLongPress={() => handlers.onLinkLongPress?.(href)}
+              onContextMenu={() => handlers.onLinkLongPress?.(href)}
             >
               {children}
             </Text>,
           );
-        } else if (node.highlight || node.style.backgroundColor || node.style.paddingLeft || node.style.borderRadius > 0) {
-          out.push(<Text style={style}>{children}</Text>);
         } else {
           out.push(<Text style={style}>{children}</Text>);
         }
@@ -85,6 +91,7 @@ export function renderInline(
           <Image
             src={node.src}
             accessibilityLabel={node.alt || undefined}
+            copyText={node.alt || undefined}
             style={{
               width: node.width,
               height: node.height,
@@ -92,15 +99,19 @@ export function renderInline(
               verticalAlign: node.style.verticalAlign === "middle" ? "middle" : "baseline",
             }}
             onPress={
-              handlers.onImage
-                ? () => handlers.onImage?.({ src: node.src, alt: node.alt })
-                : undefined
+              link
+                ? () => handlers.onLink?.(link.href)
+                : handlers.onImage
+                  ? () => handlers.onImage?.({ src: node.src, alt: node.alt })
+                  : undefined
             }
+            onLongPress={link ? () => handlers.onLinkLongPress?.(link.href) : undefined}
+            onContextMenu={link ? () => handlers.onLinkLongPress?.(link.href) : undefined}
           />,
         );
         break;
       case "ruby": {
-        const base = renderInline(node.base, palette, handlers);
+        const base = renderInline(node.base, palette, handlers, link);
         const baseStyle = inlineTextStyle(node.style, palette);
         const rtSize = Math.max(6, node.style.fontSize * 0.52);
         out.push(
@@ -133,6 +144,10 @@ export function renderInline(
   return out;
 }
 
+/** Keep a measurement request from hanging forever if the native text view
+    never reports its layout. */
+const MEASURE_TIMEOUT = 3000;
+
 /** The offscreen measuring pass for one text block. */
 export function MeasureFlowText(props: {
   version: number | string;
@@ -141,18 +156,45 @@ export function MeasureFlowText(props: {
   onMeasure: (version: number | string, id: string, measure: TextMeasure) => void;
 }) {
   const request = props.request;
+  const fontSize =
+    typeof request.textStyle.fontSize === "number" ? request.textStyle.fontSize : 16;
   const lineHeight =
     typeof request.textStyle.lineHeight === "number" && request.textStyle.lineHeight > 0
       ? request.textStyle.lineHeight
-      : (typeof request.textStyle.fontSize === "number" ? request.textStyle.fontSize : 16) * 1.4;
+      : fontSize * 1.4;
   let reported: TextLayoutLine[] = [];
   let sawLines = false;
   let sawHeight = false;
   let measuredHeight = 0;
   let emitted = false;
+
+  const emitMeasured = (lines: TextLayoutLine[], height: number) => {
+    if (emitted) return;
+    emitted = true;
+    const measured: TextMeasure = {
+      lines: lines.map((line, index) => {
+        const bounds = line.bounds;
+        const x = bounds?.origin?.x ?? 0;
+        const y = bounds?.origin?.y ?? index * lineHeight;
+        const width = bounds?.size?.width ?? request.width;
+        const lineBoxHeight = bounds?.size?.height ?? lineHeight;
+        return {
+          text: line.text,
+          x,
+          y,
+          width,
+          height: lineBoxHeight > 0 ? lineBoxHeight : lineHeight,
+          ascender: line.ascender,
+          descender: line.descender,
+        };
+      }),
+      height: height > 0 ? height : Math.max(lineHeight, lines.length * lineHeight),
+    };
+    props.onMeasure(props.version, request.id, measured);
+  };
+
   const emit = () => {
     if (emitted || !sawLines || !sawHeight) return;
-    emitted = true;
     let lines = reported;
     const expected = Math.max(1, Math.round(measuredHeight / Math.max(1, lineHeight)));
     if (lines.length <= 1 && expected > 1) {
@@ -170,27 +212,25 @@ export function MeasureFlowText(props: {
           }]
         : synthesizeLines(request.plain, request.width, lineHeight, expected);
     }
-    const measured: TextMeasure = {
-      lines: lines.map((line, index) => {
-        const bounds = line.bounds;
-        const x = bounds?.origin?.x ?? 0;
-        const y = bounds?.origin?.y ?? index * lineHeight;
-        const height = bounds?.size?.height ?? lineHeight;
-        const width = bounds?.size?.width ?? request.width;
-        return {
-          text: line.text,
-          x,
-          y,
-          width,
-          height: height > 0 ? height : lineHeight,
-          ascender: line.ascender,
-          descender: line.descender,
-        };
-      }),
-      height: measuredHeight > 0 ? measuredHeight : Math.max(lineHeight, reported.length * lineHeight),
-    };
-    props.onMeasure(props.version, request.id, measured);
+    emitMeasured(lines, measuredHeight);
   };
+
+  const emitFallback = () => {
+    if (emitted) return;
+    const plain = request.plain;
+    const charsPerLine = Math.max(1, Math.floor(request.width / Math.max(1, fontSize)));
+    const count = Math.max(1, Math.ceil(Math.max(1, plain.length) / charsPerLine));
+    emitMeasured(
+      synthesizeLines(plain, request.width, lineHeight, count),
+      measuredHeight > 0 ? measuredHeight : count * lineHeight,
+    );
+  };
+
+  effect(() => {
+    const timer = setTimeout(emitFallback, MEASURE_TIMEOUT);
+    return () => clearTimeout(timer);
+  });
+
   return (
     <View style={{ width: request.width }}>
       <Text
@@ -211,6 +251,27 @@ export function MeasureFlowText(props: {
         {renderInline(request.nodes, props.palette, {})}
       </Text>
     </View>
+  );
+}
+
+/** Shared offscreen measurement pass for a list of text requests. */
+export function MeasurePass(props: {
+  version: Accessor<number | string>;
+  requests: Accessor<readonly MeasureRequest[]>;
+  palette: Accessor<Palette>;
+  onMeasure: (version: number | string, id: string, measure: TextMeasure) => void;
+}) {
+  return (
+    <Each of={props.requests()} key={(request) => `${props.version()}:${request.id}`}>
+      {(request) => (
+        <MeasureFlowText
+          version={props.version()}
+          request={request()}
+          palette={props.palette()}
+          onMeasure={props.onMeasure}
+        />
+      )}
+    </Each>
   );
 }
 
@@ -320,10 +381,12 @@ function PrimitiveView(props: {
   }
   if (primitive.kind === "image") {
     const image = primitive as LayoutImage;
+    const link = image.href;
     return (
       <Image
         src={image.src}
         accessibilityLabel={image.alt || undefined}
+        copyText={image.alt || undefined}
         style={{
           position: "absolute",
           left: image.x,
@@ -334,10 +397,14 @@ function PrimitiveView(props: {
           opacity: image.hidden ? 0 : 1,
         }}
         onPress={
-          props.handlers.onImage
-            ? () => props.handlers.onImage?.({ src: image.src, alt: image.alt })
-            : undefined
+          link
+            ? () => props.handlers.onLink?.(link)
+            : props.handlers.onImage
+              ? () => props.handlers.onImage?.({ src: image.src, alt: image.alt })
+              : undefined
         }
+        onLongPress={link ? () => props.handlers.onLinkLongPress?.(link) : undefined}
+        onContextMenu={link ? () => props.handlers.onLinkLongPress?.(link) : undefined}
       />
     );
   }

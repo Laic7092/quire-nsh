@@ -1,6 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import type { TextViewDocument } from "nsh/base";
-import { decorateDocument, type BookAnnotation } from "./src/annotations";
+import type { BookAnnotation } from "./src/annotations";
 
 function seedStorage(extra: Record<string, string> = {}): Record<string, string> {
   const chapters = [
@@ -38,10 +37,10 @@ function seedStorage(extra: Record<string, string> = {}): Record<string, string>
   };
 }
 
-async function openReader(storage: Record<string, string>) {
+async function openReader(storage: Record<string, string>, title = "风之书") {
   const app = await open("./App.tsx", { platform: "linux", storage });
   await app.waitFor("id:library");
-  await app.press("text:风之书");
+  await app.press(`text:${title}`);
   await app.waitFor("id:reader");
   await app.wait(200);
   return app;
@@ -147,34 +146,6 @@ test("shows saved highlights and notes and decorates the chapter", async () => {
   expect(wrapped.backgroundColor).toBeTruthy();
 });
 
-test("decorates a document with highlight nodes at matching text", () => {
-  const document: TextViewDocument = {
-    blocks: [
-      { type: "paragraph", content: [{ type: "text", text: "风从海上来，船回来了。" }] },
-    ],
-  };
-  const decorated = decorateDocument(
-    document,
-    [
-      {
-        id: "a",
-        kind: "highlight",
-        chapter: 0,
-        fraction: 0,
-        text: "海上来",
-        createdAt: 1,
-      },
-    ],
-    0,
-  );
-  const block = decorated.blocks[0];
-  expect(block.type).toBe("paragraph");
-  if (block.type === "paragraph") {
-    const marked = block.content.some((node) => node.type === "highlight");
-    expect(marked).toBe(true);
-  }
-});
-
 test("virtualizes long scrolling chapters while keeping visible text mounted", async () => {
   const html = Array.from({ length: 120 }, (_, index) => `<p>长段落${index} 内容测试。</p>`).join("");
   const chapters = [{ title: "长章", html }];
@@ -272,4 +243,185 @@ test("keeps scrolling images in ratio when intrinsic lookup is unavailable", asy
   const row = app.layout("id:chapter-row-0");
   expect(row).toBeTruthy();
   expect(row!.height).toBeGreaterThanOrEqual(layout!.height + 64);
+});
+
+function linkStorage(mode: "scroll" | "paged"): Record<string, string> {
+  const chapters = [
+    {
+      title: "第一章 起风",
+      src: "text/one.xhtml",
+      html:
+        '<p><a href="https://example.com/doc">外部链接</a></p>' +
+        '<p><a href="two.xhtml#note1">跨章链接</a></p>',
+    },
+    {
+      title: "第二章 落雨",
+      src: "text/two.xhtml",
+      html: '<p>雨落在窗上。</p><p id="note1">脚注内容在这里。</p>',
+    },
+  ];
+  return {
+    "quire.index": JSON.stringify([
+      {
+        id: "seed1",
+        title: "链接之书",
+        author: "",
+        format: "epub",
+        chapters: chapters.length,
+        addedAt: 1,
+        openedAt: 2,
+        percent: 0,
+      },
+    ]),
+    "quire.book.seed1": JSON.stringify({
+      title: "链接之书",
+      author: "",
+      format: "epub",
+      chapters,
+      toc: chapters.map((chapter, index) => ({ title: chapter.title, chapter: index })),
+    }),
+    "quire.settings": JSON.stringify({
+      fontSize: 18,
+      lineHeight: 1.75,
+      theme: "light",
+      mode,
+    }),
+  };
+}
+
+test("long pressing a link opens native-style link actions", async () => {
+  const app = await openReader(linkStorage("scroll"), "链接之书");
+
+  // A tap on an external link opens it directly through the system.
+  await app.press("text:外部链接 >> nth=1");
+  await app.waitUntil(() => app.openedUrls().includes("https://example.com/doc"));
+
+  // External link: copy its URL, then open it through the system.
+  await app.longPress("text:外部链接 >> nth=1");
+  await app.waitFor("id:link-menu-sheet");
+  expect(app.texts().join("\n")).toContain("https://example.com/doc");
+  await app.press("id:link-menu-copy");
+  await app.waitUntil(() => app.clipboard() === "https://example.com/doc");
+  await app.waitUntil(() => !app.shows("id:link-menu-sheet"));
+
+  await app.longPress("text:外部链接 >> nth=1");
+  await app.waitFor("id:link-menu-sheet");
+  await app.press("id:link-menu-open");
+  await app.waitUntil(() => app.openedUrls().includes("https://example.com/doc"));
+
+  // Internal chapter link: jump to the target chapter and anchor.
+  await app.longPress("text:跨章链接 >> nth=1");
+  await app.waitFor("id:link-menu-sheet");
+  expect(app.texts().join("\n")).toContain("第二章 落雨");
+  await app.press("id:link-menu-open");
+  await app.waitUntil(() => app.texts().join("\n").includes("脚注内容在这里"));
+  await app.waitUntil(() => {
+    const progress = JSON.parse(app.storage()["quire.progress.seed1"] ?? "{}") as {
+      chapter?: number;
+    };
+    return progress.chapter === 1;
+  });
+});
+
+test("long pressing a link works in paged mode too", async () => {
+  const app = await openReader(linkStorage("paged"), "链接之书");
+  const pageBefore = app.texts().find((text) => /^\d+ \/ \d+$/.test(text));
+  await app.longPress("text:跨章链接 >> nth=1");
+  await app.waitFor("id:link-menu-sheet");
+  expect(app.texts().join("\n")).toContain("第二章 落雨");
+  await app.press("id:link-menu-close");
+  await app.waitUntil(() => !app.shows("id:link-menu-sheet"));
+  const pageAfter = app.texts().find((text) => /^\d+ \/ \d+$/.test(text));
+  expect(pageAfter).toBe(pageBefore);
+});
+
+function customStorage(chapters: { title: string; html: string }[], mode: "scroll" | "paged" = "scroll") {
+  const toc = chapters.map((chapter, index) => ({ title: chapter.title, chapter: index }));
+  return {
+    "quire.index": JSON.stringify([
+      {
+        id: "seed1",
+        title: "链接之书",
+        author: "",
+        format: "epub",
+        chapters: chapters.length,
+        addedAt: 1,
+        openedAt: 2,
+        percent: 0,
+      },
+    ]),
+    "quire.book.seed1": JSON.stringify({
+      title: "链接之书",
+      author: "",
+      format: "epub",
+      chapters: chapters.map((chapter, index) => ({ ...chapter, src: `text/${index}.xhtml` })),
+      toc,
+    }),
+    "quire.settings": JSON.stringify({
+      fontSize: 18,
+      lineHeight: 1.75,
+      theme: "light",
+      mode,
+    }),
+  };
+}
+
+test("image-only footnote links tap and long-press in paged mode", async () => {
+  const tiny =
+    "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+  const html =
+    `<style>.footnote{height:1.2em!important;width:auto;border:0}</style>` +
+    `<p>前面。<a class="duokan-footnote" href="#note1"><sup><img alt="note" class="footnote" width="500" height="500" src="${tiny}"/></sup></a>后面。</p>` +
+    `<p>${"中间内容。".repeat(300)}</p>` +
+    `<aside id="note1"><ol class="duokan-footnote-content"><li class="duokan-footnote-item">注：纸张飘落的声音</li></ol></aside>`;
+  const app = await openReader(customStorage([{ title: "第一章", html }], "paged"), "链接之书");
+  const pageBefore = app.texts().find((text) => /^\d+ \/ \d+$/.test(text));
+  expect(app.count("label:note")).toBe(1);
+
+  await app.longPress("label:note");
+  await app.waitFor("id:link-menu-sheet");
+  expect(app.texts().join("\n")).toContain("第一章 · #note1");
+  await app.press("id:link-menu-close");
+  await app.waitUntil(() => !app.shows("id:link-menu-sheet"));
+
+  await app.press("label:note");
+  await app.waitUntil(() => {
+    const page = app.texts().find((text) => /^\d+ \/ \d+$/.test(text));
+    return page !== undefined && page !== pageBefore;
+  });
+});
+
+test("a block link inside a padded background box keeps its link actions", async () => {
+  const html =
+    `<style>.cbox1{background-color:#fff;padding:0.5em;width:7em}</style>` +
+    `<a href="1.xhtml"><div class="cbox1"><span>甲</span><br/>乙<br/>丙</div></a>`;
+  const app = await openReader(
+    customStorage(
+      [
+        { title: "第一章", html },
+        { title: "第二章", html: "<p>目标章。</p>" },
+      ],
+      "scroll",
+    ),
+    "链接之书",
+  );
+  const target = "甲\n乙\n丙";
+  expect(app.count(`text:${target}`)).toBe(2);
+  await app.longPress(`text:${target} >> nth=1`);
+  await app.waitFor("id:link-menu-sheet");
+  expect(app.texts().join("\n")).toContain("第二章");
+  await app.press("id:link-menu-open");
+  await app.waitUntil(() =>
+    app.texts().join("\n").includes("目标章。"),
+  );
+});
+
+test("a web address written without a scheme still opens externally", async () => {
+  const html = `<p><a href="www.tsdm.net">www.tsdm.net</a></p>`;
+  const app = await openReader(customStorage([{ title: "第一章", html }]), "链接之书");
+  await app.longPress("text:www.tsdm.net >> nth=1");
+  await app.waitFor("id:link-menu-sheet");
+  expect(app.texts().join("\n")).toContain("打开链接");
+  await app.press("id:link-menu-open");
+  await app.waitUntil(() => app.openedUrls().includes("https://www.tsdm.net"));
 });

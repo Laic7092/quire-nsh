@@ -1,8 +1,7 @@
-// Full computed styles for a chapter's styled DOM: the CSS subset an EPUB
+// Full computed styles for a chapter's parsed DOM: the CSS subset an EPUB
 // actually uses (box model, fonts, colours, lists, tables, breaks, selectors,
-// @font-face aliases, variables and simple calc()). Unlike the old
-// htmlcss.ts semantic serializer, this keeps layout properties as numbers for
-// our own box/flow layout engine.
+// @font-face aliases, variables and simple calc()), keeping layout
+// properties as numbers for our own box/flow layout engine.
 
 import {
   matchSelector,

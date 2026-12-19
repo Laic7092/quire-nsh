@@ -65,6 +65,7 @@
         "*"
       ]
     },
+    "clipboard": true,
     "picker": true,
     "statusBar": true,
     "openUrl": {

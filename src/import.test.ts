@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import { parseEpub } from "./epub";
 import { parseTxt } from "./txt";
-import { decodeBytes, decodeGbk, htmlToText, resolvePath } from "./text";
+import { decodeBytes, decodeGbk, htmlToText, resolveHref, resolvePath } from "./text";
 import { SAMPLE_EPUB_BASE64 } from "./fixtures/sample-epub";
 
 function bytesOf(base64: string): Uint8Array {
@@ -9,6 +9,86 @@ function bytesOf(base64: string): Uint8Array {
   const out = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
   return out;
+}
+
+/** A tiny stored (uncompressed) ZIP, enough for EPUB structure tests. */
+function storedZip(files: Record<string, string>): Uint8Array {
+  const encoder = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  const central: Uint8Array[] = [];
+  let offset = 0;
+  for (const [name, text] of Object.entries(files)) {
+    const nameBytes = encoder.encode(name);
+    const data = encoder.encode(text);
+    const local = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0, true);
+    lv.setUint16(8, 0, true);
+    lv.setUint32(14, 0, true);
+    lv.setUint32(18, data.length, true);
+    lv.setUint32(22, data.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lv.setUint16(28, 0, true);
+    local.set(nameBytes, 30);
+    chunks.push(local, data);
+
+    const dir = new Uint8Array(46 + nameBytes.length);
+    const dv = new DataView(dir.buffer);
+    dv.setUint32(0, 0x02014b50, true);
+    dv.setUint16(4, 20, true);
+    dv.setUint16(6, 20, true);
+    dv.setUint16(8, 0, true);
+    dv.setUint16(10, 0, true);
+    dv.setUint32(16, 0, true);
+    dv.setUint32(20, data.length, true);
+    dv.setUint32(24, data.length, true);
+    dv.setUint16(28, nameBytes.length, true);
+    dv.setUint16(30, 0, true);
+    dv.setUint16(32, 0, true);
+    dv.setUint32(42, offset, true);
+    dir.set(nameBytes, 46);
+    central.push(dir);
+    offset += local.length + data.length;
+  }
+  const dirSize = central.reduce((sum, item) => sum + item.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, central.length, true);
+  ev.setUint16(10, central.length, true);
+  ev.setUint32(12, dirSize, true);
+  ev.setUint32(16, offset, true);
+  const total = offset + dirSize + eocd.length;
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of [...chunks, ...central, eocd]) {
+    out.set(chunk, at);
+    at += chunk.length;
+  }
+  return out;
+}
+
+function epubFiles(kind: "nav" | "ncx"): Record<string, string> {
+  const chapter = `<?xml version="1.0"?><html><body><p>正文。</p><p id="part">第一部分。</p><p id="note">注释。</p></body></html>`;
+  const container = `<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`;
+  if (kind === "nav") {
+    return {
+      mimetype: "application/epub+zip",
+      "META-INF/container.xml": container,
+      "OEBPS/content.opf": `<?xml version="1.0"?><package version="3.0"><metadata><dc:title>锚点书</dc:title></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="text/one.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>`,
+      "OEBPS/nav.xhtml": `<html><body><nav epub:type="toc"><ol><li><a href="text/one.xhtml#part">第一部分</a></li><li><a href="text/one.xhtml#note">注释</a></li></ol></nav></body></html>`,
+      "OEBPS/text/one.xhtml": chapter,
+    };
+  }
+  return {
+    mimetype: "application/epub+zip",
+    "META-INF/container.xml": container,
+    "OEBPS/content.opf": `<?xml version="1.0"?><package version="2.0"><metadata><dc:title>锚点书</dc:title></metadata><manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="c1" href="text/one.xhtml" media-type="application/xhtml+xml"/></manifest><spine toc="ncx"><itemref idref="c1"/></spine></package>`,
+    "OEBPS/toc.ncx": `<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><docTitle><text>锚点书</text></docTitle><navMap><navPoint id="a"><navLabel><text>第一部分</text></navLabel><content src="text/one.xhtml#part"/></navPoint><navPoint id="b"><navLabel><text>注释</text></navLabel><content src="text/one.xhtml#note"/></navPoint></navMap></ncx>`,
+    "OEBPS/text/one.xhtml": chapter,
+  };
 }
 
 test("decodes GBK text without the platform knowing it", () => {
@@ -110,7 +190,7 @@ test("parses an EPUB 3 book", async () => {
   expect(book.chapters[0].src).toBe("OEBPS/text/ch1.xhtml");
   expect(book.toc).toEqual([
     { title: "第一章 出发", chapter: 0 },
-    { title: "第二章 归来", chapter: 1 },
+    { title: "第二章 归来", chapter: 1, anchor: "sec2" },
   ]);
 });
 
@@ -124,4 +204,28 @@ test("resolves paths inside an archive", () => {
 test("strips markup out of titles", () => {
   expect(htmlToText("<p>第一 <em>章</em>&nbsp;出发</p>")).toBe("第一 章 出发");
   expect(htmlToText("&amp;&lt;&#65;")).toBe("&<A");
+});
+
+test("keeps fragments in EPUB 3 navigation and EPUB 2 NCX table of contents", async () => {
+  for (const kind of ["nav", "ncx"] as const) {
+    const book = await parseEpub(storedZip(epubFiles(kind)), "fallback");
+    expect(book.title).toBe("锚点书");
+    expect(book.toc).toEqual([
+      { title: "第一部分", chapter: 0, anchor: "part" },
+      { title: "注释", chapter: 0, anchor: "note" },
+    ]);
+  }
+  expect(resolveHref("OEBPS/nav.xhtml", "#top")).toBe("OEBPS/nav.xhtml#top");
+  expect(resolveHref("OEBPS/nav.xhtml", "text/a.xhtml#n%201")).toBe("OEBPS/text/a.xhtml#n%201");
+});
+
+test("imports a valid EPUB saved with a wrapper prefix", async () => {
+  const sample = bytesOf(SAMPLE_EPUB_BASE64);
+  const prefix = new TextEncoder().encode("------WebKitFormBoundary\r\nContent-Disposition: form-data\r\n\r\n");
+  const prefixed = new Uint8Array(prefix.length + sample.length);
+  prefixed.set(prefix);
+  prefixed.set(sample, prefix.length);
+  const book = await parseEpub(prefixed, "fallback");
+  expect(book.title).toBe("星海拾遗");
+  expect(book.chapters).toHaveLength(2);
 });

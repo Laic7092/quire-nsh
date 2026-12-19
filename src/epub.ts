@@ -3,9 +3,17 @@
 // NCX, and each chapter's XHTML with its images kept as references.
 
 import { ZipFile, loadInflate } from "./zip";
-import { attr, escapeAttr, htmlToText, resolvePath, toBase64 } from "./text";
+import {
+  attr,
+  decodeComponent,
+  escapeAttr,
+  htmlToText,
+  resolveHref,
+  resolvePath,
+  toBase64,
+} from "./text";
 import { cssImports, parseFontFaces } from "./css";
-import { parseChapter, renderChapter } from "./htmlcss";
+import { parseChapter } from "./htmlcss";
 import { packChapterCss } from "./chaptercss";
 import type { BookContent, BookFont, BookImage, Chapter, TocEntry } from "./types";
 
@@ -116,17 +124,20 @@ export async function parseEpub(bytes: Uint8Array, fallbackTitle: string): Promi
         }
       }
     }
-    const legacyBody = renderChapter(parsed, sheets);
-    const plain = htmlToText(legacyBody).replace(/\s+/g, "");
-    const hasImage = /<img\b/i.test(legacyBody);
+    const cleaned = stripChapterHead(raw);
+    const plain = htmlToText(cleaned).replace(/\s+/g, "");
+    const hasImage = /<img\b/i.test(cleaned);
     if (plain.length === 0 && !hasImage) continue;
     // Store the chapter with its source markup and stylesheets preserved so
     // the reader's own layout engine can apply the full CSS box model.
-    const cleaned = stripChapterHead(raw);
     const prepared = inlineSvgs(cleaned);
     const rewritten = await rewriteImages(prepared, item.path, zip, imageKeys, images, imageDimsByKey);
     const html = packChapterCss(rewritten, sheets);
-    const title_ = titlesByPath.get(item.path) || firstHeading(legacyBody) || firstHeading(html) || `第 ${chapters.length + 1} 章`;
+    const title_ =
+      titlesByPath.get(item.path) ||
+      firstHeading(cleaned) ||
+      firstHeading(html) ||
+      `第 ${chapters.length + 1} 章`;
     indexByPath.set(item.path, chapters.length);
     chapters.push({ title: title_, html, src: item.path });
   }
@@ -137,7 +148,7 @@ export async function parseEpub(bytes: Uint8Array, fallbackTitle: string): Promi
     const index = indexByPath.get(stripFragment(pair.href));
     if (index === undefined) continue;
     const hash = pair.href.indexOf("#");
-    const anchor = hash >= 0 ? decodeURIComponent(pair.href.slice(hash + 1)) : "";
+    const anchor = hash >= 0 ? decodeComponent(pair.href.slice(hash + 1)) : "";
     const last = toc[toc.length - 1];
     if (last && last.chapter === index && !anchor) continue;
     toc.push({ title: pair.title, chapter: index, ...(anchor ? { anchor } : {}) });
@@ -242,7 +253,7 @@ async function readNav(zip: ZipFile, item: ManifestItem): Promise<TocPair[]> {
     if (!href) continue;
     const title = htmlToText(match[0]);
     if (!title) continue;
-    pairs.push({ title, href: resolvePath(item.path, href) });
+    pairs.push({ title, href: resolveHref(item.path, href) });
   }
   return pairs;
 }
@@ -250,16 +261,17 @@ async function readNav(zip: ZipFile, item: ManifestItem): Promise<TocPair[]> {
 async function readNcx(zip: ZipFile, item: ManifestItem): Promise<TocPair[]> {
   const doc = await zip.readText(item.path);
   if (!doc) return [];
+  const map = doc.match(/<navMap\b[^>]*>([\s\S]*?)<\/navMap\s*>/i)?.[1] ?? doc;
   const pairs: TocPair[] = [];
   let pending: string | null = null;
-  for (const match of doc.matchAll(/<text\b[^>]*>([\s\S]*?)<\/text\s*>|<content\b[^>]*>/gi)) {
+  for (const match of map.matchAll(/<text\b[^>]*>([\s\S]*?)<\/text\s*>|<content\b[^>]*>/gi)) {
     if (match[1] !== undefined) {
       pending = htmlToText(match[1]);
       if (!pending) pending = null;
     } else {
       const src = attr(match[0], "src");
       if (!src || pending === null) continue;
-      pairs.push({ title: pending, href: resolvePath(item.path, src) });
+      pairs.push({ title: pending, href: resolveHref(item.path, src) });
       pending = null;
     }
   }
