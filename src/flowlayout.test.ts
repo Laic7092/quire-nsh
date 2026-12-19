@@ -354,32 +354,56 @@ test("reader image bounds preserve aspect ratio and completeness", () => {
     maxWidth: 300,
     maxHeight: 216,
   });
-  const blockImages = layout.primitives.filter(
+  const images = layout.primitives.filter(
     (item): item is Extract<typeof item, { kind: "image" }> => item.kind === "image",
   );
-  expect(blockImages.length).toBe(2);
-  const block = blockImages[0];
+  // Images inside paragraphs are laid out as their own block boxes too, so
+  // native Text never has to measure an inline Image.
+  expect(images.length).toBe(3);
+  const block = images[0];
   expect(block.width).toBeLessThanOrEqual(300.01);
   expect(block.height).toBeLessThanOrEqual(216.01);
   expect(Math.abs(block.width / block.height - 0.25)).toBeLessThan(0.001);
-  const capped = blockImages[1];
-  expect(capped.width).toBeLessThanOrEqual(300.01);
-  expect(capped.height).toBeLessThanOrEqual(216.01);
-  expect(Math.abs(capped.width / capped.height - 4)).toBeLessThan(0.001);
-
-  const inlineImages: { width: number; height: number }[] = [];
-  const visit = (nodes: any[]) => {
-    for (const node of nodes) {
-      if (node.type === "image") inlineImages.push({ width: node.width, height: node.height });
-      else if (node.type === "group") visit(node.children);
-    }
-  };
-  for (const text of layout.texts.values()) visit(text.node.nodes);
-  expect(inlineImages.length).toBe(1);
-  const inline = inlineImages[0];
+  const inline = images[1];
   expect(inline.width).toBeLessThanOrEqual(300.01);
   expect(inline.height).toBeLessThanOrEqual(216.01);
   expect(Math.abs(inline.width / inline.height - 4)).toBeLessThan(0.001);
+  const capped = images[2];
+  expect(capped.width).toBeLessThanOrEqual(300.01);
+  expect(capped.height).toBeLessThanOrEqual(216.01);
+  expect(Math.abs(capped.width / capped.height - 4)).toBeLessThan(0.001);
+  for (const text of layout.texts.values()) {
+    const raw = JSON.stringify(text.node.nodes);
+    expect(raw).not.toContain('"type":"image"');
+  }
+});
+
+test("paragraph images reserve their height and stay atomic across pages", () => {
+  const sizes = new Map([["tall.png", { width: 300, height: 300 }]]);
+  const html = `<style>body{margin:0}p{margin:0}img{display:inline-block}</style>
+  <body><p>前文</p><p><img src="tall.png"></p><p>后文</p></body>`;
+  const { layout } = layoutOf(html, 300, {}, [], undefined, {
+    sizes,
+    maxWidth: 300,
+    maxHeight: 300,
+  });
+  const image = layout.primitives.find(
+    (item): item is Extract<typeof item, { kind: "image" }> => item.kind === "image",
+  );
+  expect(image).toBeTruthy();
+  expect(image!.height).toBeGreaterThan(200);
+  expect(layout.height).toBeGreaterThan(image!.height);
+  for (const text of layout.texts.values()) {
+    expect(JSON.stringify(text.node.nodes)).not.toContain('"type":"image"');
+  }
+  const pages = paginateFlow(layout, 400);
+  const holder = pages.find(
+    (page) => page.start <= image!.y + 0.01 && page.end >= image!.y + image!.height - 0.01,
+  );
+  expect(holder).toBeTruthy();
+  for (const page of pages) {
+    expect(page.start <= image!.y + 0.01 || page.start >= image!.y + image!.height - 0.01).toBe(true);
+  }
 });
 
 test("reader image limits derive bounded box from the reading area", () => {
@@ -404,4 +428,29 @@ test("unmeasured images keep the aspect ratio from their width/height attributes
   expect(image!.width).toBeLessThanOrEqual(300.01);
   expect(image!.height).toBeLessThanOrEqual(600.01);
   expect(Math.abs(image!.height / image!.width - 2)).toBeLessThan(0.001);
+});
+
+test("small inline images stay inline inside their paragraph", () => {
+  const sizes = new Map([["icon.png", { width: 16, height: 16 }]]);
+  const html = `<style>body{margin:0}p{margin:0}</style>
+  <body><p>前文<img src="icon.png">后文</p></body>`;
+  const { layout } = layoutOf(html, 300, {}, [], undefined, {
+    sizes,
+    maxWidth: 300,
+    maxHeight: 300,
+  });
+  expect(layout.texts.size).toBe(1);
+  const text = [...layout.texts.values()][0];
+  const inlineImages: { width: number; height: number }[] = [];
+  const visit = (nodes: any[]) => {
+    for (const node of nodes) {
+      if (node.type === "image") inlineImages.push({ width: node.width, height: node.height });
+      else if (node.type === "group") visit(node.children);
+    }
+  };
+  visit(text.node.nodes);
+  expect(inlineImages.length).toBe(1);
+  expect(inlineImages[0].width).toBe(16);
+  expect(inlineImages[0].height).toBe(16);
+  expect(layout.primitives.some((item) => item.kind === "image")).toBe(false);
 });

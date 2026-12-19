@@ -465,6 +465,50 @@ function imageSrc(el: StyledElement): string | undefined {
   if (tag === "svg") return el.attrs.src;
   return undefined;
 }
+const imageSubtreeCache = new WeakMap<StyledNode, boolean>();
+
+/** True when an element contains any replaced image somewhere below it. */
+function containsImage(node: StyledNode): boolean {
+  const cached = imageSubtreeCache.get(node);
+  if (cached !== undefined) return cached;
+  let result = false;
+  if (node.type === "element") {
+    if (node.style.display === "none") {
+      result = false;
+    } else if ((node.tag === "img" || node.tag === "svg" || node.tag === "image") && imageSrc(node)) {
+      result = true;
+    } else {
+      for (const child of node.children) {
+        if (containsImage(child)) {
+          result = true;
+          break;
+        }
+      }
+    }
+  }
+  imageSubtreeCache.set(node, result);
+  return result;
+}
+
+/** Whether every image below an inline node fits inside one text line. */
+function inlineImagesFitLine(
+  node: StyledNode,
+  availableWidth: number,
+  ctx: BuildContext,
+  lineHeight: number,
+): boolean {
+  if (node.type === "text") return true;
+  if (node.style.display === "none") return true;
+  if ((node.tag === "img" || node.tag === "svg" || node.tag === "image") && imageSrc(node)) {
+    const size = resolveImageSize(ctx, imageSrc(node)!, node.attrs, node.style, availableWidth, ctx.maxImageHeight);
+    return size.height <= lineHeight + 0.5 && size.width <= lineHeight + 0.5;
+  }
+  for (const child of node.children) {
+    if (!inlineImagesFitLine(child, availableWidth, ctx, lineHeight)) return false;
+  }
+  return true;
+}
+
 
 function resolveImageSize(
   ctx: BuildContext,
@@ -1325,9 +1369,17 @@ function buildChildren(
     const display = childStyle.display;
     const isTable = tag === "table" || display === "table";
     const isBlock = isBlockDisplay(display) || isTable;
+    // A small inline image that fits inside one line keeps its inline
+    // structure. Native Text does not add a tall inline Image's height to its
+    // line boxes, so only images taller than a line are promoted to atomic
+    // block content (or an inline wrapper holding such an image).
+    const hasImage = !isBlock && containsImage(child);
+    const inlineLineHeight = Math.max(1, style.lineHeight || style.fontSize * 1.4 || 16);
+    const fitsInline =
+      !hasImage ||
+      inlineImagesFitLine(child, contentWidth, ctx, inlineLineHeight);
 
-    if (!isBlock) {
-      // Replaced block-like image treated as a block only when display block.
+    if (!isBlock && fitsInline) {
       inlineBuffer.push(child);
       continue;
     }
@@ -1354,7 +1406,7 @@ function buildChildren(
       out.push(buildTable(child, childStyle, contentWidth, state, ctx, child.attrs, inheritedBreak));
       continue;
     }
-    if ((tag === "img" || tag === "svg") && imageSrc(child)) {
+    if ((tag === "img" || tag === "svg" || tag === "image") && imageSrc(child)) {
       const src = imageSrc(child)!;
       const isFloat = childStyle.float === "left" || childStyle.float === "right";
       const metrics = resolveMetrics(childStyle, contentWidth, false, child.attrs, ctx, tag);

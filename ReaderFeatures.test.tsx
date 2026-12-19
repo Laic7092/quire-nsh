@@ -269,4 +269,7 @@ test("keeps scrolling images in ratio when intrinsic lookup is unavailable", asy
   const layout = app.layout("label:长图");
   expect(layout).toBeTruthy();
   expect(layout!.height / layout!.width).toBeGreaterThan(1.9);
+  const row = app.layout("id:chapter-row-0");
+  expect(row).toBeTruthy();
+  expect(row!.height).toBeGreaterThanOrEqual(layout!.height + 64);
 });

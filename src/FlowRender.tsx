@@ -156,7 +156,19 @@ export function MeasureFlowText(props: {
     let lines = reported;
     const expected = Math.max(1, Math.round(measuredHeight / Math.max(1, lineHeight)));
     if (lines.length <= 1 && expected > 1) {
-      lines = synthesizeLines(request.plain, request.width, lineHeight, expected);
+      lines = containsInlineImage(request.nodes)
+        ? [{
+            text: request.plain,
+            bounds: {
+              origin: { x: 0, y: 0 },
+              size: { width: request.width, height: measuredHeight },
+            },
+            ascender: lineHeight * 0.8,
+            descender: lineHeight * 0.2,
+            capHeight: lineHeight * 0.7,
+            xHeight: lineHeight * 0.5,
+          }]
+        : synthesizeLines(request.plain, request.width, lineHeight, expected);
     }
     const measured: TextMeasure = {
       lines: lines.map((line, index) => {
@@ -200,6 +212,17 @@ export function MeasureFlowText(props: {
       </Text>
     </View>
   );
+}
+
+function containsInlineImage(nodes: readonly InlineNode[]): boolean {
+  for (const node of nodes) {
+    if (node.type === "image") return true;
+    if (node.type === "group" && containsInlineImage(node.children)) return true;
+    if (node.type === "ruby") {
+      if (containsInlineImage(node.base)) return true;
+    }
+  }
+  return false;
 }
 
 function synthesizeLines(

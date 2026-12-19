@@ -85,6 +85,9 @@ const VOID_TAGS = new Set([
 
 const RAW_TEXT_TAGS = new Set(["script", "style", "title", "textarea"]);
 
+const MAX_TREE_DEPTH = 160;
+const MAX_TREE_NODES = 120000;
+
 const SKIPPED_TAGS = new Set([
   "style",
   "link",
@@ -226,10 +229,13 @@ export function parseChapter(xhtml: string): ParsedChapter {
   let i = 0;
 
   const current = () => stack[stack.length - 1];
+  let nodeCount = 0;
   const append = (node: StyleNode) => {
+    if (nodeCount >= MAX_TREE_NODES) return;
     const parent = current();
     node.parent = parent;
     parent.children.push(node);
+    nodeCount += 1;
   };
   const appendText = (text: string, decode = true) => {
     if (!text) return;
@@ -338,6 +344,10 @@ export function parseChapter(xhtml: string): ParsedChapter {
     if (!parsed.selfClosing) {
       closeImplicit(stack, tag);
     }
+    // Malformed documents can nest tags forever; stop nesting at a depth
+    // where recursive style/layout walks remain safe. Content below keeps
+    // flowing into the current parent instead of creating a deeper node.
+    if (stack.length >= MAX_TREE_DEPTH || nodeCount >= MAX_TREE_NODES) continue;
     const node: StyleNode = {
       type: "element",
       tag,
