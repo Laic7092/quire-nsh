@@ -53,6 +53,13 @@ interface StoredMeta {
   online?: OnlineBookRef;
 }
 
+/** One chapter's derived search text, cached beside a book's content files. */
+export interface StoredSearchChapter {
+  version: number;
+  plain: string;
+  blocks: { id: string; start: number; end: number }[];
+}
+
 /** The books opened this session, by id, and the old ones still in one JSON. */
 const open = new Map<string, BookText>();
 const legacy = new Map<string, BookContent>();
@@ -386,13 +393,70 @@ async function resolveImages(
   return html;
 }
 
-async function readRawChapter(id: string, index: number): Promise<string> {
+/** A chapter's original HTML, without resolving images or fetching online chapters. */
+export async function readRawChapter(id: string, index: number): Promise<string> {
+  const old = legacy.get(id);
+  if (old) return old.chapters[index]?.html ?? "";
   const dir = bookDir(id);
   if (dir) {
     const html = await tryReadFile(`${dir}/${index}.html`);
     if (html !== null) return html;
   }
   return (await Storage.getItem(contentKey(id, `ch.${index}`))) ?? "";
+}
+
+function searchCachePath(id: string, index: number): string | null {
+  const dir = bookDir(id);
+  return dir ? `${dir}/search/${index}.json` : null;
+}
+
+/** Reads a chapter's derived search cache from the book's data directory. */
+export async function loadSearchCache(
+  id: string,
+  index: number,
+  version: number,
+): Promise<StoredSearchChapter | null> {
+  const path = searchCachePath(id, index);
+  if (!path) return null;
+  const raw = await tryReadFile(path);
+  if (raw === null) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredSearchChapter>;
+    if (parsed.version !== version || typeof parsed.plain !== "string") return null;
+    if (!Array.isArray(parsed.blocks)) return null;
+    const blocks: StoredSearchChapter["blocks"] = [];
+    for (const block of parsed.blocks) {
+      if (
+        !block ||
+        typeof block.id !== "string" ||
+        typeof block.start !== "number" ||
+        typeof block.end !== "number"
+      ) {
+        return null;
+      }
+      blocks.push({ id: block.id, start: block.start, end: block.end });
+    }
+    return { version: parsed.version, plain: parsed.plain, blocks };
+  } catch {
+    return null;
+  }
+}
+
+/** Saves a chapter's derived search cache; failure is harmless. */
+export async function saveSearchCache(
+  id: string,
+  index: number,
+  record: StoredSearchChapter,
+): Promise<void> {
+  const path = searchCachePath(id, index);
+  if (!path) return;
+  try {
+    await mkdir(`${bookDir(id)}/search`, { recursive: true });
+    await writeFile(path, JSON.stringify(record));
+  } catch {
+    // The cache is only an optimization: a full disk or read-only data dir
+    // must never break searching.
+  }
 }
 
 async function readImageBytes(id: string, key: string, mime: string): Promise<Uint8Array | null> {

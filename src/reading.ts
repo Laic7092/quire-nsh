@@ -14,11 +14,26 @@ export interface PositionReport {
   fraction?: number;
 }
 
+/** Where in a chapter a search hit is, for the view to locate more exactly. */
+export interface SearchTarget {
+  /** Flow block id from the search extraction (matches the paged layout). */
+  blockId: string;
+  /** Offset inside that block's plain text. */
+  blockOffset: number;
+  /** Offset in the chapter's searchable plain text. */
+  offset: number;
+  length: number;
+  /** The matched text as it appears in the chapter. */
+  text: string;
+}
+
 /** Asks the reading view to put this place at the top of its viewport. */
 export interface JumpRequest {
   chapter: number;
   fraction: number;
   seq: number;
+  /** Set by a search result: locate a block and line instead of only a fraction. */
+  target?: SearchTarget;
 }
 
 /** What the footer's arrows can ask a paged chapter. */

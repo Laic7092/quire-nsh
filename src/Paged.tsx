@@ -42,6 +42,7 @@ import {
   type JumpRequest,
   type PagedApi,
   type PositionReport,
+  type SearchTarget,
 } from "./reading";
 import {
   annotationSignature,
@@ -102,6 +103,51 @@ interface PageEntry {
 interface MeasureRequest {
   version: number;
   blocks: FlowBlock[];
+}
+
+interface RestorePlace {
+  chapter: number;
+  fraction: number;
+  target?: SearchTarget;
+}
+
+/** The page holding a search target's block and line, or -1 when unknown. */
+function pageIndexForTarget(layout: ChapterLayout, target: SearchTarget): number {
+  if (!target.blockId) return -1;
+  const block = layout.byId.get(target.blockId);
+  if (!block) return -1;
+  const measured = layout.measured.get(block.id);
+  let line = 0;
+  if (measured?.kind === "text") {
+    const count = Math.max(1, measured.lines.length);
+    if (measured.ranges) {
+      const exact = measured.ranges.findIndex(
+        (range) => target.blockOffset >= range.start && target.blockOffset < range.end,
+      );
+      if (exact >= 0) line = exact;
+      else {
+        line = clamp(
+          Math.floor((target.blockOffset / Math.max(1, block.plain.length)) * count),
+          0,
+          count - 1,
+        );
+      }
+    } else {
+      line = clamp(
+        Math.floor((target.blockOffset / Math.max(1, block.plain.length)) * count),
+        0,
+        count - 1,
+      );
+    }
+  }
+  for (let pageIndex = 0; pageIndex < layout.pages.length; pageIndex += 1) {
+    for (const fragment of layout.pages[pageIndex].fragments) {
+      if (fragment.id !== block.id) continue;
+      if (measured?.kind !== "text") return pageIndex;
+      if (line >= fragment.startLine && line < fragment.endLine) return pageIndex;
+    }
+  }
+  return -1;
 }
 
 interface MeasureJob {
@@ -211,7 +257,7 @@ export function PagedReader(props: PagedProps) {
   const entryCache = new WeakMap<ChapterLayout, PageEntry[]>();
   let rangeLo = -1;
   let rangeHi = -1;
-  let restore: { chapter: number; fraction: number } | null = {
+  let restore: RestorePlace | null = {
     chapter: startChapter,
     fraction: clamp(start.fraction, 0, 1),
   };
@@ -576,10 +622,14 @@ export function PagedReader(props: PagedProps) {
       const layout = activeLayouts.get(target.chapter);
       if (!layout) return;
       const total = Math.max(1, layout.pages.length);
-      const local =
+      let local =
         total <= 1
           ? 0
           : clamp(Math.round(target.fraction * (total - 1)), 0, total - 1);
+      if (target.target) {
+        const exact = pageIndexForTarget(layout, target.target);
+        if (exact >= 0) local = clamp(exact, 0, total - 1);
+      }
       const first = list.findIndex((entry) => entry.chapter === target.chapter);
       const index = first < 0 ? 0 : first + local;
       entries.set(list);
@@ -848,7 +898,11 @@ export function PagedReader(props: PagedProps) {
         Math.max(0, props.chapters.length - 1),
       );
       chapter.set(target);
-      restore = { chapter: target, fraction: clamp(request.fraction, 0, 1) };
+      restore = {
+        chapter: target,
+        fraction: clamp(request.fraction, 0, 1),
+        ...(request.target ? { target: request.target } : {}),
+      };
       lastSentChapter = -1;
       lastSentFraction = -1;
       resetWindow();

@@ -21,7 +21,7 @@ import {
   type ImageAsset,
   type ViewStyle,
 } from "nsh";
-import { Input, TextView } from "nsh/base";
+import { Input } from "nsh/base";
 import bookmarkIcon from "./icons/bookmark.svg";
 import checkIcon from "./icons/check.svg";
 import closeIcon from "./icons/close.svg";
@@ -46,13 +46,14 @@ import { ReaderSettingsPanel } from "./reader/ReaderSettings";
 import { PagedReader } from "./Paged";
 import { SeamlessReader } from "./Seamless";
 import {
-  chapterHtml,
   clamp,
   type ChapterSource,
   type JumpRequest,
   type PagedApi,
   type PositionReport,
+  type SearchTarget,
 } from "./reading";
+import { searchBook, type SearchHit, type SearchSnapshot } from "./search";
 import { loadChapter } from "./store";
 import { recordReading } from "./stats";
 import { PALETTES } from "./theme";
@@ -64,11 +65,20 @@ import type {
   ReadingProgress,
 } from "./types";
 
-interface SearchHit {
-  chapter: number;
-  title: string;
-  snippet: string;
-  fraction: number;
+function snippetParts(hit: SearchHit): { text: string; match: boolean }[] {
+  const parts: { text: string; match: boolean }[] = [];
+  let cursor = 0;
+  for (const range of hit.ranges) {
+    const start = Math.max(cursor, Math.min(hit.snippet.length, range.start));
+    const end = Math.max(start, Math.min(hit.snippet.length, range.end));
+    if (start > cursor) parts.push({ text: hit.snippet.slice(cursor, start), match: false });
+    if (end > start) parts.push({ text: hit.snippet.slice(start, end), match: true });
+    cursor = end;
+  }
+  if (cursor < hit.snippet.length) {
+    parts.push({ text: hit.snippet.slice(cursor), match: false });
+  }
+  return parts;
 }
 
 export interface ReaderProps {
@@ -102,6 +112,18 @@ export function Reader(props: ReaderProps) {
   const searchQuery = signal("");
   const searchResults = signal<SearchHit[]>([]);
   const searching = signal(false);
+  const searchProgress = signal<{ searched: number; total: number } | null>(null);
+  const searchTotal = signal(0);
+  const searchTruncated = signal(false);
+  const searchUnavailable = signal(0);
+  const searchFailed = signal(0);
+  const searchStopped = signal(false);
+  const searchError = signal("");
+  const searchRan = signal(false);
+  const searchDisplayLimit = signal(80);
+  const searchMark = signal<BookAnnotation | null>(null);
+  let searchToken = 0;
+  let searchTimer: number | undefined;
   const noteOpen = signal(false);
   const noteDraft = signal("");
   const noteTarget = signal<SelectionInfo | null>(null);
@@ -160,6 +182,39 @@ export function Reader(props: ReaderProps) {
     ),
   );
 
+  const visibleSearchResults = computed(() =>
+    searchResults().slice(0, searchDisplayLimit()),
+  );
+  // Search marks decorate the text like highlights, but never reach storage
+  // or the bookmarks/notes list.
+  const displayAnnotations = computed(() => {
+    const mark = searchMark();
+    return mark ? [...annotations(), mark] : annotations();
+  });
+  const searchSummary = computed(() => {
+    const query = searchQuery().trim();
+    if (!query) return "";
+    if (searching()) {
+      const progress = searchProgress();
+      let text = progress ? `正在搜索 ${progress.searched}/${progress.total} 章…` : "正在搜索…";
+      if (searchTotal() > 0) text += ` · 已找到 ${searchTotal()} 处`;
+      return text;
+    }
+    if (!searchRan()) return "";
+    if (searchError()) return searchError();
+    const total = searchTotal();
+    if (searchStopped()) {
+      return total > 0 ? `已停止，找到 ${total} 处结果` : "已停止搜索";
+    }
+    let text = total > 0 ? `${total} 处结果` : "没有找到";
+    if (searchTruncated()) {
+      text += `（仅保留前 ${searchResults().length} 条）`;
+    }
+    if (searchUnavailable() > 0) text += ` · ${searchUnavailable()} 章未收录`;
+    if (searchFailed() > 0) text += ` · ${searchFailed()} 章读取失败`;
+    return text;
+  });
+
   let pagedApi: PagedApi | null = null;
   let saveTimer: number | undefined;
 
@@ -192,6 +247,9 @@ export function Reader(props: ReaderProps) {
   cleanup(() => {
     if (saveTimer !== undefined) clearTimeout(saveTimer);
     saveTimer = undefined;
+    searchToken += 1;
+    if (searchTimer !== undefined) clearTimeout(searchTimer);
+    searchTimer = undefined;
   });
 
   // Reading statistics: count active seconds while the reader is open, page
@@ -278,13 +336,23 @@ export function Reader(props: ReaderProps) {
     scheduleSave();
   }
 
-  function jumpTo(index: number, value: number) {
-    const target = clamp(Math.round(index), 0, chapterCount - 1);
+  function jumpTo(index: number, value: number, searchTarget?: SearchTarget) {
+    const targetChapter = clamp(Math.round(index), 0, chapterCount - 1);
     const place = clamp(value, 0, 1);
-    jump.set({ chapter: target, fraction: place, seq: jump().seq + 1 });
-    chapter.set(target);
+    if (!searchTarget && searchMark()) {
+      searchMark.set(null);
+      annotationRevision.set(annotationRevision() + 1);
+    }
+    const request: JumpRequest = {
+      chapter: targetChapter,
+      fraction: place,
+      seq: jump().seq + 1,
+      ...(searchTarget ? { target: searchTarget } : {}),
+    };
+    jump.set(request);
+    chapter.set(targetChapter);
     fraction.set(place);
-    saveNow(target, place);
+    saveNow(targetChapter, place);
   }
 
   function handleBack() {
@@ -411,53 +479,137 @@ export function Reader(props: ReaderProps) {
     selection.set(null);
   }
 
-  async function runSearch() {
-    const query = searchQuery().trim().toLowerCase();
-    if (query.length === 0 || searching()) {
-      if (query.length === 0) searchResults.set([]);
+  function applySearchSnapshot(snapshot: SearchSnapshot) {
+    searchResults.set(snapshot.hits);
+    searchTotal.set(snapshot.totalHits);
+    searchTruncated.set(snapshot.truncated);
+    searchUnavailable.set(snapshot.unavailableChapters);
+    searchFailed.set(snapshot.failedChapters);
+    searchProgress.set({
+      searched: snapshot.searchedChapters,
+      total: snapshot.totalChapters,
+    });
+  }
+
+  function stopSearchWork(markStopped: boolean) {
+    const wasActive = searching() || searchTimer !== undefined;
+    searchToken += 1;
+    if (searchTimer !== undefined) {
+      clearTimeout(searchTimer);
+      searchTimer = undefined;
+    }
+    if (searching()) searching.set(false);
+    searchProgress.set(null);
+    if (markStopped && wasActive) searchStopped.set(true);
+  }
+
+  function cancelSearch(clear: boolean) {
+    stopSearchWork(true);
+    if (!clear) return;
+    searchResults.set([]);
+    searchTotal.set(0);
+    searchTruncated.set(false);
+    searchUnavailable.set(0);
+    searchFailed.set(0);
+    searchStopped.set(false);
+    searchError.set("");
+    searchRan.set(false);
+    searchDisplayLimit.set(80);
+  }
+
+  function scheduleSearch() {
+    const query = searchQuery().trim();
+    if (!query) {
+      cancelSearch(true);
       return;
     }
+    stopSearchWork(false);
+    searchStopped.set(false);
+    searchError.set("");
+    searchRan.set(false);
+    searchTimer = setTimeout(() => {
+      searchTimer = undefined;
+      void runSearch();
+    }, 300);
+  }
+
+  async function runSearch() {
+    if (searchTimer !== undefined) {
+      clearTimeout(searchTimer);
+      searchTimer = undefined;
+    }
+    const query = searchQuery().trim();
+    if (!query) {
+      cancelSearch(true);
+      return;
+    }
+    stopSearchWork(false);
+    const token = searchToken;
     searching.set(true);
-    const hits: SearchHit[] = [];
-    for (let index = 0; index < chapterCount && hits.length < 80; index += 1) {
-      let html = chapterTexts.get(index);
-      if (html === undefined) {
-        html = await loadChapter(props.meta.id, index).catch(() => "");
-        chapterTexts.set(index, html);
+    searchRan.set(true);
+    searchStopped.set(false);
+    searchError.set("");
+    searchResults.set([]);
+    searchTotal.set(0);
+    searchTruncated.set(false);
+    searchUnavailable.set(0);
+    searchFailed.set(0);
+    searchProgress.set({ searched: 0, total: chapterCount });
+    searchDisplayLimit.set(80);
+    if (searchMark()) {
+      searchMark.set(null);
+      annotationRevision.set(annotationRevision() + 1);
+    }
+    const apply = (snapshot: SearchSnapshot) => {
+      if (token !== searchToken) return;
+      applySearchSnapshot(snapshot);
+    };
+    try {
+      await searchBook({
+        bookId: props.meta.id,
+        format: props.content.format,
+        chapters: props.content.chapters,
+        query,
+        isCancelled: () => token !== searchToken,
+        onUpdate: apply,
+      });
+    } catch {
+      if (token === searchToken) {
+        searchError.set("搜索失败");
+        searchRan.set(true);
       }
-      if (!html) continue;
-      let plain = "";
-      try {
-        plain = TextView.plainText(
-          TextView.parseHtml(
-            chapterHtml(
-              props.content.format,
-              props.content.chapters[index]?.title ?? "",
-              html,
-            ),
-          ),
-        );
-      } catch {
-        plain = html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
-      }
-      const lower = plain.toLowerCase();
-      let from = 0;
-      while (hits.length < 80) {
-        const at = lower.indexOf(query, from);
-        if (at < 0) break;
-        const start = Math.max(0, at - 24);
-        const end = Math.min(plain.length, at + query.length + 36);
-        hits.push({
-          chapter: index,
-          title: props.content.chapters[index]?.title ?? "",
-          snippet: plain.slice(start, end).replace(/\s+/g, " ").trim(),
-          fraction: plain.length > 0 ? Math.min(1, at / plain.length) : 0,
-        });
-        from = at + Math.max(1, query.length);
+    } finally {
+      if (token === searchToken) {
+        searching.set(false);
+        searchProgress.set(null);
       }
     }
-    searchResults.set(hits);
-    searching.set(false);
+  }
+
+  function closeSearch() {
+    searchOpen.set(false);
+    cancelSearch(false);
+  }
+
+  function jumpToSearchHit(hit: SearchHit) {
+    searchOpen.set(false);
+    cancelSearch(false);
+    searchMark.set({
+      id: "__search-mark",
+      kind: "highlight",
+      chapter: hit.chapter,
+      fraction: hit.fraction,
+      text: hit.matchText,
+      createdAt: Date.now(),
+    });
+    annotationRevision.set(annotationRevision() + 1);
+    jumpTo(hit.chapter, hit.fraction, {
+      blockId: hit.blockId,
+      blockOffset: hit.blockOffset,
+      offset: hit.offset,
+      length: hit.length,
+      text: hit.matchText,
+    });
   }
 
   function changeSettings(patch: Partial<ReaderSettings>) {
@@ -507,7 +659,7 @@ export function Reader(props: ReaderProps) {
               jump={jump}
               settings={props.settings}
               palette={palette}
-              annotations={annotations}
+              annotations={displayAnnotations}
               annotationRevision={annotationRevision}
               onPosition={reportPosition}
               onLink={handleLink}
@@ -533,7 +685,7 @@ export function Reader(props: ReaderProps) {
             jump={jump}
             settings={props.settings}
             palette={palette}
-            annotations={annotations}
+            annotations={displayAnnotations}
             onPosition={reportPosition}
             onLink={handleLink}
             onImage={(image) => preview.set(image)}
@@ -877,11 +1029,14 @@ export function Reader(props: ReaderProps) {
 
       <Sheet
         open={searchOpen()}
-        onOpenChange={(open) => searchOpen.set(open)}
+        onOpenChange={(open) => {
+          searchOpen.set(open);
+          if (!open) cancelSearch(false);
+        }}
         title="全文搜索"
         closeLabel="关闭搜索"
         closeTestID="search-close"
-        onClose={() => searchOpen.set(false)}
+        onClose={closeSearch}
         height="tall"
         background={palette().bar}
         foreground={palette().foreground}
@@ -897,8 +1052,18 @@ export function Reader(props: ReaderProps) {
                 testID="search-input"
                 value={searchQuery()}
                 placeholder="输入要查找的文字"
-                onChange={(event) => searchQuery.set(event.value)}
-                onSubmit={() => void runSearch()}
+                onChange={(event) => {
+                  searchQuery.set(event.value);
+                  searchDisplayLimit.set(80);
+                  scheduleSearch();
+                }}
+                onSubmit={() => {
+                  if (searchTimer !== undefined) {
+                    clearTimeout(searchTimer);
+                    searchTimer = undefined;
+                  }
+                  void runSearch();
+                }}
                 class="flex-1 rounded-xl border px-3 py-2 text-sm"
                 style={{
                   color: palette().foreground,
@@ -909,36 +1074,48 @@ export function Reader(props: ReaderProps) {
               <IconButton
                 testID="search-submit"
                 icon={searchIcon}
-                label={searching() ? "正在搜索" : "搜索"}
+                label={searching() ? "重新搜索" : "搜索"}
                 color={palette().accentForeground}
                 onPress={() => void runSearch()}
-                disabled={searching() || searchQuery().trim().length === 0}
+                disabled={searchQuery().trim().length === 0}
                 size={40}
                 surface={glassTintSurface(palette().accent, true, palette())}
               />
             </View>
-            <Text testID="search-summary" class="text-xs" style={{ color: palette().muted }}>
-              {searching()
-                ? "正在搜索…"
-                : searchResults().length > 0
-                  ? `${searchResults().length} 处结果`
-                  : searchQuery().trim().length > 0
-                    ? "没有找到"
-                    : ""}
-            </Text>
+            <View class="flex-row items-center" style={{ gap: 8 }}>
+              <Text
+                testID="search-summary"
+                class="flex-1 text-xs"
+                style={{ color: palette().muted }}
+              >
+                {searchSummary()}
+              </Text>
+              <If when={searching()}>
+                <Text
+                  testID="search-stop"
+                  role="button"
+                  accessibilityLabel="停止搜索"
+                  onPress={() => cancelSearch(false)}
+                  class="text-xs active:opacity-70"
+                  style={{ color: palette().accent }}
+                >
+                  停止
+                </Text>
+              </If>
+            </View>
           </View>
           <Scroll class="flex-1" keyboardDismissMode="interactive">
             <View testID="search-results" style={{ paddingHorizontal: 16, paddingBottom: 24 }}>
-              <Each of={searchResults()} key={(hit, index) => `${hit.chapter}:${index}`}>
+              <Each
+                of={visibleSearchResults()}
+                key={(hit, index) => `${hit.chapter}:${hit.offset}:${index}`}
+              >
                 {(hit, index) => (
                   <View
                     testID={`search-result-${index()}`}
                     role="button"
                     accessibilityLabel="搜索结果"
-                    onPress={() => {
-                      searchOpen.set(false);
-                      jumpTo(hit().chapter, hit().fraction);
-                    }}
+                    onPress={() => jumpToSearchHit(hit())}
                     class="active:opacity-70"
                     style={{
                       gap: 3,
@@ -948,17 +1125,49 @@ export function Reader(props: ReaderProps) {
                     }}
                   >
                     <Text class="text-xs" style={{ color: palette().accent, numberOfLines: 1 }}>
-                      {hit().title || `第 ${hit().chapter + 1} 章`}
+                      {`${hit().chapter + 1} · ${Math.round(hit().fraction * 100)}% · ${
+                        hit().title || `第 ${hit().chapter + 1} 章`
+                      }`}
                     </Text>
                     <Text
                       class="text-sm"
                       style={{ color: palette().foreground, numberOfLines: 2 }}
                     >
-                      {hit().snippet}
+                      {snippetParts(hit()).map((part) =>
+                        part.match ? (
+                          <Text
+                            style={{
+                              color: palette().foreground,
+                              fontWeight: "600",
+                              backgroundColor: `${palette().accent}33`,
+                            }}
+                          >
+                            {part.text}
+                          </Text>
+                        ) : (
+                          part.text
+                        ),
+                      )}
                     </Text>
                   </View>
                 )}
               </Each>
+              <If when={visibleSearchResults().length < searchResults().length}>
+                <View
+                  testID="search-more"
+                  role="button"
+                  accessibilityLabel="显示更多结果"
+                  onPress={() => searchDisplayLimit.set(searchDisplayLimit() + 80)}
+                  class="items-center active:opacity-70"
+                  style={{ paddingVertical: 14 }}
+                >
+                  <Text class="text-xs" style={{ color: palette().accent }}>
+                    {`显示更多（还有 ${
+                      searchResults().length - visibleSearchResults().length
+                    } 条）`}
+                  </Text>
+                </View>
+              </If>
             </View>
           </Scroll>
           </View>

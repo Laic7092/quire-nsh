@@ -106,6 +106,46 @@ export function plainOf(nodes: readonly TextViewInline[]): string {
   return text;
 }
 
+/** Plain text of a block, including tables, code and custom containers. */
+export function plainOfBlock(block: TextViewBlock): string {
+  switch (block.type) {
+    case "paragraph":
+    case "heading":
+      return plainOf(block.content);
+    case "blockquote":
+      return block.children.map(plainOfBlock).join("\n");
+    case "list":
+      return block.items
+        .map((item) => item.children.map(plainOfBlock).join("\n"))
+        .join("\n");
+    case "codeBlock":
+      return block.content ? plainOf(block.content) : block.code;
+    case "math":
+      return block.tex;
+    case "table": {
+      const rows = [
+        block.head,
+        ...(block.rows ?? []),
+      ];
+      return rows
+        .map((row) => row.map((cell) => plainOf(cell.content)).join("\t"))
+        .join("\n");
+    }
+    case "rule":
+      return "";
+    case "details":
+      return [plainOf(block.summary), ...block.children.map(plainOfBlock)]
+        .filter((text) => text.length > 0)
+        .join("\n");
+    case "custom":
+      if (block.content) return plainOf(block.content);
+      if (block.children) return block.children.map(plainOfBlock).join("\n");
+      return block.text ?? "";
+    default:
+      return "";
+  }
+}
+
 /** True when inline content only contains styles our native `<Text>` renderer supports. */
 export function isSupportedInline(nodes: readonly TextViewInline[]): boolean {
   for (const node of nodes) {
@@ -295,7 +335,7 @@ export function flattenDocument(
       id: nextId(),
       role: "atomic",
       content: [],
-      plain: "",
+      plain: plainOfBlock(block),
       style: { fontSize, lineHeight: line },
       lineHeight: line,
       indent: ctx.indent,
