@@ -34,6 +34,8 @@ export interface JumpRequest {
   seq: number;
   /** Set by a search result: locate a block and line instead of only a fraction. */
   target?: SearchTarget;
+  /** An element id / fragment to land on inside the chapter. */
+  anchor?: string;
 }
 
 /** What the footer's arrows can ask a paged chapter. */
@@ -59,10 +61,13 @@ export function lineHeightOf(settings: ReaderSettings): number {
   return Math.max(12, Math.round(settings.fontSize * settings.lineHeight));
 }
 
+const TXT_CSS =
+  "body{margin:0}p{margin:0;text-indent:2em;text-align:justify}h2{margin:0 0 1em 0;text-align:left}";
+
 /** A TXT chapter's title is not inside its HTML: a heading opens the text. */
 export function chapterHtml(format: BookFormat, title: string, html: string): string {
   if (format !== "txt") return html;
-  return `<h2>${escapeHtml(title)}</h2>${html}`;
+  return `<style>${TXT_CSS}</style><h2>${escapeHtml(title)}</h2>${html}`;
 }
 
 /**
@@ -119,5 +124,19 @@ export function linkTarget(
   if (!chapter?.src) return -1;
   const path = resolve(chapter.src, url).split("#")[0];
   return chapters.findIndex((item) => item.src === path);
+}
+
+/** The fragment part of a link (`#fn1` -> `fn1`). */
+export function linkAnchor(url: string): string | undefined {
+  if (!url) return undefined;
+  if (url.startsWith("#")) return decodeURIComponent(url.slice(1));
+  const hash = url.indexOf("#");
+  if (hash < 0) return undefined;
+  return decodeURIComponent(url.slice(hash + 1));
+}
+
+/** True for a same-chapter fragment link. */
+export function isFragmentLink(url: string): boolean {
+  return !!url && url.startsWith("#");
 }
 

@@ -22,6 +22,12 @@ const PAGE_ANIMATION_LABELS: { animation: PageAnimation; label: string }[] = [
 
 const LINE_HEIGHT_STEPS = [1.5, 1.75, 2.0, 2.3];
 
+const FONT_LABELS: { font: "book" | "serif" | "sans-serif"; label: string }[] = [
+  { font: "book", label: "原书" },
+  { font: "serif", label: "衬线" },
+  { font: "sans-serif", label: "无衬线" },
+];
+
 function SegmentedControl<T extends string>(props: {
   label: string;
   options: { value: T; label: string }[];
@@ -278,6 +284,15 @@ export function ReaderSettingsPanel(props: {
             </Each>
           </View>
         </View>
+
+        <SegmentedControl
+          label="字体"
+          options={FONT_LABELS.map((entry) => ({ value: entry.font, label: entry.label }))}
+          value={settings().fontFamily ?? "book"}
+          testIDPrefix="font-family"
+          palette={p()}
+          onChange={(fontFamily) => change({ fontFamily })}
+        />
 
         <View style={{ gap: 8 }}>
           <View class="flex-row" style={{ gap: 10 }}>

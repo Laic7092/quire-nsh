@@ -21,10 +21,23 @@ export interface BookImage {
   data: Uint8Array;
 }
 
+/** An embedded font declared by the book's CSS @font-face. */
+export interface BookFont {
+  key: string;
+  mime: string;
+  /** The CSS family name from @font-face. */
+  family: string;
+  weight: string;
+  style: string;
+  data: Uint8Array;
+}
+
 /** A parsed table of contents entry, pointing at a chapter. */
 export interface TocEntry {
   title: string;
   chapter: number;
+  /** Optional fragment inside the chapter (#id). */
+  anchor?: string;
 }
 
 /** Where a book's cover is kept. */
@@ -44,6 +57,8 @@ export interface BookContent {
   images?: BookImage[];
   /** The cover, also one of `images`. */
   cover?: BookImage;
+  /** Embedded fonts referenced by the chapters' CSS. */
+  fonts?: BookFont[];
 }
 
 /** Where an online book comes from: a Legado source and the book's URL. */
@@ -64,6 +79,8 @@ export interface BookText {
   toc: TocEntry[];
   /** The MIME type of each image key, for the data URLs the store builds. */
   imageTypes: Record<string, string>;
+  /** Embedded fonts the reader registers before laying out a chapter. */
+  fonts?: BookFont[];
   /** The cover, when the book has one. */
   cover?: BookCover;
   /** Set when the book is read from a Legado book source. */
@@ -134,6 +151,9 @@ export type ReaderMode = "scroll" | "paged";
 /** How paged mode turns from one page to the next. */
 export type PageAnimation = "slide" | "fade";
 
+/** Which font family overrides the book's body text. */
+export type ReaderFont = "book" | "serif" | "sans-serif";
+
 export interface ReaderSettings {
   fontSize: number;
   lineHeight: number;
@@ -145,6 +165,8 @@ export interface ReaderSettings {
   mode: ReaderMode;
   /** The stacked slide or the cross-fade used while turning pages. */
   pageAnimation: PageAnimation;
+  /** User font override; absent means the book's own font stack. */
+  fontFamily?: ReaderFont;
 }
 
 export const DEFAULT_SETTINGS: ReaderSettings = {
@@ -155,4 +177,5 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   theme: "light",
   mode: "scroll",
   pageAnimation: "slide",
+  fontFamily: "book",
 };

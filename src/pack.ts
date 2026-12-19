@@ -2,7 +2,7 @@
 // sync and by the content fingerprint that catches duplicate imports.
 
 import { fromBase64, toBase64 } from "./text";
-import type { BookContent, BookFormat, BookImage, BookText } from "./types";
+import type { BookContent, BookFont, BookFormat, BookImage, BookText } from "./types";
 
 interface PackedBook {
   version: number;
@@ -12,6 +12,7 @@ interface PackedBook {
   toc: BookText["toc"];
   chapters: { title: string; src?: string; html: string }[];
   images: { key: string; mime: string; data: string }[];
+  fonts?: { key: string; mime: string; family: string; weight: string; style: string; data: string }[];
   cover?: { key: string; mime: string };
 }
 
@@ -31,6 +32,14 @@ export function packBook(content: BookContent): Uint8Array {
       data: toBase64(content.cover.data),
     });
   }
+  const fonts = (content.fonts ?? []).map((font) => ({
+    key: font.key,
+    mime: font.mime,
+    family: font.family,
+    weight: font.weight,
+    style: font.style,
+    data: toBase64(font.data),
+  }));
   const packed: PackedBook = {
     version: 1,
     title: content.title,
@@ -43,6 +52,7 @@ export function packBook(content: BookContent): Uint8Array {
       html: chapter.html,
     })),
     images,
+    ...(fonts.length > 0 ? { fonts } : {}),
     ...(content.cover ? { cover: { key: content.cover.key, mime: content.cover.mime } } : {}),
   };
   return new TextEncoder().encode(JSON.stringify(packed));
@@ -56,6 +66,14 @@ export function unpackBook(bytes: Uint8Array): BookContent | null {
       key: String(image.key),
       mime: String(image.mime ?? "image/jpeg"),
       data: fromBase64(String(image.data ?? "")),
+    }));
+    const fonts: BookFont[] = (packed.fonts ?? []).map((font) => ({
+      key: String(font.key),
+      mime: String(font.mime ?? "font/ttf"),
+      family: String(font.family ?? ""),
+      weight: String(font.weight ?? "normal"),
+      style: String(font.style ?? "normal"),
+      data: fromBase64(String(font.data ?? "")),
     }));
     let cover: BookImage | undefined;
     if (packed.cover && typeof packed.cover.key === "string") {
@@ -74,6 +92,7 @@ export function unpackBook(bytes: Uint8Array): BookContent | null {
       })),
       toc: Array.isArray(packed.toc) ? packed.toc : [],
       images,
+      ...(fonts.length > 0 ? { fonts } : {}),
       ...(cover ? { cover } : {}),
     };
   } catch {

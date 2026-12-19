@@ -54,7 +54,8 @@ import {
   type SearchTarget,
 } from "./reading";
 import { searchBook, type SearchHit, type SearchSnapshot } from "./search";
-import { loadChapter } from "./store";
+import { loadChapter, loadFontBytes } from "./store";
+import { registerBookFonts } from "./fonts";
 import { recordReading } from "./stats";
 import { PALETTES } from "./theme";
 import type {
@@ -155,6 +156,20 @@ export function Reader(props: ReaderProps) {
         .catch(() => chapterPending.delete(index));
     },
   };
+
+  // Register the book's embedded @font-face fonts once; a font arriving late
+  // bumps the chapter source revision so layouts re-run with it.
+  effect(() => {
+    const fonts = props.content.fonts;
+    if (!fonts || fonts.length === 0) return;
+    let cancelled = false;
+    void registerBookFonts(fonts, (key) => loadFontBytes(props.meta.id, key)).then(() => {
+      if (!cancelled) chapterRevision.set(chapterRevision() + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
 
   const mode = computed(() => props.settings().mode);
   const palette = computed(() => PALETTES[props.settings().theme]);
@@ -336,7 +351,12 @@ export function Reader(props: ReaderProps) {
     scheduleSave();
   }
 
-  function jumpTo(index: number, value: number, searchTarget?: SearchTarget) {
+  function jumpTo(
+    index: number,
+    value: number,
+    searchTarget?: SearchTarget,
+    anchor?: string,
+  ) {
     const targetChapter = clamp(Math.round(index), 0, chapterCount - 1);
     const place = clamp(value, 0, 1);
     if (!searchTarget && searchMark()) {
@@ -348,6 +368,7 @@ export function Reader(props: ReaderProps) {
       fraction: place,
       seq: jump().seq + 1,
       ...(searchTarget ? { target: searchTarget } : {}),
+      ...(anchor ? { anchor } : {}),
     };
     jump.set(request);
     chapter.set(targetChapter);
@@ -370,10 +391,14 @@ export function Reader(props: ReaderProps) {
     if (chapter() > 0) jumpTo(chapter() - 1, 1);
   }
 
-  /** An in-text link: jump there, and swallow the press that opened it. */
-  function handleLink(target: number) {
+  /** An in-text link: jump there (or to a fragment), and swallow the press. */
+  function handleLink(target: number, anchor?: string) {
     tapSuppressedUntil = Date.now() + 350;
-    jumpTo(target, 0);
+    if (target === chapter() && anchor) {
+      jumpTo(target, fraction(), undefined, anchor);
+      return;
+    }
+    jumpTo(target, 0, undefined, anchor);
   }
 
   function turn(delta: 1 | -1) {
@@ -827,7 +852,7 @@ export function Reader(props: ReaderProps) {
                 role="button"
                 onPress={() => {
                   tocOpen.set(false);
-                  jumpTo(item().chapter, 0);
+                  jumpTo(item().chapter, 0, undefined, item().anchor);
                 }}
                 class="flex-row items-center gap-3 px-4 py-3.5 active:opacity-70"
                 style={{

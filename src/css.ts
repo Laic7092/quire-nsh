@@ -17,10 +17,24 @@ export interface CssRule {
   order: number;
 }
 
+export interface FontFaceRule {
+  family: string;
+  srcs: { url: string; format?: string }[];
+  weight: string;
+  style: string;
+}
+
 export interface ParsedStyleSheet {
   /** Top-level screen `@import` targets, in source order. */
   imports: string[];
   rules: CssRule[];
+  fontFaces: FontFaceRule[];
+}
+
+export interface MediaEnv {
+  width?: number;
+  height?: number;
+  colorScheme?: "light" | "dark";
 }
 
 export interface StyleNode {
@@ -39,20 +53,33 @@ interface AttrTest {
   insensitive: boolean;
 }
 
+type Nth = { a: number; b: number };
+
+type Pseudo =
+  | "first-child"
+  | "last-child"
+  | "first-of-type"
+  | "last-of-type"
+  | "only-child"
+  | "only-of-type"
+  | "root"
+  | "link"
+  | "any-link"
+  | "empty"
+  | { not: ParsedSelector }
+  | { is: ParsedSelector[] }
+  | { where: ParsedSelector[] }
+  | { nthChild: Nth }
+  | { nthLastChild: Nth }
+  | { nthOfType: Nth }
+  | { nthLastOfType: Nth };
+
 interface Compound {
   tag: string | null;
   id: string | null;
   classes: string[];
   attrs: AttrTest[];
-  pseudos: Array<
-    | "first-child"
-    | "last-child"
-    | "root"
-    | "link"
-    | "any-link"
-    | "empty"
-    | { not: ParsedSelector }
-  >;
+  pseudos: Pseudo[];
 }
 
 export interface ParsedSelector {
@@ -60,6 +87,7 @@ export interface ParsedSelector {
   /** combinators[i] connects compounds[i] and compounds[i + 1]. */
   combinators: Array<" " | ">" | "+" | "~">;
   specificity: number;
+  pseudoElement?: "before" | "after";
 }
 
 const MAX_CSS_BYTES = 16 * 1024 * 1024;
@@ -67,10 +95,10 @@ const MAX_RULES = 16_384;
 const MAX_RULE_DEPTH = 16;
 const MAX_DECLS = 4_096;
 
-/** Parses a stylesheet, flattening screen `@media` / `@supports` blocks. */
-export function parseStyleSheet(css: string): ParsedStyleSheet {
-  const sheet: ParsedStyleSheet = { imports: [], rules: [] };
-  parseLevel(truncate(css, MAX_CSS_BYTES), sheet, 0);
+/** Parses a stylesheet, flattening matching `@media` / `@supports` blocks. */
+export function parseStyleSheet(css: string, env?: MediaEnv): ParsedStyleSheet {
+  const sheet: ParsedStyleSheet = { imports: [], rules: [], fontFaces: [] };
+  parseLevel(truncate(css, MAX_CSS_BYTES), sheet, 0, env);
   sheet.rules.forEach((rule, index) => {
     rule.order = index;
   });
@@ -85,6 +113,10 @@ export function cssImports(css: string): string[] {
   return parseStyleSheet(css).imports;
 }
 
+export function parseFontFaces(css: string): FontFaceRule[] {
+  return parseStyleSheet(css).fontFaces;
+}
+
 function truncate(css: string, max: number): string {
   if (css.length <= max) return css;
   let end = max;
@@ -93,7 +125,7 @@ function truncate(css: string, max: number): string {
   return css.slice(0, end);
 }
 
-function parseLevel(css: string, sheet: ParsedStyleSheet, depth: number) {
+function parseLevel(css: string, sheet: ParsedStyleSheet, depth: number, env?: MediaEnv) {
   if (depth > MAX_RULE_DEPTH || sheet.rules.length >= MAX_RULES) return;
   let i = 0;
   while (i < css.length) {
@@ -112,7 +144,7 @@ function parseLevel(css: string, sheet: ParsedStyleSheet, depth: number) {
       if (css[i] === ";") {
         if (name === "import" && depth === 0) {
           const imported = parseImport(prelude);
-          if (imported && mediaMatches(imported.media)) sheet.imports.push(imported.href);
+          if (imported && mediaMatches(imported.media, env)) sheet.imports.push(imported.href);
         }
         i += 1;
         continue;
@@ -120,14 +152,17 @@ function parseLevel(css: string, sheet: ParsedStyleSheet, depth: number) {
       const end = matchBrace(css, i);
       const body = css.slice(i + 1, end);
       if (name === "media") {
-        if (mediaMatches(prelude)) parseLevel(body, sheet, depth + 1);
+        if (mediaMatches(prelude, env)) parseLevel(body, sheet, depth + 1, env);
+      } else if (name === "font-face") {
+        const face = parseFontFace(body);
+        if (face) sheet.fontFaces.push(face);
       } else if (
         name === "supports" ||
         name === "document" ||
         name === "layer" ||
         name === "container"
       ) {
-        parseLevel(body, sheet, depth + 1);
+        parseLevel(body, sheet, depth + 1, env);
       }
       i = end + 1;
       continue;
@@ -335,13 +370,90 @@ function unquote(text: string): string {
   return trimmed;
 }
 
+function parseFontFace(body: string): FontFaceRule | null {
+  const decls = parseDeclarations(body);
+  const get = (name: string) => decls.find((decl) => decl.name === name)?.value ?? "";
+  const family = get("font-family").replace(/^["']|["']$/g, "").trim();
+  if (!family) return null;
+  const srcText = get("src");
+  const srcs: FontFaceRule["srcs"] = [];
+  for (const match of srcText.matchAll(/url\(\s*([^)]+?)\s*\)(?:\s*format\(\s*["']?([^"')]+)["']?\s*\))?/gi)) {
+    const url = match[1].trim().replace(/^["']|["']$/g, "");
+    if (url && !url.startsWith("data:")) {
+      srcs.push({ url, ...(match[2] ? { format: match[2].toLowerCase() } : {}) });
+    }
+  }
+  return {
+    family,
+    srcs,
+    weight: get("font-weight") || "normal",
+    style: get("font-style") || "normal",
+  };
+}
+
 /** True when a media query / `media` attribute applies to the reader. */
-export function mediaMatches(media: string | undefined | null): boolean {
+export function mediaMatches(
+  media: string | undefined | null,
+  env: MediaEnv = {},
+): boolean {
   const text = (media ?? "").trim().toLowerCase();
   if (!text) return true;
-  const onlyPrint = /\bprint\b/.test(text) && !/\b(screen|all)\b/.test(text);
-  const onlySpeech = /\bspeech\b/.test(text) && !/\b(screen|all|print)\b/.test(text);
-  return !onlyPrint && !onlySpeech;
+  const width = env.width;
+  const height = env.height;
+  const scheme = env.colorScheme;
+  const clauses = splitTopLevel(text, ",").map((part) => part.trim()).filter(Boolean);
+  if (clauses.length === 0) return true;
+  return clauses.some((clause) => {
+    let body = clause;
+    const negated = /^not\s+/.test(body);
+    if (negated) body = body.replace(/^not\s+/, "");
+    const onlyPrint = /\bprint\b/.test(body) && !/\b(screen|all)\b/.test(body);
+    const onlySpeech = /\bspeech\b/.test(body) && !/\b(screen|all|print)\b/.test(body);
+    if (onlyPrint || onlySpeech) return negated;
+    let ok = true;
+    for (const feature of body.matchAll(/\(([^)]+)\)/g)) {
+      const inner = feature[1].trim();
+      const colon = inner.indexOf(":");
+      if (colon < 0) {
+        if (inner === "color") continue;
+        continue;
+      }
+      const name = inner.slice(0, colon).trim();
+      const value = inner.slice(colon + 1).trim();
+      if (name === "prefers-color-scheme") {
+        if (scheme !== undefined && value !== scheme && value !== "no-preference") ok = false;
+      } else if (name === "min-width") {
+        if (width !== undefined && width < parseMediaPx(value, width)) ok = false;
+      } else if (name === "max-width") {
+        if (width !== undefined && width > parseMediaPx(value, width)) ok = false;
+      } else if (name === "min-height") {
+        if (height !== undefined && height < parseMediaPx(value, height)) ok = false;
+      } else if (name === "max-height") {
+        if (height !== undefined && height > parseMediaPx(value, height)) ok = false;
+      } else if (name === "orientation") {
+        if (width !== undefined && height !== undefined) {
+          const portrait = height >= width;
+          if ((value === "portrait") !== portrait) ok = false;
+        }
+      }
+    }
+    return negated ? !ok : ok;
+  });
+}
+
+function parseMediaPx(value: string, base: number): number {
+  const match = value.match(/^([+-]?\d*\.?\d+)\s*(px|em|rem|pt)?$/);
+  if (!match) return base;
+  const n = Number(match[1]);
+  switch (match[2]) {
+    case "em":
+    case "rem":
+      return n * 16;
+    case "pt":
+      return n * 4 / 3;
+    default:
+      return n;
+  }
 }
 
 export function parseSelectorList(selectors: readonly string[]): ParsedSelector[] {
@@ -387,14 +499,32 @@ function parseSelector(text: string): ParsedSelector | null {
     specificity += compound.attrs.length * 10;
     for (const pseudo of compound.pseudos) {
       if (typeof pseudo === "string") {
-        specificity += pseudo === "root" ? 10 : 10;
-      } else {
+        specificity += 10;
+      } else if ("not" in pseudo) {
         specificity += pseudo.not.specificity;
+      } else if ("is" in pseudo) {
+        specificity += Math.max(0, ...pseudo.is.map((item) => item.specificity));
+      } else if ("where" in pseudo) {
+        // :where() adds no specificity.
+      } else {
+        specificity += 10;
       }
     }
     if (compound.tag) specificity += 1;
   }
-  return { compounds, combinators, specificity };
+  let pseudoElement: "before" | "after" | undefined;
+  // A trailing ::before / ::after is pseudo-element styling.
+  const last = compounds[compounds.length - 1];
+  if (last) {
+    const lastCompiled = selectorPseudoElement(input);
+    if (lastCompiled) pseudoElement = lastCompiled;
+  }
+  return { compounds, combinators, specificity, ...(pseudoElement ? { pseudoElement } : {}) };
+}
+
+function selectorPseudoElement(text: string): "before" | "after" | null {
+  const match = text.match(/::?(before|after)\s*$/i);
+  return match ? (match[1].toLowerCase() as "before" | "after") : null;
 }
 
 function skipSelectorSpace(text: string, i: number): number {
@@ -459,28 +589,65 @@ function parseCompound(
       i = attr.next;
       consumedAny = true;
     } else if (ch === ":") {
-      if (text[i + 1] === ":") return null;
-      const ident = readIdent(text, i + 1);
+      const double = text[i + 1] === ":";
+      const ident = readIdent(text, i + (double ? 2 : 1));
       if (!ident) return null;
       const name = ident.value.toLowerCase();
       i = ident.next;
-      if (name === "not") {
+      if (double) {
+        if (name === "before" || name === "after") {
+          // Consumed by parseSelector's pseudoElement; keep matching the element.
+        } else {
+          return null;
+        }
+      } else if (name === "not" || name === "is" || name === "where") {
         if (text[i] !== "(") return null;
         const close = findClosingParen(text, i);
         if (close < 0) return null;
-        const inner = parseSelector(text.slice(i + 1, close));
-        if (!inner) return null;
-        compound.pseudos.push({ not: inner });
+        const innerText = text.slice(i + 1, close);
+        const parts = splitTopLevel(innerText, ",").map((part) => part.trim()).filter(Boolean);
+        const inner: ParsedSelector[] = [];
+        for (const part of parts) {
+          const parsed = parseSelector(part);
+          if (!parsed) return null;
+          inner.push(parsed);
+        }
+        if (inner.length === 0) return null;
+        if (name === "not") compound.pseudos.push({ not: inner[0] });
+        else if (name === "is") compound.pseudos.push({ is: inner });
+        else compound.pseudos.push({ where: inner });
         i = close + 1;
       } else if (
         name === "first-child" ||
         name === "last-child" ||
+        name === "first-of-type" ||
+        name === "last-of-type" ||
+        name === "only-child" ||
+        name === "only-of-type" ||
         name === "root" ||
         name === "link" ||
         name === "any-link" ||
         name === "empty"
       ) {
         compound.pseudos.push(name);
+      } else if (
+        name === "nth-child" ||
+        name === "nth-last-child" ||
+        name === "nth-of-type" ||
+        name === "nth-last-of-type"
+      ) {
+        if (text[i] !== "(") return null;
+        const close = findClosingParen(text, i);
+        if (close < 0) return null;
+        const nth = parseNth(text.slice(i + 1, close));
+        if (!nth) return null;
+        if (name === "nth-child") compound.pseudos.push({ nthChild: nth });
+        else if (name === "nth-last-child") compound.pseudos.push({ nthLastChild: nth });
+        else if (name === "nth-of-type") compound.pseudos.push({ nthOfType: nth });
+        else compound.pseudos.push({ nthLastOfType: nth });
+        i = close + 1;
+      } else if (name === "before" || name === "after") {
+        // Single-colon legacy pseudo-element.
       } else {
         return null;
       }
@@ -491,6 +658,23 @@ function parseCompound(
   }
   if (!consumedAny) return null;
   return { node: compound, next: i };
+}
+
+function parseNth(text: string): Nth | null {
+  const value = text.trim().toLowerCase().replace(/\s+/g, "");
+  if (!value) return null;
+  if (value === "odd") return { a: 2, b: 1 };
+  if (value === "even") return { a: 2, b: 0 };
+  const match = value.match(/^([+-]?\d*)n([+-]\d+)?$/);
+  if (match) {
+    const aText = match[1];
+    const a = aText === "" || aText === "+" ? 1 : aText === "-" ? -1 : Number(aText);
+    const b = match[2] ? Number(match[2]) : 0;
+    if (Number.isFinite(a) && Number.isFinite(b)) return { a, b };
+    return null;
+  }
+  if (/^[+-]?\d+$/.test(value)) return { a: 0, b: Number(value) };
+  return null;
 }
 
 function findClosingParen(text: string, open: number): number {
@@ -546,11 +730,16 @@ function parseAttrSelector(
     }
     i = skipSelectorSpace(text, i);
   }
+  let insensitive = false;
+  i = skipSelectorSpace(text, i);
+  if (text[i] === "i" || text[i] === "I") {
+    insensitive = true;
+    i = skipSelectorSpace(text, i + 1);
+  } else if (text[i] === "s" || text[i] === "S") {
+    i = skipSelectorSpace(text, i + 1);
+  }
   if (text[i] !== "]") return null;
   i += 1;
-  let insensitive = false;
-  // Optional case-insensitivity flag is consumed if present before `]` in
-  // source; not needed for the subset's selectors.
   return {
     node: {
       name: name.value.toLowerCase(),
@@ -566,8 +755,10 @@ function parseAttrSelector(
 export function matchSelector(
   node: StyleNode,
   selector: ParsedSelector,
+  includePseudoElement = false,
 ): number | null {
   if (node.type !== "element") return null;
+  if (selector.pseudoElement && !includePseudoElement) return null;
   return matchAt(node, selector, selector.compounds.length - 1)
     ? selector.specificity
     : null;
@@ -629,8 +820,20 @@ function matchesCompound(node: StyleNode, compound: Compound): boolean {
   for (const pseudo of compound.pseudos) {
     if (typeof pseudo === "string") {
       if (!matchesPseudo(node, pseudo)) return false;
-    } else if (matchSelector(node, pseudo.not) !== null) {
-      return false;
+    } else if ("not" in pseudo) {
+      if (matchSelector(node, pseudo.not) !== null) return false;
+    } else if ("is" in pseudo) {
+      if (!pseudo.is.some((item) => matchSelector(node, item) !== null)) return false;
+    } else if ("where" in pseudo) {
+      if (!pseudo.where.some((item) => matchSelector(node, item) !== null)) return false;
+    } else if ("nthChild" in pseudo) {
+      if (!matchesNth(node, pseudo.nthChild, false, false)) return false;
+    } else if ("nthLastChild" in pseudo) {
+      if (!matchesNth(node, pseudo.nthLastChild, true, false)) return false;
+    } else if ("nthOfType" in pseudo) {
+      if (!matchesNth(node, pseudo.nthOfType, false, true)) return false;
+    } else if ("nthLastOfType" in pseudo) {
+      if (!matchesNth(node, pseudo.nthLastOfType, true, true)) return false;
     }
   }
   return true;
@@ -660,15 +863,33 @@ function matchesAttr(node: StyleNode, test: AttrTest): boolean {
 
 function matchesPseudo(
   node: StyleNode,
-  pseudo: "first-child" | "last-child" | "root" | "link" | "any-link" | "empty",
+  pseudo:
+    | "first-child"
+    | "last-child"
+    | "first-of-type"
+    | "last-of-type"
+    | "only-child"
+    | "only-of-type"
+    | "root"
+    | "link"
+    | "any-link"
+    | "empty",
 ): boolean {
   switch (pseudo) {
     case "first-child":
       return siblingElement(node, -1) === null;
     case "last-child":
       return siblingElement(node, 1) === null;
+    case "first-of-type":
+      return !prevOfType(node);
+    case "last-of-type":
+      return !nextOfType(node);
+    case "only-child":
+      return siblingElement(node, -1) === null && siblingElement(node, 1) === null;
+    case "only-of-type":
+      return !prevOfType(node) && !nextOfType(node);
     case "root":
-      return !node.parent || node.parent.type !== "element";
+      return !node.parent || node.parent.type !== "element" || node.parent.tag === "#document";
     case "link":
     case "any-link":
       return node.tag === "a" && !!node.attrs.href;
@@ -679,4 +900,36 @@ function matchesPseudo(
           (child.type === "text" && (child.text ?? "").trim().length === 0),
       );
   }
+}
+
+function prevOfType(node: StyleNode): StyleNode | null {
+  let sibling = siblingElement(node, -1);
+  while (sibling) {
+    if (sibling.tag === node.tag) return sibling;
+    sibling = siblingElement(sibling, -1);
+  }
+  return null;
+}
+
+function nextOfType(node: StyleNode): StyleNode | null {
+  let sibling = siblingElement(node, 1);
+  while (sibling) {
+    if (sibling.tag === node.tag) return sibling;
+    sibling = siblingElement(sibling, 1);
+  }
+  return null;
+}
+
+function matchesNth(node: StyleNode, nth: Nth, fromEnd: boolean, ofType: boolean): boolean {
+  const parent = node.parent;
+  if (!parent) return false;
+  const siblings = parent.children.filter(
+    (child) => child.type === "element" && (!ofType || child.tag === node.tag),
+  );
+  const index = siblings.indexOf(node);
+  if (index < 0) return false;
+  const position = fromEnd ? siblings.length - index : index + 1;
+  if (nth.a === 0) return position === nth.b;
+  const n = (position - nth.b) / nth.a;
+  return Number.isInteger(n) && n >= 0;
 }
