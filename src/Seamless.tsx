@@ -173,6 +173,7 @@ export function SeamlessReader(props: SeamlessProps) {
 
   return (
     <List
+      keyboardDismissMode="interactive"
       ref={(node) => {
         listRef = node;
       }}

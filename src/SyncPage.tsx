@@ -3,7 +3,7 @@
 
 import { Scroll, signal, Text, token, View, type Accessor } from "nsh";
 import { Switch } from "nsh/base";
-import cloudIcon from "./icons/cloud.svg";
+import globeIcon from "./icons/globe.svg";
 import stopIcon from "./icons/stop.svg";
 import syncIcon from "./icons/sync.svg";
 import {
@@ -73,10 +73,10 @@ export function SyncPage(props: SyncPageProps) {
     return "还没同步过";
   }
 
-  const canSync =
-    props.supported &&
+  const canTest = () =>
     props.store().config.account.trim().length > 0 &&
     props.store().config.password.length > 0;
+  const canSync = () => props.supported && canTest();
 
   return (
     <Page
@@ -86,7 +86,7 @@ export function SyncPage(props: SyncPageProps) {
       style={{ flex: 1 }}
     >
       <View class="flex-1 bg-background" testID="sync-page">
-        <Scroll class="flex-1">
+        <Scroll class="flex-1" keyboardDismissMode="interactive">
           <View class="gap-3 px-5 py-4" style={{ paddingBottom: 32 }}>
             <If when={!props.supported}>
               <Card style={{ padding: 16 }}>
@@ -143,7 +143,7 @@ export function SyncPage(props: SyncPageProps) {
                     icon={syncIcon}
                     label="立即同步"
                     tone="primary"
-                    disabled={!canSync}
+                    disabled={!canSync()}
                     onPress={props.onSync}
                   />
                 </View>
@@ -169,17 +169,12 @@ export function SyncPage(props: SyncPageProps) {
                   <Text class="text-sm font-medium text-foreground">云端位置</Text>
                   <IconButton
                     testID="sync-test"
-                    icon={cloudIcon}
+                    icon={globeIcon}
                     label={testing() ? "正在测试连接" : "测试连接"}
                     size={36}
                     iconSize={18}
                     tone="muted"
-                    disabled={
-                      testing() ||
-                      props.busy() ||
-                      props.store().config.account.trim().length === 0 ||
-                      props.store().config.password.length === 0
-                    }
+                    disabled={testing() || props.busy() || !canTest()}
                     onPress={() => void testConnection()}
                   />
                 </View>
@@ -233,8 +228,8 @@ export function SyncPage(props: SyncPageProps) {
                   testID="sync-auto"
                   checked={props.store().auto}
                   onChange={(event) => props.onAuto(event.checked)}
-                  trackClass="h-7 w-12 rounded-full bg-muted checked:bg-primary"
-                  thumbClass="h-6 w-6 rounded-full bg-white checked:translate-x-5"
+                  trackClass="h-7 w-12 rounded-full bg-muted p-0.5 checked:bg-primary"
+                  thumbClass="h-6 w-6 rounded-full bg-white transition-transform checked:translate-x-5"
                 />
               </Card>
             </If>

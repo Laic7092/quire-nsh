@@ -1,4 +1,4 @@
-import { signal, Text, View, type Accessor } from "nsh";
+import { Keyboard, signal, Text, View, type Accessor } from "nsh";
 import { Input } from "nsh/base";
 import checkIcon from "../icons/check.svg";
 import { importBookSources } from "../legado/sources";
@@ -54,7 +54,7 @@ export function SourceImportDialog(props: {
       closeTestID="source-import-close"
       onClose={() => props.onOpenChange(false)}
     >
-      <View testID="source-import-sheet" class="gap-3 p-4">
+      <View testID="source-import-sheet" class="gap-3 p-4" onPress={() => Keyboard.dismiss()}>
         <Input
           testID="source-import-input"
           value={text()}

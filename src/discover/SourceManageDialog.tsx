@@ -89,6 +89,7 @@ export function SourceManageDialog(props: {
                 }
               >
                 <List
+                  keyboardDismissMode="interactive"
                   class="flex-1"
                   each={props.sources()}
                   keyExtractor={(source) => source.id}
@@ -148,6 +149,7 @@ export function SourceManageDialog(props: {
                 }
               >
                 <List
+                  keyboardDismissMode="interactive"
                   class="flex-1"
                   each={props.rssSources()}
                   keyExtractor={(source) => source.id}

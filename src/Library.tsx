@@ -597,6 +597,7 @@ export function Library(props: LibraryProps) {
         }}
       >
         <List
+          keyboardDismissMode="interactive"
           class="flex-1"
           testID={props.view().layout === "list" ? "library-list" : "library-grid"}
           each={ordered()}
@@ -610,9 +611,9 @@ export function Library(props: LibraryProps) {
               ? { paddingBottom: 40 }
               : { paddingHorizontal: 12, paddingBottom: 40 }
           }
-          header={
+          footer={
             isMobile() && count() > 0 ? (
-              <View testID="library-summary" class="px-2 pt-2 pb-3">
+              <View testID="library-summary" class="items-center px-2 pt-3 pb-4">
                 <Text class="text-xs text-muted-foreground">{summary()}</Text>
               </View>
             ) : undefined

@@ -7,6 +7,7 @@ import {
   computed,
   effect,
   Image,
+  Keyboard,
   lifecycle,
   List,
   safeArea,
@@ -658,6 +659,7 @@ export function Reader(props: ReaderProps) {
       >
         <If when={tocOpen()}>
           <List
+            keyboardDismissMode="interactive"
             each={props.content.toc}
             keyExtractor={(item, index) => `${index}`}
             initialScrollIndex={Math.max(
@@ -741,7 +743,7 @@ export function Reader(props: ReaderProps) {
         closeSurface={glassSurface(true, palette())}
       >
         <If when={notesOpen()}>
-          <Scroll class="flex-1">
+          <Scroll class="flex-1" keyboardDismissMode="interactive">
             <View testID="notes-sheet" style={{ padding: 16, gap: 12 }}>
               <View class="flex-row" style={{ justifyContent: "flex-end" }}>
                 <IconButton
@@ -889,7 +891,7 @@ export function Reader(props: ReaderProps) {
       >
         <If when={searchOpen()}>
           <View testID="search-sheet" style={{ flex: 1 }}>
-          <View style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 8 }}>
+          <View style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 8 }} onPress={() => Keyboard.dismiss()}>
             <View class="flex-row items-center" style={{ gap: 8 }}>
               <Input
                 testID="search-input"
@@ -925,7 +927,7 @@ export function Reader(props: ReaderProps) {
                     : ""}
             </Text>
           </View>
-          <Scroll class="flex-1">
+          <Scroll class="flex-1" keyboardDismissMode="interactive">
             <View testID="search-results" style={{ paddingHorizontal: 16, paddingBottom: 24 }}>
               <Each of={searchResults()} key={(hit, index) => `${hit.chapter}:${index}`}>
                 {(hit, index) => (
@@ -986,7 +988,7 @@ export function Reader(props: ReaderProps) {
         closeSurface={glassSurface(true, palette())}
       >
         <If when={noteOpen()}>
-          <View testID="note-sheet">
+          <View testID="note-sheet" onPress={() => Keyboard.dismiss()}>
             <View style={{ padding: 16, gap: 12 }}>
               <If when={noteTarget() !== null}>
                 <Text
@@ -1051,6 +1053,7 @@ export function Reader(props: ReaderProps) {
             onLayout={(event) => viewerHeight.set(event.bounds.size.height)}
           >
             <Scroll
+              keyboardDismissMode="interactive"
               class="flex-1"
               contentStyle={{ flexGrow: 1, justifyContent: "center" }}
               maximumZoomScale={4}

@@ -490,17 +490,15 @@ export function StatsPage(props: StatsPageProps) {
   );
 
   const hasStats = () => summary().totalSeconds > 0 || summary().totalPages > 0;
-  const iosHeaderItems = (): HeaderItem[] =>
-    hasStats()
-      ? [
-          {
-            key: "stats-reset",
-            symbol: "arrow.counterclockwise",
-            label: "重置阅读统计",
-            onPress: () => void confirmReset(),
-          },
-        ]
-      : [];
+  const iosHeaderItems = (): HeaderItem[] => [
+    {
+      key: "stats-reset",
+      symbol: "arrow.counterclockwise",
+      label: "重置阅读统计",
+      disabled: !hasStats(),
+      onPress: () => void confirmReset(),
+    },
+  ];
   const headerActions = (
     <If when={hasStats()}>
       <IconButton
@@ -524,7 +522,7 @@ export function StatsPage(props: StatsPageProps) {
       desktopSubtitle="阅读统计 · 数据仅保存在本机"
     >
       <View class="flex-1" style={{ backgroundColor: token("background") }}>
-        <Scroll class="flex-1">
+        <Scroll class="flex-1" keyboardDismissMode="interactive">
           <View
             style={{
               width: "100%",

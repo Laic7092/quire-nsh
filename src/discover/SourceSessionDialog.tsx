@@ -174,7 +174,7 @@ export function SourceSessionDialog(props: {
       height="tall"
     >
       <View testID="source-session-sheet" class="flex-1">
-        <Scroll class="flex-1">
+        <Scroll class="flex-1" keyboardDismissMode="interactive">
           <View class="gap-4 p-4">
             <If when={!showVariable() && !showCookie()}>
               <Text class="text-sm text-muted-foreground">

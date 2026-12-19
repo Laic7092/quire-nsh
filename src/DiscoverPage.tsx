@@ -15,6 +15,7 @@ import {
   type HeaderItem,
 } from "nsh";
 import { Input, Tab, Tabs, TextView } from "nsh/base";
+import checkIcon from "./icons/check.svg";
 import closeIcon from "./icons/close.svg";
 import globeIcon from "./icons/globe.svg";
 import plusIcon from "./icons/plus.svg";
@@ -115,7 +116,7 @@ function SearchHitCard(props: {
       role="button"
       accessibilityLabel={`查看《${props.hit.name}》`}
       onPress={props.onPress}
-      style={{ flexDirection: "row", gap: 12, padding: 12 }}
+      style={{ flexDirection: "row", alignItems: "center", gap: 12, padding: 12 }}
     >
       <View
         class="items-center justify-center overflow-hidden rounded-lg bg-muted"
@@ -571,7 +572,11 @@ export function DiscoverPage(props: DiscoverPageProps) {
       desktopSubtitle="搜索网络书源"
     >
       <View class="flex-1 bg-background" testID="discover-page">
-        <View class="gap-2 px-4 pb-2" style={{ paddingTop: insets().top + 8 }}>
+        <Scroll class="flex-1" keyboardDismissMode="interactive">
+        <View
+          class="gap-2 bg-background px-4 pb-2 pt-2"
+          style={{ position: "sticky", top: insets().top, zIndex: 10 }}
+        >
           <Tabs
             orientation="horizontal"
             class="flex-row rounded-xl border border-border bg-muted p-1"
@@ -606,48 +611,91 @@ export function DiscoverPage(props: DiscoverPageProps) {
 
           <If when={mode() === "search"}>
             <View class="gap-2">
-              <View class="flex-row items-center gap-2">
+              <View
+                role="search"
+                class="flex-row items-center gap-1.5 rounded-xl bg-muted pl-2.5 pr-2"
+                style={{ minHeight: 40 }}
+              >
+                <View
+                  testID="discover-search-submit"
+                  role="button"
+                  accessibilityLabel="搜索"
+                  disabled={!available}
+                  onPress={() => void search()}
+                  hitSlop={8}
+                  class="items-center justify-center rounded-full p-1.5 active:opacity-60 disabled:opacity-40"
+                >
+                  <Image
+                    src={searchIcon}
+                    accessibilityElementsHidden
+                    style={{ width: 17, height: 17, tintColor: token("muted-foreground") }}
+                    fadeDuration={0}
+                  />
+                </View>
                 <Input
                   testID="discover-search-input"
                   value={query()}
                   placeholder="搜索书名或作者"
+                  returnKeyType="search"
                   onChange={(event) => query.set(event.value)}
                   onSubmit={() => void search()}
-                  class="flex-1 rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground"
+                  class="flex-1 bg-transparent py-2 text-sm text-foreground"
                 />
-                <ToggleChip
-                  testID="discover-exact"
-                  label="精确匹配"
-                  selected={exactOnly()}
-                  onPress={() => exactOnly.set(!exactOnly())}
-                />
-                <If
-                  when={searching()}
-                  else={
-                    <IconButton
-                      testID="discover-search-submit"
-                      icon={searchIcon}
-                      label="搜索"
-                      tone="primary"
-                      disabled={!available}
-                      onPress={() => void search()}
-                    />
-                  }
-                >
+                <If when={searching()}>
                   <IconButton
                     testID="discover-search-stop"
                     icon={stopIcon}
                     label={stopped() ? "正在停止" : "停止搜索"}
+                    size={30}
+                    iconSize={15}
+                    tone="muted"
+                    surface={{ backgroundColor: "transparent" }}
+                    hitSlop={4}
                     disabled={stopped()}
                     onPress={stopSearch}
                   />
                 </If>
               </View>
-              <Text testID="discover-search-note" class="text-xs text-muted-foreground">
-                {available
-                  ? searchNote() || `${sources().filter((s) => s.enabled).length} 个书源已启用`
-                  : "当前平台暂不支持书源引擎"}
-              </Text>
+              <View class="flex-row items-center justify-between gap-3 px-1">
+                <View
+                  testID="discover-exact"
+                  role="button"
+                  accessibilityLabel="精确匹配"
+                  accessibilityState={{ checked: exactOnly() }}
+                  onPress={() => exactOnly.set(!exactOnly())}
+                  hitSlop={6}
+                  class="flex-row items-center gap-1.5 active:opacity-60"
+                >
+                  <View
+                    class="items-center justify-center rounded-md border"
+                    style={{
+                      width: 18,
+                      height: 18,
+                      borderColor: exactOnly() ? token("primary") : token("border"),
+                      backgroundColor: exactOnly() ? token("primary") : "transparent",
+                    }}
+                  >
+                    <If when={exactOnly()}>
+                      <Image
+                        src={checkIcon}
+                        accessibilityElementsHidden
+                        style={{ width: 12, height: 12, tintColor: token("primary-foreground") }}
+                        fadeDuration={0}
+                      />
+                    </If>
+                  </View>
+                  <Text class="text-sm text-foreground">精确匹配</Text>
+                </View>
+                <Text
+                  testID="discover-search-note"
+                  class="flex-1 text-right text-xs text-muted-foreground"
+                  style={{ numberOfLines: 1 }}
+                >
+                  {available
+                    ? searchNote() || `${sources().filter((s) => s.enabled).length} 个书源已启用`
+                    : "当前平台暂不支持书源引擎"}
+                </Text>
+              </View>
             </View>
           </If>
 
@@ -733,7 +781,8 @@ export function DiscoverPage(props: DiscoverPageProps) {
 
         <If when={mode() === "search"}>
           <List
-            class="flex-1"
+            keyboardDismissMode="interactive"
+            viewport="parent"
             testID="discover-results"
             each={visibleHits()}
             keyExtractor={(hit, index) => `${hit.sourceId}:${hit.bookUrl}:${index}`}
@@ -772,7 +821,8 @@ export function DiscoverPage(props: DiscoverPageProps) {
 
         <If when={mode() === "explore"}>
           <List
-            class="flex-1"
+            keyboardDismissMode="interactive"
+            viewport="parent"
             testID="discover-explore-results"
             each={exploreHits()}
             keyExtractor={(hit, index) => `${hit.sourceId}:${hit.bookUrl}:${index}`}
@@ -818,7 +868,8 @@ export function DiscoverPage(props: DiscoverPageProps) {
 
         <If when={mode() === "rss"}>
           <List
-            class="flex-1"
+            keyboardDismissMode="interactive"
+            viewport="parent"
             testID="discover-rss-results"
             each={rssArticles()}
             keyExtractor={(article, index) => `${article.link}:${index}`}
@@ -865,6 +916,8 @@ export function DiscoverPage(props: DiscoverPageProps) {
           </List>
         </If>
 
+        </Scroll>
+
         <SourceImportDialog
           open={importOpen}
           onOpenChange={(open) => importOpen.set(open)}
@@ -898,7 +951,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
                 {articleError()}
               </Text>
             </If>
-            <Scroll class="flex-1">
+            <Scroll class="flex-1" keyboardDismissMode="interactive">
               <View class="gap-3 p-4">
                 <Text class="text-xs text-muted-foreground">
                   {articleTarget()?.pubDate || articleTarget()?.sort || ""}

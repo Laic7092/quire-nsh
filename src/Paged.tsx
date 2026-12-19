@@ -1172,9 +1172,17 @@ export function PagedReader(props: PagedProps) {
               bottom: 0,
               overflow: "hidden",
             }}
-            pan={{ x: position }}
-            onPanStart={onPanStart}
-            onPanEnd={onPanEnd}
+            pan={
+              props.settings().pageAnimation === "fade"
+                ? undefined
+                : { x: position }
+            }
+            onPanStart={
+              props.settings().pageAnimation === "fade" ? undefined : onPanStart
+            }
+            onPanEnd={
+              props.settings().pageAnimation === "fade" ? undefined : onPanEnd
+            }
           >
             <Each
               of={pageWindow().items}

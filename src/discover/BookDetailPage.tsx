@@ -1,7 +1,7 @@
 // A source book's detail page: fixed info, an independently scrolling chapter
 // list, and adding the book to the shelf.
 
-import { effect, Image, List, safeAreaInsets, signal, Text, View, type Accessor } from "nsh";
+import { effect, Image, List, safeAreaInsets, signal, Text, token, View, type Accessor } from "nsh";
 import checkIcon from "../icons/check.svg";
 import globeIcon from "../icons/globe.svg";
 import plusIcon from "../icons/plus.svg";
@@ -13,6 +13,7 @@ import { messageOf } from "../theme";
 import { htmlSummary } from "../text";
 import type { BookMeta } from "../types";
 import { IconButton } from "../ui/IconButton";
+import { glassSurface } from "../ui/surface";
 import { Page } from "../ui/Page";
 import { SourceWebView, type WebPage } from "./SourceWebView";
 
@@ -167,6 +168,7 @@ export function BookDetailPage(props: {
 
         <If when={detail()}>
           <List
+            keyboardDismissMode="interactive"
             class="flex-1"
             testID="book-detail-chapters"
             each={detail()?.chapters ?? []}
@@ -221,7 +223,9 @@ export function BookDetailPage(props: {
               testID="book-detail-add"
               icon={added() ? checkIcon : plusIcon}
               label={added() ? "已加入书架" : "加入书架"}
-              tone="primary"
+              tone="plain"
+              color={token("primary")}
+              surface={glassSurface(true)}
               size={56}
               iconSize={26}
               disabled={added() || busy()}
