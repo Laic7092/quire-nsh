@@ -156,6 +156,7 @@ export function SeamlessReader(props: SeamlessProps) {
   const imageSizes = new Map<string, ImageSize>();
   const listWidth = signal(0);
   const windowSig = signal<WindowItem[]>([]);
+  const visibleKeysSig = signal<Set<string>>(new Set());
   const estimatedHeightSig = signal(ESTIMATED_SEGMENT_HEIGHT);
   const jumping = signal(false);
   let listRef: ListRef | null = null;
@@ -191,6 +192,34 @@ export function SeamlessReader(props: SeamlessProps) {
     return Math.max(0, width - margin * 2);
   });
 
+  function updateVisibleKeys(items: WindowItem[], offset: number) {
+    if (items.length === 0) {
+      if (visibleKeysSig().size > 0) visibleKeysSig.set(new Set());
+      return;
+    }
+    const viewport = viewportHeight > 0 ? viewportHeight : 800;
+    const top = Math.max(0, offset - 160);
+    const bottom = offset + viewport + 160;
+    const next = new Set<string>();
+    let y = 0;
+    for (const item of items) {
+      const end = y + item.height;
+      if (end > top && y < bottom) next.add(item.key);
+      y = end;
+    }
+    const previous = visibleKeysSig();
+    if (previous.size !== next.size) {
+      visibleKeysSig.set(next);
+      return;
+    }
+    for (const key of next) {
+      if (!previous.has(key)) {
+        visibleKeysSig.set(next);
+        return;
+      }
+    }
+  }
+
   function cacheKeyOf(ref: { key: string; contentKey: string; chapter: number }): string {
     return flowCacheKey({
       documentKey: `${ref.key}:${ref.contentKey}`,
@@ -217,7 +246,7 @@ export function SeamlessReader(props: SeamlessProps) {
       return existing;
     }
     const html = chapterHtml(props.format, props.chapters[chapter]?.title ?? "", raw);
-    const plan = prepareChapterSegments(html);
+    const plan = prepareChapterSegments(html, { nativeRoots: true });
     const entry: ChapterPlan = { raw, contentKey: contentFingerprint(raw), plan };
     plans.set(chapter, entry);
     while (plans.size > PLAN_CACHE_SIZE) {
@@ -416,6 +445,7 @@ export function SeamlessReader(props: SeamlessProps) {
       fromJump: pending.showOverlay,
     };
     windowSig.set([item]);
+    visibleKeysSig.set(new Set([item.key]));
   }
 
   function integrateCachedNeighbors() {
@@ -462,6 +492,7 @@ export function SeamlessReader(props: SeamlessProps) {
       scrollOffset = desired;
     }
     windowSig.set(current);
+    updateVisibleKeys(current, scrollOffset);
     const headed = current[0];
     const trailing = current[current.length - 1];
     const prior = neighborRef(headed, -1);
@@ -499,6 +530,7 @@ export function SeamlessReader(props: SeamlessProps) {
     activeJobs.clear();
     measurer.cancel();
     windowSig.set([]);
+    visibleKeysSig.set(new Set());
     pendingScroll = null;
     pendingOffset = null;
     prevIntent = null;
@@ -536,6 +568,7 @@ export function SeamlessReader(props: SeamlessProps) {
       index += 1;
     }
     const item = items[index];
+    updateVisibleKeys(items, scrollOffset);
     const layout = item.layout;
     let local = 0;
     if (layout) {
@@ -698,6 +731,7 @@ export function SeamlessReader(props: SeamlessProps) {
           const y = event.offset.y;
           const moved = Math.abs(y - scrollOffset) > 0.5;
           scrollOffset = y;
+          updateVisibleKeys(windowSig(), y);
           if (moved) scheduleScrollMeasure();
         }}
         onScrollEnd={() => {
@@ -707,6 +741,7 @@ export function SeamlessReader(props: SeamlessProps) {
         {(item) => (
           <SegmentRow
             item={item()}
+            visibleKeys={visibleKeysSig}
             settings={props.settings}
             palette={props.palette}
             source={props.source}
@@ -779,6 +814,7 @@ export function SeamlessReader(props: SeamlessProps) {
 
 function SegmentRow(props: {
   item: WindowItem;
+  visibleKeys: Accessor<Set<string>>;
   settings: Accessor<ReaderSettings>;
   palette: Accessor<Palette>;
   source: ChapterSource;
@@ -790,6 +826,10 @@ function SegmentRow(props: {
   onLink: (chapter: number, url: string) => void;
   onLinkLongPress: (chapter: number, url: string) => void;
 }) {
+  const contentHeight = Math.max(
+    0,
+    props.item.height - ROW_PADDING_TOP - ROW_PADDING_BOTTOM,
+  );
   return (
     <View
       testID={
@@ -803,56 +843,61 @@ function SegmentRow(props: {
         paddingBottom: ROW_PADDING_BOTTOM,
       }}
     >
-      {props.item.layout ? (
-        <View
-          testID={
-            props.item.segment === 0
-              ? `chapter-select-${props.item.chapter}`
-              : `chapter-select-${props.item.chapter}-${props.item.segment}`
-          }
-          selectable
-          selectionMenu={[
-            { label: "高亮", onSelect: () => props.onHighlight(props.item.chapter) },
-            { label: "笔记", onSelect: () => props.onNote(props.item.chapter) },
-          ]}
-          onSelectionChange={(event) =>
-            props.onSelection({
-              chapter: props.item.chapter,
-              text: event.text,
-              start: event.start ?? null,
-            })
-          }
-        >
-          <FlowScrollView
-            layout={props.item.layout}
-            palette={props.palette()}
-            handlers={{
-              onLink: (url) => props.onLink(props.item.chapter, url),
-              onLinkLongPress: (url) =>
-                props.onLinkLongPress(props.item.chapter, url),
-              onImage: props.onImage,
-            }}
-          />
-        </View>
-      ) : (
-        <View
-          testID={`chapter-error-${props.item.chapter}-${props.item.segment}`}
-          style={{
-            height: Math.max(160, PLACEHOLDER_HEIGHT - ROW_PADDING_TOP - ROW_PADDING_BOTTOM),
-            justifyContent: "center",
-          }}
-        >
-          <Text
+      <If
+        when={props.visibleKeys().has(props.item.key)}
+        else={<View style={{ height: contentHeight }} />}
+      >
+        {props.item.layout ? (
+          <View
+            testID={
+              props.item.segment === 0
+                ? `chapter-select-${props.item.chapter}`
+                : `chapter-select-${props.item.chapter}-${props.item.segment}`
+            }
+            selectable
+            selectionMenu={[
+              { label: "高亮", onSelect: () => props.onHighlight(props.item.chapter) },
+              { label: "笔记", onSelect: () => props.onNote(props.item.chapter) },
+            ]}
+            onSelectionChange={(event) =>
+              props.onSelection({
+                chapter: props.item.chapter,
+                text: event.text,
+                start: event.start ?? null,
+              })
+            }
+          >
+            <FlowScrollView
+              layout={props.item.layout}
+              palette={props.palette()}
+              handlers={{
+                onLink: (url) => props.onLink(props.item.chapter, url),
+                onLinkLongPress: (url) =>
+                  props.onLinkLongPress(props.item.chapter, url),
+                onImage: props.onImage,
+              }}
+            />
+          </View>
+        ) : (
+          <View
+            testID={`chapter-error-${props.item.chapter}-${props.item.segment}`}
             style={{
-              fontSize: props.settings().fontSize,
-              lineHeight: Math.max(12, Math.round(props.settings().fontSize * props.settings().lineHeight)),
-              color: props.palette().muted,
+              height: Math.max(160, PLACEHOLDER_HEIGHT - ROW_PADDING_TOP - ROW_PADDING_BOTTOM),
+              justifyContent: "center",
             }}
           >
-            {props.item.error}
-          </Text>
-        </View>
-      )}
+            <Text
+              style={{
+                fontSize: props.settings().fontSize,
+                lineHeight: Math.max(12, Math.round(props.settings().fontSize * props.settings().lineHeight)),
+                color: props.palette().muted,
+              }}
+            >
+              {props.item.error}
+            </Text>
+          </View>
+        )}
+      </If>
     </View>
   );
 }
