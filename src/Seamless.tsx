@@ -491,7 +491,7 @@ function ChapterRow(props: {
       maxImageWidth: imageLimits.maxWidth,
       maxImageHeight: imageLimits.maxHeight,
     });
-    const key = `${props.index}|${html()?.length ?? 0}|${width}|${settings.fontSize}|${settings.lineHeight}|${settings.paragraphSpacing}|${settings.fontFamily ?? "book"}|${settings.theme}|${annotationSignature(annotations, props.index)}|${imageLimits.maxWidth}|${imageLimits.maxHeight}|${fontRevision()}`;
+    const key = `${props.index}|${html()?.length ?? 0}|${width}|${settings.fontSize}|${settings.lineHeight}|${settings.paragraphSpacing}|${settings.fontFamily ?? "book"}|${settings.theme}|${annotationSignature(annotations, props.index)}|${imageLimits.maxWidth}|${imageLimits.maxHeight}|${imageRevision()}|${fontRevision()}`;
     return { flow, key };
   });
 

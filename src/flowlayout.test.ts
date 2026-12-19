@@ -388,3 +388,20 @@ test("reader image limits derive bounded box from the reading area", () => {
   const small = readerImageLimits(10, 20);
   expect(small).toEqual({ maxWidth: 10, maxHeight: 20 });
 });
+
+test("unmeasured images keep the aspect ratio from their width/height attributes", () => {
+  const html = `<style>body{margin:0}img{display:block}</style>
+  <body><img src="remote-tall.png" width="600" height="1200"></body>`;
+  const { layout } = layoutOf(html, 400, {}, [], undefined, {
+    sizes: new Map(),
+    maxWidth: 300,
+    maxHeight: 600,
+  });
+  const image = layout.primitives.find(
+    (item): item is Extract<typeof item, { kind: "image" }> => item.kind === "image",
+  );
+  expect(image).toBeTruthy();
+  expect(image!.width).toBeLessThanOrEqual(300.01);
+  expect(image!.height).toBeLessThanOrEqual(600.01);
+  expect(Math.abs(image!.height / image!.width - 2)).toBeLessThan(0.001);
+});

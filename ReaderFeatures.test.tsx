@@ -222,3 +222,51 @@ test("virtualizes long scrolling chapters while keeping visible text mounted", a
   expect(after).not.toContain("长段落0");
   expect(after).toMatch(/长段落(?:[4-9]\d|1\d\d)/);
 });
+
+test("keeps scrolling images in ratio when intrinsic lookup is unavailable", async () => {
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAADwAAAB4CAIAAAAhVwZfAAAAgklEQVR4nO3OAQkAIBAAMSMZyUhGNob3MFiArX3uOOv7QDpMWlo6QFpaOkBaWjpAWlo6QFpaOkBaWjpAWlo6QFpaOkBaWjpAWlo6QFpaOkBaWjpAWlo6QFpaOkBaWjpAWlo6QFpaOkBaWjpAWlo6QFpaOkBaWjpAWlo6QFpa";
+  const chapters = [
+    {
+      title: "图",
+      html: `<p>前</p><p><img src="data:image/png;base64,${png}" width="60" height="120" alt="长图"></p>`,
+    },
+  ];
+  const storage = {
+    "quire.index": JSON.stringify([
+      {
+        id: "img1",
+        title: "图书",
+        author: "某人",
+        format: "txt",
+        chapters: 1,
+        addedAt: 1,
+        openedAt: 2,
+        percent: 0,
+      },
+    ]),
+    "quire.book.img1": JSON.stringify({
+      title: "图书",
+      author: "某人",
+      format: "txt",
+      chapters,
+      toc: [{ title: "图", chapter: 0 }],
+    }),
+    "quire.settings": JSON.stringify({
+      fontSize: 18,
+      lineHeight: 1.7,
+      pageMargin: 20,
+      paragraphSpacing: 0,
+      theme: "light",
+      mode: "scroll",
+    }),
+  };
+  const app = await open("./App.tsx", { platform: "linux", storage });
+  await app.waitFor("id:library");
+  await app.press("text:图书");
+  await app.waitFor("id:reader");
+  await app.wait(400);
+  const layout = app.layout("label:长图");
+  expect(layout).toBeTruthy();
+  expect(layout!.height / layout!.width).toBeGreaterThan(1.9);
+});

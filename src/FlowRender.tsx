@@ -84,9 +84,11 @@ export function renderInline(
         out.push(
           <Image
             src={node.src}
+            accessibilityLabel={node.alt || undefined}
             style={{
               width: node.width,
               height: node.height,
+              objectFit: "contain",
               verticalAlign: node.style.verticalAlign === "middle" ? "middle" : "baseline",
             }}
             onPress={

@@ -474,7 +474,24 @@ function resolveImageSize(
   availableWidth: number,
   maxHeight?: number,
 ): { width: number; height: number } {
-  const intrinsic = ctx.imageSizes.get(src) ?? { width: 300, height: 150 };
+  const numericAttr = (value: string | undefined): number | undefined => {
+    if (!value) return undefined;
+    const match = /^\s*(\d+(?:\.\d+)?)(?:px)?\s*$/i.exec(value);
+    if (!match) return undefined;
+    const parsed = Number(match[1]);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  };
+  const attrW = numericAttr(attrs.width);
+  const attrH = numericAttr(attrs.height);
+  const fallbackIntrinsic =
+    attrW !== undefined && attrH !== undefined
+      ? { width: attrW, height: attrH }
+      : { width: 300, height: 150 };
+  const measured = ctx.imageSizes.get(src);
+  const intrinsic =
+    measured && measured.width > 0 && measured.height > 0
+      ? measured
+      : fallbackIntrinsic;
   const intrinsicW = Math.max(1, intrinsic.width);
   const intrinsicH = Math.max(1, intrinsic.height);
   const aspect = intrinsicH / intrinsicW;
@@ -2635,7 +2652,9 @@ export function collectImageSources(root: StyledElement): string[] {
   return Array.from(out);
 }
 
-/** Loads intrinsic image dimensions once per source. */
+/** Loads intrinsic image dimensions once per source. A failed lookup is
+    cached as zero so layout can fall back to the HTML width/height attributes
+    instead of guessing a misleading flat aspect ratio. */
 export async function loadImageSizes(
   sources: readonly string[],
   cache: Map<string, ImageSize>,
@@ -2648,10 +2667,10 @@ export async function loadImageSizes(
         if (size.width > 0 && size.height > 0) {
           cache.set(src, { width: size.width, height: size.height });
         } else {
-          cache.set(src, { width: 300, height: 150 });
+          cache.set(src, { width: 0, height: 0 });
         }
       } catch {
-        cache.set(src, { width: 300, height: 150 });
+        cache.set(src, { width: 0, height: 0 });
       }
     }),
   );
