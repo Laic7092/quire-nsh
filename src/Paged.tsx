@@ -28,7 +28,7 @@ import { computeStyledChapter } from "./docstyle";
 import {
   buildFlow,
   collectImageSources,
-  computeFlowLayout,
+  createFlowLayoutSession,
   loadImageSizes,
   paginateFlow,
   pageIndexAtY,
@@ -51,6 +51,7 @@ import {
   lineHeightOf,
   linkAnchor,
   linkTarget,
+  readerImageLimits,
   type ChapterSource,
   type JumpRequest,
   type PagedApi,
@@ -135,13 +136,19 @@ interface MeasureJob {
   version: number;
   requests: MeasureRequest[];
   resolve: (results: Map<string, TextMeasure> | null) => void;
+  onResult?: (id: string, result: TextMeasure) => void;
 }
 
 interface ActiveMeasure extends MeasureJob {
   results: Map<string, TextMeasure>;
+  queue: MeasureRequest[];
   expected: Set<string>;
   timer: number;
 }
+
+/** Text blocks measured in parallel per batch; keeps the number of hidden
+    native text views bounded even for very long chapters. */
+const MEASURE_BATCH_SIZE = 24;
 
 export function PagedReader(props: PagedProps) {
   const start = props.start();
@@ -294,6 +301,31 @@ export function PagedReader(props: PagedProps) {
     if (activeMeasure) finishMeasure(null);
   }
 
+  function armMeasureTimeout(active: ActiveMeasure) {
+    clearTimeout(active.timer);
+    active.timer = setTimeout(() => {
+      if (activeMeasure !== active) return;
+      // Let the layout session synthesize approximate lines for anything that
+      // did not report; keep whatever real measurements arrived.
+      const done = active.results;
+      finishMeasure(done);
+      pumpMeasure();
+    }, 3000);
+  }
+
+  function startMeasureBatch(active: ActiveMeasure) {
+    if (active.queue.length === 0) {
+      const done = active.results;
+      finishMeasure(done);
+      pumpMeasure();
+      return;
+    }
+    const batch = active.queue.splice(0, MEASURE_BATCH_SIZE);
+    active.expected = new Set(batch.map((request) => request.id));
+    measureRequest.set({ version: active.version, requests: batch });
+    armMeasureTimeout(active);
+  }
+
   function pumpMeasure() {
     if (activeMeasure || disposed) return;
     while (measureJobs.length > 0) {
@@ -302,28 +334,19 @@ export function PagedReader(props: PagedProps) {
         job.resolve(null);
         continue;
       }
-      const expected = new Set(job.requests.map((request) => request.id));
-      if (expected.size === 0) {
+      if (job.requests.length === 0) {
         job.resolve(new Map());
         continue;
       }
-      const results = new Map<string, TextMeasure>();
       const active: ActiveMeasure = {
         ...job,
-        results,
-        expected,
+        results: new Map(),
+        queue: job.requests.slice(),
+        expected: new Set(),
         timer: 0,
       };
-      active.timer = setTimeout(() => {
-        if (activeMeasure !== active) return;
-        // Let computeFlowLayout synthesize approximate lines for anything
-        // that did not report; keep whatever real measurements arrived.
-        const done = active.results;
-        finishMeasure(done);
-        pumpMeasure();
-      }, 3000);
       activeMeasure = active;
-      measureRequest.set({ version: active.version, requests: active.requests });
+      startMeasureBatch(active);
       return;
     }
   }
@@ -331,6 +354,7 @@ export function PagedReader(props: PagedProps) {
   function measureTexts(
     requests: MeasureRequest[],
     gen: number,
+    onResult?: (id: string, result: TextMeasure) => void,
   ): Promise<Map<string, TextMeasure> | null> {
     return new Promise((resolve) => {
       if (gen !== generation || disposed) {
@@ -342,6 +366,7 @@ export function PagedReader(props: PagedProps) {
         version: nextMeasureVersion++,
         requests,
         resolve,
+        onResult,
       });
       pumpMeasure();
     });
@@ -356,10 +381,15 @@ export function PagedReader(props: PagedProps) {
     if (!active || active.version !== Number(version)) return;
     if (!active.expected.has(id)) return;
     active.results.set(id, result);
-    if (active.results.size >= active.expected.size) {
-      const done = active.results;
-      finishMeasure(done);
-      pumpMeasure();
+    active.onResult?.(id, result);
+    active.expected.delete(id);
+    if (active.expected.size === 0) {
+      if (active.queue.length > 0) startMeasureBatch(active);
+      else {
+        const done = active.results;
+        finishMeasure(done);
+        pumpMeasure();
+      }
     }
   }
 
@@ -385,7 +415,7 @@ export function PagedReader(props: PagedProps) {
     height: number,
     settings: ReaderSettings,
   ): string {
-    return `${index}|${raw.length}|${width}|${height}|${settings.fontSize}|${settings.lineHeight}|${settings.pageMargin}|${settings.paragraphSpacing}|${settings.fontFamily ?? "book"}|${annotationSignature(props.annotations(), index)}|${fontRevision()}`;
+    return `${index}|${raw.length}|${width}|${height}|${settings.fontSize}|${settings.lineHeight}|${settings.pageMargin}|${settings.paragraphSpacing}|${settings.fontFamily ?? "book"}|${settings.theme}|${annotationSignature(props.annotations(), index)}|${fontRevision()}`;
   }
 
   function resetWindow() {
@@ -738,6 +768,7 @@ export function PagedReader(props: PagedProps) {
       });
       return;
     }
+    const imageLimits = readerImageLimits(width, height);
     const flow = buildFlow(styled.body, {
       width,
       settings,
@@ -745,14 +776,21 @@ export function PagedReader(props: PagedProps) {
       annotations: props.annotations(),
       chapter: index,
       imageSizes,
-      maxImageHeight: height,
+      maxImageWidth: imageLimits.maxWidth,
+      maxImageHeight: imageLimits.maxHeight,
     });
-    void measureTexts(flow.measures, gen).then((measured) => {
+    const session = createFlowLayoutSession(flow, settings);
+    void measureTexts(flow.measures, gen, (id, result) => {
+      if (disposed || gen !== generation) return;
+      if (pendingLayouts.get(index) !== key) return;
+      session.setMeasure(id, result);
+      session.step();
+    }).then((measured) => {
       if (disposed || gen !== generation) return;
       if (pendingLayouts.get(index) !== key) return;
       pendingLayouts.delete(index);
       if (!measured) return;
-      const laidOut = computeFlowLayout(flow, measured, settings);
+      const laidOut = session.finish();
       const pages = paginateFlow(laidOut, height, { orphans: 2, widows: 2 });
       const layout: ChapterLayout = {
         key,
@@ -773,7 +811,7 @@ export function PagedReader(props: PagedProps) {
     const width = Math.round(textWidth());
     const height = Math.round(textHeight());
     if (width < 40 || height < 40) return;
-    const metrics = `${width}|${height}|${settings.fontSize}|${settings.lineHeight}|${settings.pageMargin}|${settings.paragraphSpacing}|${settings.fontFamily ?? "book"}`;
+    const metrics = `${width}|${height}|${settings.fontSize}|${settings.lineHeight}|${settings.pageMargin}|${settings.paragraphSpacing}|${settings.fontFamily ?? "book"}|${settings.theme}`;
     if (metrics === lastMetrics) return;
     lastMetrics = metrics;
     untracked(() => {
@@ -1267,7 +1305,7 @@ export function PagedReader(props: PagedProps) {
                   >
                     <FlowLayer
                       layout={item().entry.layout.layout}
-                      offset={item().entry.page.start}
+                      page={item().entry.page}
                       height={textHeight()}
                       clip={true}
                       palette={props.palette()}

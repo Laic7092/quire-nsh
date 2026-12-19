@@ -21,16 +21,18 @@ import { computeStyledChapter } from "./docstyle";
 import {
   buildFlow,
   collectImageSources,
-  computeFlowLayout,
+  createFlowLayoutSession,
   loadImageSizes,
   yOfAnchor,
   yOfBlockOffset,
+  type FlowBuild,
   type FlowLayout,
+  type FlowLayoutSession,
   type ImageSize,
+  type LayoutPrimitive,
   type MeasureRequest,
-  type TextMeasure,
 } from "./flowlayout";
-import { MeasureFlowText, FlowScrollView, pendingMeasures } from "./FlowRender";
+import { MeasureFlowText, FlowScrollView, primitivesInRange } from "./FlowRender";
 import { fontRevision } from "./fonts";
 import { resolvePath } from "./text";
 import {
@@ -39,13 +41,15 @@ import {
   isFragmentLink,
   linkAnchor,
   linkTarget,
+  readerImageLimits,
   type ChapterSource,
   type JumpRequest,
   type PositionReport,
 } from "./reading";
-import type {
-  BookAnnotation,
-  SelectionInfo,
+import {
+  annotationSignature,
+  type BookAnnotation,
+  type SelectionInfo,
 } from "./annotations";
 import type { Palette } from "./theme";
 import type { BookFormat, ChapterInfo, ReaderSettings } from "./types";
@@ -69,6 +73,7 @@ export interface SeamlessProps {
 }
 
 const MEASURE_DELAY = 120;
+const MEASURE_ACTIVE = 24;
 const ROW_PADDING_TOP = 24;
 const ROW_PADDING_BOTTOM = 40;
 
@@ -84,9 +89,20 @@ interface PendingPlace {
   blockOffset?: number;
 }
 
+interface ScrollAnchor {
+  index: number;
+  offset: number;
+  scrollY: number;
+}
+
+type VisibleWindow = { top: number; bottom: number } | "all" | "none";
+
 export function SeamlessReader(props: SeamlessProps) {
   const heights = new Map<number, number>();
   const layouts = new Map<number, FlowLayout>();
+  const scrollY = signal(0);
+  const viewportHeightSig = signal(0);
+  const scrollAnchor = signal<ScrollAnchor | null>(null);
   let listRef: ListRef | null = null;
   const start = props.start();
   let lastSeq = props.jump().seq;
@@ -99,6 +115,7 @@ export function SeamlessReader(props: SeamlessProps) {
   let viewportHeight = 0;
   let measureTimer: number | undefined;
   let mountTimer: number | undefined;
+  let measureToken = 0;
   let disposed = false;
 
   let pending: PendingPlace | null =
@@ -141,6 +158,7 @@ export function SeamlessReader(props: SeamlessProps) {
       viewOffset: offset,
       animated: false,
     });
+    scheduleMeasure(80);
   }
 
   function place(target: PendingPlace) {
@@ -194,15 +212,21 @@ export function SeamlessReader(props: SeamlessProps) {
 
   async function measure() {
     const ref = listRef;
-    if (!ref || disposed) return;
+    if (!ref || disposed || pending) return;
     const seq = lastSeq;
+    const token = ++measureToken;
     let position: { index: number; offset: number } | null = null;
     try {
       position = await ref.measureScrollPosition();
     } catch {
       return;
     }
-    if (!position || disposed || seq !== lastSeq) return;
+    if (!position || disposed || seq !== lastSeq || token !== measureToken || pending) return;
+    scrollAnchor.set({
+      index: position.index,
+      offset: position.offset,
+      scrollY: scrollY(),
+    });
     props.source.ensure(position.index);
     props.source.ensure(position.index + 1);
     if (position.index > 0) props.source.ensure(position.index - 1);
@@ -236,9 +260,43 @@ export function SeamlessReader(props: SeamlessProps) {
 
   cleanup(() => {
     disposed = true;
+    measureToken += 1;
     if (measureTimer !== undefined) clearTimeout(measureTimer);
     if (mountTimer !== undefined) clearTimeout(mountTimer);
   });
+
+  function heightOfChapter(index: number): number {
+    const measured = heights.get(index);
+    if (measured && measured > 0) return measured;
+    const layout = layouts.get(index);
+    if (layout) return layout.height + ROW_PADDING_TOP + ROW_PADDING_BOTTOM;
+    return 1200;
+  }
+
+  /** The visible y range inside a chapter row, with an overscan margin. */
+  function windowFor(index: number): VisibleWindow {
+    const anchor = scrollAnchor();
+    if (!anchor) return "all";
+    if (Math.abs(index - anchor.index) > 12) return "none";
+    let relativeTop = -anchor.offset;
+    if (index > anchor.index) {
+      for (let at = anchor.index; at < index; at += 1) {
+        relativeTop += heightOfChapter(at);
+      }
+    } else if (index < anchor.index) {
+      for (let at = index; at < anchor.index; at += 1) {
+        relativeTop -= heightOfChapter(at);
+      }
+    }
+    const delta = scrollY() - anchor.scrollY;
+    const top = -(relativeTop - delta);
+    const height = Math.max(1, viewportHeightSig());
+    const overscan = Math.max(320, Math.round(height * 0.8));
+    return {
+      top: top - overscan,
+      bottom: top + height + overscan,
+    };
+  }
 
   return (
     <List
@@ -258,6 +316,7 @@ export function SeamlessReader(props: SeamlessProps) {
         const widthChanged = lastWidth > 0 && Math.abs(size.width - lastWidth) > 0.5;
         lastWidth = size.width;
         viewportHeight = size.height;
+        viewportHeightSig.set(Math.max(1, size.height));
         if (widthChanged) {
           heights.clear();
           layouts.clear();
@@ -266,8 +325,14 @@ export function SeamlessReader(props: SeamlessProps) {
           settle();
         }
       }}
-      onScroll={(_event: ScrollEvent) => scheduleMeasure(MEASURE_DELAY)}
-      onScrollEnd={() => scheduleMeasure(0)}
+      onScroll={(event: ScrollEvent) => {
+        scrollY.set(event.offset.y);
+        scheduleMeasure(MEASURE_DELAY);
+      }}
+      onScrollEnd={(event) => {
+        if (event?.offset) scrollY.set(event.offset.y);
+        scheduleMeasure(0);
+      }}
     >
       {(chapter, index) => (
         <ChapterRow
@@ -286,6 +351,8 @@ export function SeamlessReader(props: SeamlessProps) {
             layouts.set(index(), layout);
             if (pending?.chapter === index()) settle();
           }}
+          windowFor={windowFor}
+          viewportHeight={viewportHeightSig}
           onImage={props.onImage}
           onSelection={props.onSelection}
           onHighlight={(chapterIndex) => props.onHighlight(chapterIndex)}
@@ -314,6 +381,8 @@ function ChapterRow(props: {
   settings: Accessor<ReaderSettings>;
   palette: Accessor<Palette>;
   annotations: Accessor<BookAnnotation[]>;
+  windowFor: (index: number) => VisibleWindow;
+  viewportHeight: Accessor<number>;
   onHeight: (height: number) => void;
   onLayoutReady: (layout: FlowLayout) => void;
   onLink: (url: string) => void;
@@ -326,11 +395,19 @@ function ChapterRow(props: {
   const imageRevision = signal(0);
   const measureRevision = signal(0);
   const imageSizes = new Map<string, ImageSize>();
-  const measured = new Map<string, TextMeasure>();
+  let activeSession: { key: string; value: FlowLayoutSession } | null = null;
+  let requestList: MeasureRequest[] = [];
+  let nextRequest = 0;
+  let activeBatch: MeasureRequest[] = [];
+  const measuredIds = new Set<string>();
   let disposed = false;
   let loadedSources = "";
+  let measureFlush: number | undefined;
+  let measureTimeout: number | undefined;
   cleanup(() => {
     disposed = true;
+    if (measureFlush !== undefined) clearTimeout(measureFlush);
+    if (measureTimeout !== undefined) clearTimeout(measureTimeout);
   });
 
   const html = computed(() => {
@@ -365,7 +442,7 @@ function ChapterRow(props: {
         props.palette(),
         {
           width,
-          height: 800,
+          height: Math.max(200, props.viewportHeight() || 800),
           colorScheme: settings.theme === "dark" ? "dark" : "light",
         },
       );
@@ -400,6 +477,10 @@ function ChapterRow(props: {
     if (width < 40) return null;
     const settings = props.settings();
     const annotations = props.annotations();
+    const imageLimits = readerImageLimits(
+      width,
+      Math.max(200, props.viewportHeight() || 800),
+    );
     const flow = buildFlow(current.body, {
       width,
       settings,
@@ -407,35 +488,89 @@ function ChapterRow(props: {
       annotations,
       chapter: props.index,
       imageSizes,
-      maxImageHeight: 0,
+      maxImageWidth: imageLimits.maxWidth,
+      maxImageHeight: imageLimits.maxHeight,
     });
-    const key = `${props.index}|${html()?.length ?? 0}|${width}|${settings.fontSize}|${settings.lineHeight}|${settings.paragraphSpacing}|${settings.fontFamily ?? "book"}|${annotations.length}|${fontRevision()}`;
+    const key = `${props.index}|${html()?.length ?? 0}|${width}|${settings.fontSize}|${settings.lineHeight}|${settings.paragraphSpacing}|${settings.fontFamily ?? "book"}|${settings.theme}|${annotationSignature(annotations, props.index)}|${imageLimits.maxWidth}|${imageLimits.maxHeight}|${fontRevision()}`;
     return { flow, key };
   });
 
-  const pending = computed<MeasureRequest[]>(() => {
+  function refillActive(): MeasureRequest[] {
+    const keep = activeBatch.filter((request) => !measuredIds.has(request.id));
+    while (keep.length < MEASURE_ACTIVE && nextRequest < requestList.length) {
+      const request = requestList[nextRequest];
+      nextRequest += 1;
+      if (!measuredIds.has(request.id)) keep.push(request);
+    }
+    activeBatch = keep;
+    return activeBatch;
+  }
+
+  function resetSession(built: { flow: FlowBuild; key: string }) {
+    activeSession = {
+      key: built.key,
+      value: createFlowLayoutSession(built.flow, props.settings()),
+    };
+    requestList = built.flow.measures;
+    nextRequest = 0;
+    measuredIds.clear();
+    activeBatch = [];
+    refillActive();
+  }
+
+  const activeRequests = computed<MeasureRequest[]>(() => {
     measureRevision();
     const built = buildResult();
     if (!built) return [];
-    return pendingMeasures(built.flow, measurableMap(measured, built.key));
+    if (!activeSession || activeSession.key !== built.key) resetSession(built);
+    if (activeSession!.value.complete()) return [];
+    return refillActive().slice();
   });
 
   const layout = computed<FlowLayout | null>(() => {
     measureRevision();
     fontRevision();
     const built = buildResult();
-    if (!built) return null;
-    const map = measurableMap(measured, built.key);
-    return computeFlowLayout(built.flow, map, props.settings());
+    if (!built) {
+      activeSession = null;
+      return null;
+    }
+    if (!activeSession || activeSession.key !== built.key) resetSession(built);
+    activeSession!.value.step();
+    return activeSession!.value.snapshot();
+  });
+
+  const visibleItems = computed<LayoutPrimitive[] | null>(() => {
+    const current = layout();
+    if (!current) return null;
+    const window = props.windowFor(props.index);
+    if (window === "all") return current.primitives.slice();
+    if (window === "none") return [];
+    return primitivesInRange(current, window.top, window.bottom);
   });
 
   effect(() => {
     const current = layout();
-    if (!current) return;
+    if (!current || current.partial) return;
     untracked(() => {
       props.onLayoutReady(current);
       props.onHeight(current.height + ROW_PADDING_TOP + ROW_PADDING_BOTTOM);
     });
+  });
+
+  effect(() => {
+    const requests = activeRequests();
+    if (measureTimeout !== undefined) {
+      clearTimeout(measureTimeout);
+      measureTimeout = undefined;
+    }
+    if (requests.length === 0 || disposed) return;
+    measureTimeout = setTimeout(() => {
+      measureTimeout = undefined;
+      if (disposed) return;
+      activeSession?.value.finish();
+      measureRevision.set(measureRevision() + 1);
+    }, 4000);
   });
 
   effect(() => {
@@ -456,16 +591,17 @@ function ChapterRow(props: {
         const margin = clamp(props.settings().pageMargin, 8, 48);
         const inner = Math.max(1, width - margin * 2);
         if (Math.abs(inner - textWidth()) > 0.5) textWidth.set(inner);
-        if (layout() === null) return;
+        const current = layout();
+        if (current === null || current.partial) return;
         if (event.bounds.size.height > 0) {
-          // The List reads the row's real height from this layout event; keep
-          // our map in sync for jumps before the next scroll measurement.
+          // Keep the parent's height map in sync with native row layout.
+          props.onHeight(event.bounds.size.height);
         }
       }}
     >
       {html() === undefined ? (
-        <View style={{ height: 1200 }} />
-      ) : layout() && textWidth() > 0 ? (
+        <View style={{ height: 600 }} />
+      ) : layout() && textWidth() > 0 && (!layout()!.partial || layout()!.primitives.length > 0) ? (
         <View
           testID={`chapter-select-${props.index}`}
           selectable
@@ -483,6 +619,7 @@ function ChapterRow(props: {
         >
           <FlowScrollView
             layout={layout()!}
+            items={visibleItems()}
             palette={props.palette()}
             handlers={{
               onLink: props.onLink,
@@ -491,7 +628,7 @@ function ChapterRow(props: {
           />
         </View>
       ) : (
-        <View style={{ height: 600 }} />
+        <View style={{ height: 1200 }} />
       )}
       <View
         style={{
@@ -502,7 +639,7 @@ function ChapterRow(props: {
         }}
       >
         <Each
-          of={pending()}
+          of={activeRequests()}
           key={(request) => `${buildResult()?.key ?? ""}:${request.id}`}
         >
           {(request) => (
@@ -511,8 +648,17 @@ function ChapterRow(props: {
               request={request()}
               palette={props.palette()}
               onMeasure={(version, id, result) => {
-                measured.set(`${version}:${id}`, result);
-                measureRevision.set(measureRevision() + 1);
+                const key = String(version);
+                if (!activeSession || activeSession.key !== key) return;
+                measuredIds.add(id);
+                activeSession.value.setMeasure(id, result);
+                if (disposed || measureFlush !== undefined) return;
+                measureFlush = setTimeout(() => {
+                  measureFlush = undefined;
+                  if (disposed) return;
+                  refillActive();
+                  measureRevision.set(measureRevision() + 1);
+                }, 0);
               }}
             />
           )}
@@ -520,16 +666,4 @@ function ChapterRow(props: {
       </View>
     </View>
   );
-}
-
-function measurableMap(
-  stored: Map<string, TextMeasure>,
-  key: string,
-): Map<string, TextMeasure> {
-  // `stored` is keyed by `version:id`; callers look up by id only.
-  const adapter = new Map<string, TextMeasure>();
-  for (const [compound, value] of stored) {
-    if (compound.startsWith(`${key}:`)) adapter.set(compound.slice(key.length + 1), value);
-  }
-  return adapter;
 }

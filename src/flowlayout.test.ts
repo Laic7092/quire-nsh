@@ -5,13 +5,17 @@ import { unpackChapterCss } from "./chaptercss";
 import {
   buildFlow,
   computeFlowLayout,
+  createFlowLayoutSession,
   paginateFlow,
   pageIndexAtY,
+  sliceInlineNodes,
   yOfAnchor,
   yOfBlockOffset,
   type TextMeasure,
 } from "./flowlayout";
+import { primitivesInRange } from "./FlowRender";
 import { PALETTES } from "./theme";
+import { readerImageLimits } from "./reading";
 import { DEFAULT_SETTINGS, type ReaderSettings } from "./types";
 
 function settings(patch: Partial<ReaderSettings> = {}): ReaderSettings {
@@ -24,6 +28,11 @@ function layoutOf(
   patch: Partial<ReaderSettings> = {},
   annotations: any[] = [],
   fakeMeasures?: (plain: string, width: number, size: number, lineHeight: number) => TextMeasure,
+  imageOptions?: {
+    sizes?: Map<string, { width: number; height: number }>;
+    maxWidth?: number;
+    maxHeight?: number;
+  },
 ) {
   const unpacked = unpackChapterCss(html);
   const parsed = parseChapter(unpacked.html);
@@ -47,7 +56,9 @@ function layoutOf(
     palette: PALETTES.light,
     annotations,
     chapter: 0,
-    imageSizes: new Map(),
+    imageSizes: imageOptions?.sizes ?? new Map(),
+    maxImageWidth: imageOptions?.maxWidth,
+    maxImageHeight: imageOptions?.maxHeight,
   });
   const measured = new Map<string, TextMeasure>();
   for (const request of flow.measures) {
@@ -197,4 +208,183 @@ test("highlight annotations are painted as inline spans without changing layout"
   const text = [...layout.texts.values()][0];
   const groups = text.node.nodes;
   expect(JSON.stringify(groups)).toContain("高亮的文字");
+});
+
+test("pages start and end exactly at their own break units", () => {
+  const html = `<style>body{margin:0}p{margin:0}h2{margin:0 0 12px;font-size:24px;line-height:40px}</style>
+  <body><h2>标题</h2><p id="target">${"正文内容。".repeat(60)}</p><p>尾段。</p></body>`;
+  const { layout } = layoutOf(html, 180);
+  const pages = paginateFlow(layout, 120, { orphans: 2, widows: 2 });
+  expect(pages.length).toBeGreaterThan(1);
+  for (const page of pages) {
+    const first = layout.units[page.firstUnit];
+    const last = layout.units[page.endUnit - 1];
+    expect(Math.abs(page.start - first.y)).toBeLessThan(0.01);
+    expect(Math.abs(page.end - (last.y + last.height))).toBeLessThan(0.01);
+    expect(Math.abs(pageIndexAtY(pages, first.y) - pages.indexOf(page))).toBeLessThan(0.01);
+  }
+  for (let i = 0; i + 1 < pages.length; i += 1) {
+    expect(pages[i + 1].start).toBeGreaterThanOrEqual(pages[i].end - 0.01);
+  }
+  const targetY = yOfAnchor(layout, "target")!;
+  expect(pageIndexAtY(pages, targetY)).toBe(0);
+});
+
+test("inline slicing keeps only the requested characters and their styles", () => {
+  const html = `<p>abc<strong>def</strong>ghi</p>`;
+  const { layout } = layoutOf(html, 300);
+  const text = [...layout.texts.values()][0];
+  const sliced = sliceInlineNodes(text.node.nodes, 1, 8);
+  const rendered = JSON.stringify(sliced);
+  expect(rendered).toContain("bc");
+  expect(rendered).toContain("def");
+  expect(rendered).toContain("g");
+  expect(rendered).not.toContain("abc");
+  expect(rendered).not.toContain("ghi");
+});
+
+test("incremental session lays each block once and matches sync layout", () => {
+  const html = `<style>body{margin:0}p{margin:0 0 8px;font-size:17px;line-height:30px}</style>
+  <body><p id="a">第一段。</p><p id="b">第二段内容。</p><p id="c">第三段内容，稍微长一点。</p></body>`;
+  const unpacked = unpackChapterCss(html);
+  const parsed = parseChapter(unpacked.html);
+  const s = settings();
+  const styled = computeStyledChapter(
+    parsed.root,
+    unpacked.sheets,
+    { fontSize: s.fontSize, lineHeight: s.lineHeight, paragraphSpacing: s.paragraphSpacing },
+    PALETTES.light,
+    { width: 300, height: 600, colorScheme: "light" },
+  );
+  const flow = buildFlow(styled.body, {
+    width: 300,
+    settings: s,
+    palette: PALETTES.light,
+    annotations: [],
+    chapter: 0,
+    imageSizes: new Map(),
+  });
+  const measures = flow.measures.map((request, index) => ({
+    id: request.id,
+    measure: {
+      lines: [
+        {
+          text: request.plain,
+          x: 0,
+          y: 0,
+          width: request.width,
+          height: 30,
+          ascender: 24,
+          descender: 6,
+        },
+      ],
+      height: 30 + index,
+    },
+  }));
+  const all = new Map(measures.map((item) => [item.id, item.measure]));
+  const sync = computeFlowLayout(flow, all, s);
+
+  const session = createFlowLayoutSession(flow, s);
+  expect(session.step()).toBe(true);
+  expect(session.waitingFor()).toBe(flow.measures[0].id);
+  expect(session.snapshot().partial).toBe(true);
+  expect(session.step()).toBe(false);
+
+  // A later block may arrive first: it waits until the earlier frontier block.
+  session.setMeasure(measures[2].id, measures[2].measure);
+  expect(session.step()).toBe(false);
+  session.setMeasure(measures[0].id, measures[0].measure);
+  expect(session.step()).toBe(true);
+  const partial = session.snapshot();
+  expect(partial.partial).toBe(true);
+  expect(partial.texts.size).toBe(1);
+  expect(session.waitingFor()).toBe(flow.measures[1].id);
+
+  session.setMeasure(measures[1].id, measures[1].measure);
+  expect(session.step()).toBe(true);
+  const final = session.snapshot();
+  expect(session.complete()).toBe(true);
+  expect(final.partial).toBeUndefined();
+  expect(final.height).toBe(sync.height);
+  expect(final.units.length).toBe(sync.units.length);
+  expect(final.texts.size).toBe(3);
+  expect([...final.texts.values()][2].y).toBe([...sync.texts.values()][2].y);
+
+  // Timeout/finish with missing measurements falls back and completes.
+  const fallback = createFlowLayoutSession(flow, s);
+  fallback.step();
+  const done = fallback.finish();
+  expect(fallback.complete()).toBe(true);
+  expect(done.partial).toBeUndefined();
+  expect(done.texts.size).toBe(3);
+});
+
+test("scroll window index returns the same primitives as a linear filter", () => {
+  const html = `<style>body{margin:0}p{margin:0;line-height:30px}</style><body>${Array.from(
+    { length: 40 },
+    (_, index) => `<p>第${index}段内容。</p>`,
+  ).join("")}</body>`;
+  const { layout } = layoutOf(html, 260);
+  for (const top of [0, 120, 500, 900, 1500]) {
+    const bottom = top + 260;
+    const expected = layout.primitives.filter((item) => {
+      const height = Math.max(1, item.height);
+      return item.y < bottom && item.y + height > top;
+    });
+    const actual = primitivesInRange(layout.primitives, top, bottom);
+    expect(actual.map((item) => item.kind === "text" ? item.id : `${item.x}:${item.y}`)).toEqual(
+      expected.map((item) => item.kind === "text" ? item.id : `${item.x}:${item.y}`),
+    );
+  }
+});
+
+test("reader image bounds preserve aspect ratio and completeness", () => {
+  const sizes = new Map([
+    ["tall.png", { width: 1000, height: 4000 }],
+    ["wide.png", { width: 4000, height: 1000 }],
+  ]);
+  const html = `<style>body{margin:0}p{margin:0}img{display:block}p img{display:inline}</style>
+  <body>
+    <img id="block" src="tall.png" width="300" height="300">
+    <p><img id="inline" src="wide.png"></p>
+    <img id="capped" src="wide.png" width="100%">
+  </body>`;
+  const { layout } = layoutOf(html, 300, {}, [], undefined, {
+    sizes,
+    maxWidth: 300,
+    maxHeight: 216,
+  });
+  const blockImages = layout.primitives.filter(
+    (item): item is Extract<typeof item, { kind: "image" }> => item.kind === "image",
+  );
+  expect(blockImages.length).toBe(2);
+  const block = blockImages[0];
+  expect(block.width).toBeLessThanOrEqual(300.01);
+  expect(block.height).toBeLessThanOrEqual(216.01);
+  expect(Math.abs(block.width / block.height - 0.25)).toBeLessThan(0.001);
+  const capped = blockImages[1];
+  expect(capped.width).toBeLessThanOrEqual(300.01);
+  expect(capped.height).toBeLessThanOrEqual(216.01);
+  expect(Math.abs(capped.width / capped.height - 4)).toBeLessThan(0.001);
+
+  const inlineImages: { width: number; height: number }[] = [];
+  const visit = (nodes: any[]) => {
+    for (const node of nodes) {
+      if (node.type === "image") inlineImages.push({ width: node.width, height: node.height });
+      else if (node.type === "group") visit(node.children);
+    }
+  };
+  for (const text of layout.texts.values()) visit(text.node.nodes);
+  expect(inlineImages.length).toBe(1);
+  const inline = inlineImages[0];
+  expect(inline.width).toBeLessThanOrEqual(300.01);
+  expect(inline.height).toBeLessThanOrEqual(216.01);
+  expect(Math.abs(inline.width / inline.height - 4)).toBeLessThan(0.001);
+});
+
+test("reader image limits derive bounded box from the reading area", () => {
+  const limits = readerImageLimits(360, 700);
+  expect(limits).toEqual({ maxWidth: 360, maxHeight: 700 });
+  const small = readerImageLimits(10, 20);
+  expect(small).toEqual({ maxWidth: 10, maxHeight: 20 });
 });

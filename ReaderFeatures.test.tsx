@@ -174,3 +174,51 @@ test("decorates a document with highlight nodes at matching text", () => {
     expect(marked).toBe(true);
   }
 });
+
+test("virtualizes long scrolling chapters while keeping visible text mounted", async () => {
+  const html = Array.from({ length: 120 }, (_, index) => `<p>长段落${index} 内容测试。</p>`).join("");
+  const chapters = [{ title: "长章", html }];
+  const storage = {
+    "quire.index": JSON.stringify([
+      {
+        id: "long1",
+        title: "长书",
+        author: "某人",
+        format: "txt",
+        chapters: 1,
+        addedAt: 1,
+        openedAt: 2,
+        percent: 0,
+      },
+    ]),
+    "quire.book.long1": JSON.stringify({
+      title: "长书",
+      author: "某人",
+      format: "txt",
+      chapters,
+      toc: [{ title: "长章", chapter: 0 }],
+    }),
+    "quire.settings": JSON.stringify({
+      fontSize: 18,
+      lineHeight: 1.7,
+      pageMargin: 20,
+      paragraphSpacing: 0,
+      theme: "light",
+      mode: "scroll",
+    }),
+  };
+  const app = await open("./App.tsx", { platform: "linux", storage });
+  await app.waitFor("id:library");
+  await app.press("text:长书");
+  await app.waitFor("id:reader");
+  await app.wait(350);
+  const before = app.texts().join("\n");
+  expect(before).toContain("长段落0");
+  expect(before).not.toContain("长段落119");
+
+  await app.scroll("id:reader-scroll", 2600);
+  await app.wait(350);
+  const after = app.texts().join("\n");
+  expect(after).not.toContain("长段落0");
+  expect(after).toMatch(/长段落(?:[4-9]\d|1\d\d)/);
+});

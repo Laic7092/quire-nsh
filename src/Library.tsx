@@ -13,9 +13,9 @@ import syncIcon from "./icons/sync.svg";
 import { sortShelfBooks } from "./shelf";
 import { loadCover } from "./store";
 import { hasCloudCopy } from "./sync";
-import { COVER_SHADOW, coverColor, formatPercent } from "./theme";
+import { formatPercent } from "./theme";
 import type { BookMeta, ShelfLayout, ShelfView } from "./types";
-import { CoverFallback } from "./ui/CoverFallback";
+import { BookCover } from "./ui/BookCover";
 import { EmptyState } from "./ui/EmptyState";
 import { IconButton } from "./ui/IconButton";
 import { Page } from "./ui/Page";
@@ -336,56 +336,32 @@ function BookTile(props: BookCellProps) {
       style={{ width: "100%", paddingHorizontal: 8, paddingVertical: 8, gap: 6 }}
     >
       <View class="w-full items-center justify-center" style={{ height: height() }}>
-        <View style={{ width: width(), height: height(), borderRadius: 8, boxShadow: COVER_SHADOW }}>
-          <ContextMenu
-            items={menuItems(props.book())}
-            onSelect={(event) => handleMenuSelect(event.id, props.book(), props)}
-            popupClass={BOOK_MENU_POPUP}
-            trigger={
-              <View
-                testID={`book-${props.book().id}`}
-                role="button"
-                accessibilityLabel={`打开《${props.book().title}》`}
-                onPress={() => props.onOpen(props.book())}
-                class="items-center justify-center active:opacity-75"
-                style={{ width: "100%", height: "100%", overflow: "hidden", borderRadius: 8 }}
-              >
-                <If
-                  when={cover()}
-                  else={
-                    <View
-                      class="items-center justify-center overflow-hidden"
-                      style={{
-                        width: "100%",
-                        height: "100%",
-                        backgroundColor: coverColor(props.book().title),
-                        borderRadius: 8,
-                      }}
-                    >
-                      <CoverFallback title={props.book().title} titleSize={props.titleSize} pad={props.pad} />
-                    </View>
-                  }
-                >
-                  {(src) => (
-                    <Image
-                      testID={`cover-${props.book().id}`}
-                      src={src()}
-                      fadeDuration={0}
-                      style={{
-                        width: "100%",
-                        height: "100%",
-                        objectFit: "contain",
-                        objectPosition: "center bottom",
-                      }}
-                    />
-                  )}
-                </If>
-              </View>
-            }
-          >
-            <BookMenuItems book={props.book} actions={props} />
-          </ContextMenu>
-        </View>
+        <ContextMenu
+          items={menuItems(props.book())}
+          onSelect={(event) => handleMenuSelect(event.id, props.book(), props)}
+          popupClass={BOOK_MENU_POPUP}
+          trigger={
+            <View
+              testID={`book-${props.book().id}`}
+              role="button"
+              accessibilityLabel={`打开《${props.book().title}》`}
+              onPress={() => props.onOpen(props.book())}
+              class="items-center justify-center active:opacity-75"
+            >
+              <BookCover
+                title={props.book().title}
+                src={cover()}
+                width={width()}
+                height={height()}
+                titleSize={props.titleSize}
+                pad={props.pad}
+                imageTestID={`cover-${props.book().id}`}
+              />
+            </View>
+          }
+        >
+          <BookMenuItems book={props.book} actions={props} />
+        </ContextMenu>
       </View>
       <View class="flex-row items-center" style={{ width: width(), gap: 5 }}>
         <Text
@@ -420,31 +396,15 @@ function BookRow(props: BookCellProps) {
           class="w-full flex-row items-center active:opacity-75"
           style={{ gap: 12, paddingVertical: 9, paddingHorizontal: 20 }}
         >
-          <View style={{ width: 44, height: rowCoverHeight, borderRadius: 8, boxShadow: COVER_SHADOW }}>
-            <View
-              class="items-center justify-center overflow-hidden"
-              style={{
-                width: "100%",
-                height: "100%",
-                backgroundColor: cover() ? "transparent" : coverColor(props.book().title),
-                borderRadius: 8,
-              }}
-            >
-              <If
-                when={cover()}
-                else={<CoverFallback title={props.book().title} titleSize={9} pad={3} />}
-              >
-                {(src) => (
-                  <Image
-                    testID={`cover-${props.book().id}`}
-                    src={src()}
-                    fadeDuration={0}
-                    style={{ width: "100%", height: "100%", objectFit: "contain" }}
-                  />
-                )}
-              </If>
-            </View>
-          </View>
+          <BookCover
+            title={props.book().title}
+            src={cover()}
+            width={44}
+            height={rowCoverHeight}
+            titleSize={9}
+            pad={3}
+            imageTestID={`cover-${props.book().id}`}
+          />
           <View class="flex-1" style={{ gap: 6 }}>
             <View style={{ gap: 2 }}>
               <Text class="text-base font-medium text-foreground" style={{ numberOfLines: 2 }}>

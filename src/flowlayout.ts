@@ -234,7 +234,9 @@ export interface BuildContext {
   annotations: readonly BookAnnotation[];
   chapter: number;
   imageSizes: Map<string, ImageSize>;
-  /** Maximum height a block image may take (the page text area). */
+  /** Global image bounds resolved from the reading area. */
+  maxImageWidth?: number;
+  /** Maximum height any reader image (block or inline) may take. */
   maxImageHeight?: number;
 }
 
@@ -473,32 +475,60 @@ function resolveImageSize(
   maxHeight?: number,
 ): { width: number; height: number } {
   const intrinsic = ctx.imageSizes.get(src) ?? { width: 300, height: 150 };
-  const aspect = intrinsic.height > 0 && intrinsic.width > 0 ? intrinsic.height / intrinsic.width : 0.7;
-  let width: number | undefined;
-  let height: number | undefined;
-  if (style.width) width = Math.max(0, resolveLength(style.width, availableWidth));
-  else if (attrs.width) width = attrLength(attrs.width, availableWidth, style.fontSize);
-  if (style.height) height = Math.max(0, resolveLength(style.height, availableWidth));
-  else if (attrs.height) height = attrLength(attrs.height, availableWidth, style.fontSize);
-  if (width !== undefined && height === undefined) height = width * aspect;
-  else if (height !== undefined && width === undefined) width = aspect > 0 ? height / aspect : intrinsic.width;
-  else if (width === undefined && height === undefined) {
-    width = intrinsic.width;
-    height = intrinsic.height;
+  const intrinsicW = Math.max(1, intrinsic.width);
+  const intrinsicH = Math.max(1, intrinsic.height);
+  const aspect = intrinsicH / intrinsicW;
+  let boxW: number | undefined;
+  let boxH: number | undefined;
+  if (style.width) boxW = Math.max(0, resolveLength(style.width, availableWidth));
+  else if (attrs.width) boxW = attrLength(attrs.width, availableWidth, style.fontSize);
+  if (style.height) boxH = Math.max(0, resolveLength(style.height, availableWidth));
+  else if (attrs.height) boxH = attrLength(attrs.height, availableWidth, style.fontSize);
+
+  let width: number;
+  let height: number;
+  if (boxW !== undefined && boxH !== undefined) {
+    // Both dimensions given: contain the intrinsic image inside that box so
+    // the laid-out box keeps the picture's aspect ratio (no stretching and no
+    // letterbox gap counted as image height).
+    const fit = Math.min(boxW / intrinsicW, boxH / intrinsicH);
+    width = intrinsicW * fit;
+    height = intrinsicH * fit;
+  } else if (boxW !== undefined) {
+    width = boxW;
+    height = width * aspect;
+  } else if (boxH !== undefined) {
+    height = boxH;
+    width = aspect > 0 ? height / aspect : intrinsicW;
+  } else {
+    width = intrinsicW;
+    height = intrinsicH;
   }
-  width = width ?? 1;
-  height = height ?? Math.max(1, width * aspect);
-  // CSS max-width/height, then fit the reading column.
-  if (style.maxWidth) width = Math.min(width, Math.max(0, resolveLength(style.maxWidth, availableWidth)));
-  if (style.maxHeight) height = Math.min(height, Math.max(0, resolveLength(style.maxHeight, availableWidth)));
-  const maxW = Math.max(1, availableWidth);
-  if (width > maxW) {
-    height = height * (maxW / width);
-    width = maxW;
+  width = Math.max(1, width);
+  height = Math.max(1, height);
+
+  // CSS max-width/height and the global reader bounds all scale both axes
+  // together, preserving the intrinsic aspect ratio and the whole image.
+  let limitW = Math.max(1, availableWidth);
+  if (ctx.maxImageWidth && ctx.maxImageWidth > 0) {
+    limitW = Math.min(limitW, ctx.maxImageWidth);
   }
-  if (maxHeight && maxHeight > 0 && height > maxHeight) {
-    width = width * (maxHeight / height);
-    height = maxHeight;
+  if (style.maxWidth) {
+    const cssMax = resolveLength(style.maxWidth, availableWidth);
+    if (cssMax > 0) limitW = Math.min(limitW, cssMax);
+  }
+  let limitH = maxHeight && maxHeight > 0 ? maxHeight : Infinity;
+  if (style.maxHeight) {
+    const cssMax = resolveLength(style.maxHeight, availableWidth);
+    if (cssMax > 0) limitH = Math.min(limitH, cssMax);
+  }
+  if (width > limitW) {
+    height *= limitW / width;
+    width = limitW;
+  }
+  if (limitH > 0 && height > limitH) {
+    width *= limitH / height;
+    height = limitH;
   }
   return { width: Math.max(1, width), height: Math.max(1, height) };
 }
@@ -563,6 +593,55 @@ function inlineLength(node: InlineNode): number {
     case "group":
       return node.children.reduce((sum, item) => sum + inlineLength(item), 0);
   }
+}
+
+/** Slices rich inline content to a UTF-16 range, preserving inline styles,
+    links, breaks and inline images. Used to render only the lines assigned to
+    a page instead of clipping a whole paragraph. */
+export function sliceInlineNodes(
+  nodes: readonly InlineNode[],
+  from: number,
+  to: number,
+): InlineNode[] {
+  const startAt = Math.max(0, from);
+  const endAt = Math.max(startAt, to);
+  if (endAt <= startAt) return [];
+  const out: InlineNode[] = [];
+  let cursor = 0;
+  for (const node of nodes) {
+    const length = inlineLength(node);
+    const nodeStart = cursor;
+    const nodeEnd = nodeStart + length;
+    cursor = nodeEnd;
+    if (nodeEnd <= startAt) continue;
+    if (nodeStart >= endAt) break;
+    const localStart = Math.max(0, startAt - nodeStart);
+    const localEnd = Math.min(length, endAt - nodeStart);
+    if (localEnd <= localStart) continue;
+    switch (node.type) {
+      case "text": {
+        const text = node.text.slice(localStart, localEnd);
+        if (text.length > 0) out.push({ ...node, text });
+        break;
+      }
+      case "group": {
+        const children = sliceInlineNodes(node.children, localStart, localEnd);
+        if (children.length > 0) out.push({ ...node, children });
+        break;
+      }
+      case "br":
+        out.push(node);
+        break;
+      case "image":
+        out.push(node);
+        break;
+      case "ruby":
+        // Ruby is small and usually fits on one line; keep it whole.
+        out.push(node);
+        break;
+    }
+  }
+  return out;
 }
 
 function buildInline(
@@ -1594,7 +1673,13 @@ export interface FlowLayout {
   anchors: Map<string, number>;
   units: BreakUnit[];
   minContentHeight?: number;
+  /** True while an incremental session has not laid out every block yet. */
+  partial?: boolean;
+  /** Fixed-height y buckets indexing `primitives` for scroll virtualization. */
+  scrollBuckets?: Map<number, number[]>;
 }
+
+export const SCROLL_BUCKET_HEIGHT = 400;
 
 function fallbackMeasure(node: TextNode, lineHeight: number): TextMeasure {
   const plain = node.plain;
@@ -1623,15 +1708,87 @@ interface LayoutState {
   units: BreakUnit[];
   anchors: Map<string, number>;
   measured: Map<string, TextMeasure>;
+  /** True for an incremental session: stop at the first text block that has
+      no measurement yet instead of synthesizing approximate lines. */
+  waitForMeasures: boolean;
+  /** Box nodes that carry one or more HTML anchors. */
+  boxAnchorIds: Map<string, string[]>;
+  /** Largest laid-out bottom seen so far, for O(1) partial heights. */
+  maxBottom: number;
+  scrollBuckets: Map<number, number[]>;
+  scrollIndexed: number;
+}
+
+function makeLayoutState(
+  build: FlowBuild,
+  measured: Map<string, TextMeasure>,
+  waitForMeasures: boolean,
+): LayoutState {
+  const boxAnchorIds = new Map<string, string[]>();
+  for (const [anchorId, target] of build.anchors) {
+    if (target.kind !== "box") continue;
+    const list = boxAnchorIds.get(target.nodeId);
+    if (list) list.push(anchorId);
+    else boxAnchorIds.set(target.nodeId, [anchorId]);
+  }
+  return {
+    boxes: new Map(),
+    texts: new Map(),
+    blocks: new Map(),
+    primitives: [],
+    units: [],
+    anchors: new Map(),
+    measured,
+    waitForMeasures,
+    boxAnchorIds,
+    maxBottom: 0,
+    scrollBuckets: new Map(),
+    scrollIndexed: 0,
+  };
+}
+
+function noteBottom(state: LayoutState, y: number, height: number) {
+  const bottom = y + height;
+  if (bottom > state.maxBottom) state.maxBottom = bottom;
+}
+
+function indexScrollPrimitives(state: LayoutState) {
+  for (let index = state.scrollIndexed; index < state.primitives.length; index += 1) {
+    const item = state.primitives[index];
+    const height = Math.max(1, item.height);
+    const first = Math.max(0, Math.floor(item.y / SCROLL_BUCKET_HEIGHT));
+    const last = Math.max(first, Math.floor((item.y + height) / SCROLL_BUCKET_HEIGHT));
+    for (let bucket = first; bucket <= last; bucket += 1) {
+      const list = state.scrollBuckets.get(bucket);
+      if (list) list.push(index);
+      else state.scrollBuckets.set(bucket, [index]);
+    }
+  }
+  state.scrollIndexed = state.primitives.length;
+}
+
+function recordBoxAnchors(state: LayoutState, nodeId: string, y: number) {
+  const ids = state.boxAnchorIds.get(nodeId);
+  if (!ids) return;
+  for (const id of ids) state.anchors.set(id, y);
 }
 
 function lineHeightOf(node: TextNode): number {
   return Math.max(1, node.style.lineHeight || node.style.fontSize * 1.4 || 16);
 }
 
-function measureFor(node: TextNode, measured: Map<string, TextMeasure>): TextMeasure {
-  const result = measured.get(node.id);
-  if (result && result.lines.length > 0) return result;
+function* measureForNode(
+  node: TextNode,
+  state: LayoutState,
+): Generator<string, TextMeasure, void> {
+  const present = state.measured.get(node.id);
+  if (present && present.lines.length > 0) return present;
+  if (!state.waitForMeasures) return fallbackMeasure(node, lineHeightOf(node));
+  // The block is not measured yet: suspend here. The driver resumes this
+  // generator once a result arrives (or falls back on timeout).
+  yield node.id;
+  const after = state.measured.get(node.id);
+  if (after && after.lines.length > 0) return after;
   return fallbackMeasure(node, lineHeightOf(node));
 }
 
@@ -1654,13 +1811,13 @@ interface LayoutCursor {
   blockTop?: number;
 }
 
-function layoutBox(
+function* layoutBox(
   box: BoxNode,
   x: number,
   cursor: LayoutCursor,
   availableWidth: number,
   state: LayoutState,
-): void {
+): Generator<string, void, void> {
   if (box.style.display === "none") return;
   const m = box.metrics;
   // Horizontal placement.
@@ -1703,7 +1860,7 @@ function layoutBox(
       ? attrLength(box.attrs.height, availableWidth, box.style.fontSize)
       : undefined;
   for (const child of box.children) {
-    layoutNode(child, contentX, m.contentWidth, childCursor, state);
+    yield* layoutNode(child, contentX, m.contentWidth, childCursor, state);
   }
   contentHeight = Math.max(0, childCursor.y - contentY);
   let innerHeight = explicitHeight !== undefined
@@ -1725,6 +1882,8 @@ function layoutBox(
     ...(box.hidden ? { opacity: 0 } : {}),
   };
   state.boxes.set(box.id, layoutBox);
+  recordBoxAnchors(state, box.id, layoutBox.y);
+  noteBottom(state, layoutBox.y, layoutBox.height);
   if (hasBoxDecoration(box.style)) state.primitives.push(layoutBox);
 
   // An empty box with height still needs a break unit so pages can place it.
@@ -1747,16 +1906,16 @@ function layoutBox(
   cursor.prevMarginBottom = m.marginBottom;
 }
 
-function layoutNode(
+function* layoutNode(
   node: FlowNode,
   x: number,
   availableWidth: number,
   cursor: LayoutCursor,
   state: LayoutState,
-): void {
+): Generator<string, void, void> {
   switch (node.kind) {
     case "box":
-      layoutBox(node, x, cursor, availableWidth, state);
+      yield* layoutBox(node, x, cursor, availableWidth, state);
       break;
     case "text": {
       const m = node.style.marginTop ? resolveLength(node.style.marginTop, availableWidth) : 0;
@@ -1767,7 +1926,7 @@ function layoutNode(
       // keeping text margins at 0.
       void m;
       void marginBottom;
-      const measure = measureFor(node, state.measured);
+      const measure = yield* measureForNode(node, state);
       const lh = lineHeightOf(node);
       const height = measure.height > 0 ? measure.height : measure.lines.length * lh;
       const y = cursor.y;
@@ -1853,6 +2012,7 @@ function layoutNode(
           state.anchors.set(mark.id, y + (line?.y ?? 0));
         }
       }
+      noteBottom(state, y, height);
       cursor.y = y + height;
       cursor.prevMarginBottom = 0;
       break;
@@ -1882,6 +2042,7 @@ function layoutNode(
       };
       if (hasBoxDecoration(node.style)) {
         state.boxes.set(node.id, box);
+        recordBoxAnchors(state, node.id, box.y);
         state.primitives.push(box);
       }
       const image: LayoutImage = {
@@ -1910,6 +2071,7 @@ function layoutNode(
         ...(node.avoidGroup ? { avoidGroup: node.avoidGroup } : {}),
         label: "image",
       });
+      noteBottom(state, y, drawH);
       cursor.y = y + drawH;
       cursor.prevMarginBottom = m.marginBottom;
       break;
@@ -1941,24 +2103,25 @@ function layoutNode(
         ...(node.avoidGroup ? { avoidGroup: node.avoidGroup } : {}),
         label: "rule",
       });
+      noteBottom(state, y, node.height);
       cursor.y = y + node.height;
       cursor.prevMarginBottom = m.marginBottom;
       break;
     }
     case "table": {
-      layoutTable(node, x, availableWidth, cursor, state);
+      yield* layoutTable(node, x, availableWidth, cursor, state);
       break;
     }
   }
 }
 
-function layoutTable(
+function* layoutTable(
   table: TableNode,
   x: number,
   availableWidth: number,
   cursor: LayoutCursor,
   state: LayoutState,
-): void {
+): Generator<string, void, void> {
   const m = table.metrics;
   const topMargin = Math.max(cursor.prevMarginBottom, m.marginTop);
   const tableX = x + m.marginLeft;
@@ -1978,6 +2141,7 @@ function layoutTable(
     ...(table.hidden ? { opacity: 0 } : {}),
   };
   state.boxes.set(table.id, tableBox);
+  recordBoxAnchors(state, table.id, tableBox.y);
   if (hasBoxDecoration(table.style)) state.primitives.push(tableBox);
   for (const row of table.rows) {
     row.y = y;
@@ -2006,7 +2170,7 @@ function layoutTable(
         blockTop: y,
       };
       for (const child of cellNode.children) {
-        layoutNode(child, cellContentX, cm.contentWidth, childCursor, state);
+        yield* layoutNode(child, cellContentX, cm.contentWidth, childCursor, state);
       }
       const contentHeight = Math.max(0, childCursor.y - cellContentY);
       const cellHeight = Math.max(
@@ -2023,6 +2187,7 @@ function layoutTable(
         ...(cellNode.hidden ? { opacity: 0 } : {}),
       };
       state.boxes.set(cellNode.id, box);
+      recordBoxAnchors(state, cellNode.id, box.y);
       if (hasBoxDecoration(cellNode.style)) state.primitives.push(box);
       // Anchor for cell id.
       rowHeight = Math.max(rowHeight, cellHeight);
@@ -2056,6 +2221,7 @@ function layoutTable(
   );
   table.height = tableHeight;
   tableBox.height = tableHeight;
+  noteBottom(state, tableY, tableHeight);
   cursor.y = tableY + tableHeight;
   cursor.prevMarginBottom = m.marginBottom;
 }
@@ -2085,26 +2251,31 @@ export function computeFlowLayout(
   measured: Map<string, TextMeasure>,
   settings: ReaderSettings,
 ): FlowLayout {
-  const state: LayoutState = {
-    boxes: new Map(),
-    texts: new Map(),
-    blocks: new Map(),
-    primitives: [],
-    units: [],
-    anchors: new Map(),
-    measured,
-  };
+  void settings;
+  const state = makeLayoutState(build, measured, false);
   const cursor: LayoutCursor = { y: 0, prevMarginBottom: 0 };
-  layoutNode(build.root, 0, build.width, cursor, state);
-  const height = Math.max(1, cursor.y);
-  // Resolve box anchors from state.boxes.
+  const generator = layoutNode(build.root, 0, build.width, cursor, state);
+  while (!generator.next().done) {
+    // `waitForMeasures` is false, so this generator never suspends.
+  }
+  return finishLayout(build, state);
+}
+
+function finishLayout(build: FlowBuild, state: LayoutState): FlowLayout {
+  const rootBox = state.boxes.get(build.root.id);
+  const height = Math.max(1, rootBox ? rootBox.y + rootBox.height : 1);
+  // Resolve box anchors; incremental layout resolves them as boxes finish,
+  // but redo here for parity with the synchronous path.
   for (const [id, target] of build.anchors) {
     if (target.kind === "box") {
       const box = state.boxes.get(target.nodeId);
       if (box) state.anchors.set(id, box.y);
     }
   }
-  state.units.sort((a, b) => a.y - b.y || (a.kind === "line" ? 0 : 1) - (b.kind === "line" ? 0 : 1));
+  state.units.sort(
+    (a, b) => a.y - b.y || (a.kind === "line" ? 0 : 1) - (b.kind === "line" ? 0 : 1),
+  );
+  indexScrollPrimitives(state);
   return {
     width: build.width,
     height,
@@ -2114,6 +2285,125 @@ export function computeFlowLayout(
     blocks: state.blocks,
     anchors: state.anchors,
     units: state.units,
+    scrollBuckets: state.scrollBuckets,
+  };
+}
+
+/**
+ * A block-by-block layout session. Text blocks are laid out in document
+ * order exactly once: `step()` runs until the next block whose measurement
+ * has not arrived, so each new measurement advances the frontier by only the
+ * newly available blocks (O(current block)) instead of rebuilding the whole
+ * chapter. `snapshot()` exposes the laid-out prefix for progressive render;
+ * `finish()` falls back for missing blocks on timeout.
+ */
+export interface FlowLayoutSession {
+  setMeasure(id: string, result: TextMeasure): void;
+  /** Lay out as many contiguous measured blocks as possible. */
+  step(): boolean;
+  /** Current laid-out prefix (cached until something changes). */
+  snapshot(): FlowLayout;
+  /** Finish with fallback metrics for anything still missing. */
+  finish(): FlowLayout;
+  complete(): boolean;
+  waitingFor(): string | null;
+}
+
+export function createFlowLayoutSession(
+  build: FlowBuild,
+  settings: ReaderSettings,
+): FlowLayoutSession {
+  void settings;
+  const state = makeLayoutState(build, new Map(), true);
+  const cursor: LayoutCursor = { y: 0, prevMarginBottom: 0 };
+  const generator = layoutNode(build.root, 0, build.width, cursor, state);
+  let started = false;
+  let done = false;
+  let waiting: string | null = null;
+  let dirty = true;
+  let last: FlowLayout | null = null;
+
+  function finalize() {
+    for (const [id, target] of build.anchors) {
+      if (target.kind === "box") {
+        const box = state.boxes.get(target.nodeId);
+        if (box) state.anchors.set(id, box.y);
+      }
+    }
+    state.units.sort(
+      (a, b) => a.y - b.y || (a.kind === "line" ? 0 : 1) - (b.kind === "line" ? 0 : 1),
+    );
+    dirty = true;
+  }
+
+  function partialHeight(): number {
+    if (done) {
+      const rootBox = state.boxes.get(build.root.id);
+      return Math.max(1, rootBox ? rootBox.y + rootBox.height : 1);
+    }
+    return Math.max(1, state.maxBottom);
+  }
+
+  function step(): boolean {
+    if (done) return false;
+    if (started) {
+      if (waiting === null || !state.measured.has(waiting)) return false;
+    }
+    started = true;
+    const result = generator.next();
+    dirty = true;
+    if (result.done) {
+      done = true;
+      waiting = null;
+      finalize();
+    } else {
+      waiting = String(result.value);
+    }
+    return true;
+  }
+
+  return {
+    setMeasure(id, result) {
+      state.measured.set(id, result);
+    },
+    step,
+    snapshot() {
+      if (!dirty && last) return last;
+      const partial = !done;
+      if (done) finalize();
+      indexScrollPrimitives(state);
+      const layout: FlowLayout = {
+        width: build.width,
+        height: partialHeight(),
+        primitives: state.primitives,
+        boxes: state.boxes,
+        texts: state.texts,
+        blocks: state.blocks,
+        anchors: state.anchors,
+        units: state.units,
+        scrollBuckets: state.scrollBuckets,
+        ...(partial ? { partial: true } : {}),
+      };
+      dirty = false;
+      last = layout;
+      return layout;
+    },
+    finish() {
+      while (!done) {
+        const result = generator.next();
+        dirty = true;
+        if (result.done) {
+          done = true;
+          waiting = null;
+          finalize();
+        } else {
+          waiting = String(result.value);
+        }
+      }
+      return this.snapshot();
+    },
+    complete: () => done,
+    waitingFor: () => waiting,
   };
 }
 
@@ -2121,13 +2411,15 @@ export function computeFlowLayout(
 // Pagination over the continuous flow
 
 export interface PagePlan {
-  /** Top of the content flow shown by this page. */
+  /** Top of the first break unit on this page. */
   start: number;
+  /** Bottom of the last break unit on this page. */
+  end: number;
   /** Page text-area height (the visual clip). */
   height: number;
-  /** Index of the first break unit on this page. */
+  /** Index of the first break unit on this page (into `FlowLayout.units`). */
   firstUnit: number;
-  /** Index one past the last unit on this page. */
+  /** Index one past the last unit on this page (into `FlowLayout.units`). */
   endUnit: number;
 }
 
@@ -2140,12 +2432,19 @@ export function paginateFlow(
 ): PagePlan[] {
   const height = Math.max(1, pageHeight);
   const units = layout.units.filter((unit) => unit.height > 0.001);
-  if (units.length === 0) return [{ start: 0, height, firstUnit: 0, endUnit: 0 }];
+  if (units.length === 0) return [{ start: 0, end: 0, height, firstUnit: 0, endUnit: 0 }];
+  const sourceIndexes: number[] = [];
+  for (let at = 0; at < layout.units.length; at += 1) {
+    if (layout.units[at].height > 0.001) sourceIndexes.push(at);
+  }
   const pages: PagePlan[] = [];
   let index = 0;
   while (index < units.length) {
     const first = units[index];
-    const start = Math.min(first.y, first.startHint);
+    // Start exactly at the first unit's top. `startHint` points at a block's
+    // outer box, which can be above its text line; using it would let a page
+    // window overlap the previous page.
+    const start = first.y;
     const limit = start + height;
     let end = index;
     // Include all units that fit, plus empty trailing units at the same y.
@@ -2256,26 +2555,36 @@ export function paginateFlow(
       }
     }
     const firstUnit = units[index];
-    const pageStart = Math.min(firstUnit.y, firstUnit.startHint);
-    pages.push({ start: pageStart, height, firstUnit: index, endUnit: end });
+    const lastUnit = units[end - 1];
+    const firstSource = sourceIndexes[index] ?? 0;
+    const endSource = end < sourceIndexes.length ? sourceIndexes[end] : layout.units.length;
+    pages.push({
+      start: firstUnit.y,
+      end: lastUnit ? lastUnit.y + lastUnit.height : firstUnit.y,
+      height,
+      firstUnit: firstSource,
+      endUnit: endSource,
+    });
     index = end;
   }
   return pages;
 }
 
-/** The page holding a flow y coordinate. */
+/** The page holding a flow y coordinate. Maps a line's top or an anchor box
+    top to the page whose content interval contains it (falling into the
+    following page when the coordinate sits in the gap between pages). */
 export function pageIndexAtY(pages: readonly PagePlan[], y: number): number {
   if (pages.length === 0) return 0;
   let lo = 0;
   let hi = pages.length - 1;
-  let result = 0;
+  let result = pages.length - 1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    if (pages[mid].start <= y + 0.5) {
+    if (pages[mid].end > y + 0.5) {
       result = mid;
-      lo = mid + 1;
-    } else {
       hi = mid - 1;
+    } else {
+      lo = mid + 1;
     }
   }
   return result;

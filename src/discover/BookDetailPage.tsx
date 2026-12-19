@@ -1,7 +1,7 @@
 // A source book's detail page: fixed info, an independently scrolling chapter
 // list, and adding the book to the shelf.
 
-import { effect, Image, List, safeAreaInsets, signal, Text, token, View, type Accessor } from "nsh";
+import { effect, List, safeAreaInsets, signal, Text, token, View, type Accessor } from "nsh";
 import { readFile, unlink } from "fs/promises";
 import checkIcon from "../icons/check.svg";
 import globeIcon from "../icons/globe.svg";
@@ -12,10 +12,10 @@ import { fetchSourceDetail } from "../legado/search";
 import { loadSources } from "../legado/sources";
 import type { SourceDetail, SourceDownloadOption, SourceSearchHit } from "../legado/types";
 import { DuplicateBookError, importBook, saveOnlineBook } from "../store";
-import { COVER_SHADOW, coverColor, messageOf } from "../theme";
+import { messageOf } from "../theme";
 import { htmlSummary } from "../text";
 import type { BookMeta } from "../types";
-import { CoverFallback } from "../ui/CoverFallback";
+import { BookCover } from "../ui/BookCover";
 import { IconButton } from "../ui/IconButton";
 import { glassSurface } from "../ui/surface";
 import { Page } from "../ui/Page";
@@ -203,38 +203,14 @@ export function BookDetailPage(props: {
           <If when={detail()}>
             <View class="gap-2">
               <View class="flex-row gap-3">
-                <View style={{ width: 68, height: 92, borderRadius: 8, boxShadow: COVER_SHADOW }}>
-                  <If
-                    when={detail()?.book.coverUrl ?? props.hit.coverUrl ?? undefined}
-                    else={
-                      <View
-                        class="items-center justify-center overflow-hidden"
-                        style={{
-                          width: "100%",
-                          height: "100%",
-                          borderRadius: 8,
-                          backgroundColor: coverColor(
-                            detail()?.book.name || props.hit.name || "书",
-                          ),
-                        }}
-                      >
-                        <CoverFallback
-                          title={detail()?.book.name || props.hit.name || "书"}
-                          titleSize={10}
-                          pad={6}
-                        />
-                      </View>
-                    }
-                  >
-                    {(src) => (
-                      <Image
-                        src={src()}
-                        fadeDuration={0}
-                        style={{ width: "100%", height: "100%", borderRadius: 8, objectFit: "cover" }}
-                      />
-                    )}
-                  </If>
-                </View>
+                <BookCover
+                  title={detail()?.book.name || props.hit.name || "书"}
+                  src={detail()?.book.coverUrl ?? props.hit.coverUrl ?? undefined}
+                  width={68}
+                  height={92}
+                  titleSize={10}
+                  pad={6}
+                />
                 <View class="flex-1 gap-1">
                   <Text class="text-sm text-muted-foreground">
                     {detail()?.book.author || props.hit.author || "佚名"}

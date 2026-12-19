@@ -14,7 +14,10 @@ import {
   type LayoutPrimitive,
   type LayoutText,
   type MeasureRequest,
+  type PagePlan,
   type TextMeasure,
+  SCROLL_BUCKET_HEIGHT,
+  sliceInlineNodes,
 } from "./flowlayout";
 import type { Palette } from "./theme";
 import type { ComputedStyle } from "./docstyle";
@@ -363,34 +366,134 @@ function maxIndent(value: ComputedStyle["textIndent"], width: number): number {
   return Math.max(0, px);
 }
 
-/** Visible primitives intersecting a flow window. */
-export function primitivesInWindow(
-  layout: FlowLayout,
-  top: number,
-  height: number,
-): LayoutPrimitive[] {
-  const bottom = top + height;
-  return layout.primitives.filter((item) => {
-    const y = item.kind === "text" ? item.y : item.y;
-    const h = item.kind === "text" ? Math.max(1, item.height) : item.height;
-    return y + h >= top - 1 && y <= bottom + 1;
-  });
+interface PageTextFragment {
+  text: LayoutText;
+  startLine: number;
+  endLine: number;
+}
+
+function textFragmentsForPage(layout: FlowLayout, page: PagePlan): PageTextFragment[] {
+  const spans = new Map<string, { start: number; end: number }>();
+  const last = Math.min(page.endUnit, layout.units.length);
+  for (let index = Math.max(0, page.firstUnit); index < last; index += 1) {
+    const unit = layout.units[index];
+    if (unit.kind !== "line" || !unit.blockId || unit.lineIndex === undefined) continue;
+    const span = spans.get(unit.blockId);
+    if (!span) {
+      spans.set(unit.blockId, { start: unit.lineIndex, end: unit.lineIndex + 1 });
+    } else {
+      if (unit.lineIndex < span.start) span.start = unit.lineIndex;
+      if (unit.lineIndex + 1 > span.end) span.end = unit.lineIndex + 1;
+    }
+  }
+  const fragments: PageTextFragment[] = [];
+  for (const [id, span] of spans) {
+    const text = layout.texts.get(id);
+    if (!text || text.lines.length === 0) continue;
+    const startLine = Math.max(0, Math.min(span.start, text.lines.length - 1));
+    const endLine = Math.max(startLine + 1, Math.min(span.end, text.lines.length));
+    fragments.push({ text, startLine, endLine });
+  }
+  fragments.sort((a, b) => a.text.y - b.text.y || a.startLine - b.startLine);
+  return fragments;
+}
+
+function fragmentContent(
+  text: LayoutText,
+  startLine: number,
+  endLine: number,
+): InlineNode[] {
+  const first = text.ranges?.[startLine];
+  const last = text.ranges?.[endLine - 1];
+  if (first && last) {
+    return sliceInlineNodes(text.node.nodes, first.start, last.end);
+  }
+  const plain = text.lines
+    .slice(startLine, endLine)
+    .map((line) => line.text)
+    .join("");
+  return plain.length > 0 ? [{ type: "text", text: plain, style: text.style }] : [];
+}
+
+function PageTextView(props: {
+  fragment: PageTextFragment;
+  pageStart: number;
+  palette: Palette;
+  handlers: InlineHandlers;
+}) {
+  const { text, startLine, endLine } = props.fragment;
+  const line = text.lines[startLine];
+  const top = text.y + (line?.y ?? 0) - props.pageStart;
+  const rootStyle = toTextStyle(
+    text.style,
+    props.palette,
+    startLine === 0 ? maxIndent(text.style.textIndent, text.width) : 0,
+  );
+  if (text.hidden) rootStyle.visibility = "hidden";
+  const content = fragmentContent(text, startLine, endLine);
+  const marker = startLine === 0 ? text.marker : undefined;
+  return (
+    <>
+      {marker ? (
+        <Text
+          allowFontScaling={false}
+          style={{
+            position: "absolute",
+            left: marker.x,
+            top: marker.y - props.pageStart,
+            width: marker.width,
+            textAlign: "right",
+            fontSize: marker.style.fontSize,
+            lineHeight: marker.style.lineHeight,
+            color: marker.style.color || props.palette.foreground,
+            visibility: text.hidden ? "hidden" : "visible",
+          }}
+        >
+          {marker.text}
+        </Text>
+      ) : null}
+      <Text
+        style={{
+          ...rootStyle,
+          position: "absolute",
+          left: text.x,
+          top,
+          width: text.width,
+        }}
+      >
+        {renderInline(content, props.palette, props.handlers)}
+      </Text>
+    </>
+  );
 }
 
 /**
- * Renders a window of a laid out chapter. `offset` is the flow y shown at
- * the top of the view. In scroll mode offset is 0 and the View is tall as the
- * chapter; in paged mode it is the page's start and the view clips its height.
+ * Renders one page: only the break units assigned to it by pagination, not a
+ * full-height clip of every primitive intersecting the page window. Text
+ * blocks are sliced at their measured line boundaries, so a line never leaks
+ * from one page into the next.
  */
+function indexKey(item: LayoutPrimitive): string {
+  if (item.kind === "box") return item.style.display + Math.round(item.width);
+  return item.kind;
+}
+
 export function FlowLayer(props: {
   layout: FlowLayout;
-  offset: number;
+  page: PagePlan;
   height: number;
   clip: boolean;
   palette: Palette;
   handlers: InlineHandlers;
 }) {
-  const items = primitivesInWindow(props.layout, props.offset, props.height);
+  const page = props.page;
+  const pageStart = page.start;
+  const pageEnd = Math.max(pageStart, page.end);
+  const fragments = textFragmentsForPage(props.layout, page);
+  const items = props.layout.primitives.filter((item) => {
+    if (item.kind === "text") return false;
+    return item.y < pageEnd && item.y + Math.max(1, item.height) > pageStart;
+  });
   return (
     <View
       style={{
@@ -400,11 +503,29 @@ export function FlowLayer(props: {
         overflow: props.clip ? "hidden" : "visible",
       }}
     >
-      <Each of={items} key={(item) => `${item.kind}:${item.kind === "text" ? item.id : item.kind === "image" ? item.id : `${Math.round(item.x)}:${Math.round(item.y)}:${Math.round(item.height)}:${indexKey(item)}`}`}>
+      <Each
+        of={items}
+        key={(item) =>
+          `${item.kind}:${item.kind === "image" ? item.id : `${Math.round(item.x)}:${Math.round(item.y)}:${Math.round(item.height)}:${indexKey(item)}`}`
+        }
+      >
         {(item) => (
           <PrimitiveView
             primitive={item()}
-            offset={props.offset}
+            offset={pageStart}
+            palette={props.palette}
+            handlers={props.handlers}
+          />
+        )}
+      </Each>
+      <Each
+        of={fragments}
+        key={(fragment) => `${fragment.text.id}:${fragment.startLine}:${fragment.endLine}`}
+      >
+        {(fragment) => (
+          <PageTextView
+            fragment={fragment()}
+            pageStart={pageStart}
             palette={props.palette}
             handlers={props.handlers}
           />
@@ -414,20 +535,75 @@ export function FlowLayer(props: {
   );
 }
 
-function indexKey(item: LayoutPrimitive): string {
-  if (item.kind === "box") return item.style.display + Math.round(item.width);
-  return item.kind;
+const scrollBucketCache = new WeakMap<readonly LayoutPrimitive[], Map<number, number[]>>();
+
+function scrollBuckets(primitives: readonly LayoutPrimitive[]): Map<number, number[]> {
+  const cached = scrollBucketCache.get(primitives);
+  if (cached) return cached;
+  const buckets = new Map<number, number[]>();
+  for (let index = 0; index < primitives.length; index += 1) {
+    const item = primitives[index];
+    const height = Math.max(1, item.height);
+    const first = Math.max(0, Math.floor(item.y / SCROLL_BUCKET_HEIGHT));
+    const last = Math.max(first, Math.floor((item.y + height) / SCROLL_BUCKET_HEIGHT));
+    for (let bucket = first; bucket <= last; bucket += 1) {
+      const list = buckets.get(bucket);
+      if (list) list.push(index);
+      else buckets.set(bucket, [index]);
+    }
+  }
+  scrollBucketCache.set(primitives, buckets);
+  return buckets;
 }
 
-/** Full chapter flow for seamless scrolling. */
+/** Primitives intersecting a row-local y window, in original draw order.
+    A FlowLayout carries its incrementally built buckets; a bare primitive
+    array gets a cached index instead. */
+export function primitivesInRange(
+  source: FlowLayout | readonly LayoutPrimitive[],
+  top: number,
+  bottom: number,
+): LayoutPrimitive[] {
+  const isLayout = !Array.isArray(source);
+  const layout = isLayout ? (source as FlowLayout) : null;
+  const primitives = layout ? layout.primitives : (source as readonly LayoutPrimitive[]);
+  if (primitives.length === 0 || bottom <= top) return [];
+  const buckets = layout?.scrollBuckets ?? scrollBuckets(primitives);
+  const first = Math.max(0, Math.floor(top / SCROLL_BUCKET_HEIGHT));
+  const last = Math.floor(bottom / SCROLL_BUCKET_HEIGHT);
+  const found = new Set<number>();
+  for (let bucket = first; bucket <= last; bucket += 1) {
+    const list = buckets.get(bucket);
+    if (!list) continue;
+    for (const index of list) {
+      const item = primitives[index];
+      if (!item) continue;
+      const height = Math.max(1, item.height);
+      if (item.y < bottom && item.y + height > top) found.add(index);
+    }
+  }
+  return [...found]
+    .sort((a, b) => a - b)
+    .map((index) => primitives[index]);
+}
+
+/** Full chapter flow for seamless scrolling; can render a visible subset. */
 export function FlowScrollView(props: {
   layout: FlowLayout;
+  items?: LayoutPrimitive[] | null;
   palette: Palette;
   handlers: InlineHandlers;
 }) {
   return (
     <View style={{ position: "relative", width: props.layout.width, height: props.layout.height }}>
-      <Each of={props.layout.primitives} key={(item, index) => `${index}:${item.kind}:${item.kind === "text" || item.kind === "image" ? item.id : `${Math.round(item.x)}:${Math.round(item.y)}`}`}>
+      <Each
+        of={props.items ?? props.layout.primitives}
+        key={(item) =>
+          item.kind === "text" || item.kind === "image"
+            ? `${item.kind}:${item.id}`
+            : `${item.kind}:${Math.round(item.x)}:${Math.round(item.y)}:${Math.round(item.height)}:${item.style.display}:${Math.round(item.width)}`
+        }
+      >
         {(item) => (
           <PrimitiveView
             primitive={item()}

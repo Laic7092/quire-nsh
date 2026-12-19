@@ -1,13 +1,13 @@
 // Editing a shelf book's title, author and cover. The sheet opens with the
 // book's current values and only writes them back when saved.
 
-import { effect, Image, Picker, signal, Text, token, View, type Accessor } from "nsh";
+import { effect, Picker, signal, Text, token, View, type Accessor } from "nsh";
 import checkIcon from "./icons/check.svg";
 import { loadCover, type BookMetadataEdit } from "./store";
-import { COVER_SHADOW, coverColor, messageOf } from "./theme";
+import { messageOf } from "./theme";
 import { toBase64 } from "./text";
 import type { BookMeta } from "./types";
-import { CoverFallback } from "./ui/CoverFallback";
+import { BookCover } from "./ui/BookCover";
 import { Field } from "./ui/Field";
 import { IconButton } from "./ui/IconButton";
 import { Sheet } from "./ui/Sheet";
@@ -126,38 +126,15 @@ export function BookEditSheet(props: {
     >
       <View testID="book-edit-sheet" class="gap-4 p-4" onPress={() => {}}>
         <View class="flex-row gap-4">
-          <View style={{ width: 84, height: 116, borderRadius: 8, boxShadow: COVER_SHADOW }}>
-            <If
-              when={preview() ?? undefined}
-              else={
-                <View
-                  class="items-center justify-center overflow-hidden"
-                  style={{
-                    width: "100%",
-                    height: "100%",
-                    borderRadius: 8,
-                    backgroundColor: coverColor(shownTitle()),
-                  }}
-                >
-                  <CoverFallback title={shownTitle()} titleSize={11} pad={6} />
-                </View>
-              }
-            >
-              {(src) => (
-                <Image
-                  testID="book-edit-cover-preview"
-                  src={src()}
-                  fadeDuration={0}
-                  style={{
-                    width: "100%",
-                    height: "100%",
-                    borderRadius: 8,
-                    objectFit: "cover",
-                  }}
-                />
-              )}
-            </If>
-          </View>
+          <BookCover
+            title={shownTitle()}
+            src={preview() ?? undefined}
+            width={84}
+            height={116}
+            titleSize={11}
+            pad={6}
+            imageTestID="book-edit-cover-preview"
+          />
           <View class="flex-1 justify-center gap-2">
             <TextButton
               testID="book-edit-cover-pick"

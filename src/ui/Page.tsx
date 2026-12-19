@@ -79,10 +79,8 @@ export function Page(props: {
           </View>
         )
         : undefined;
-  const nativeHeaderItems = isIOS() && (props.iosHeaderItems?.length ?? 0) > 0;
-  const ios = nativeHeaderItems
-    ? { headerRightItems: props.iosHeaderItems }
-    : undefined;
+  const hasNativeHeaderItems = () =>
+    isIOS() && (props.iosHeaderItems?.length ?? 0) > 0;
   return (
     <NavPage
       title={props.title}
@@ -91,8 +89,8 @@ export function Page(props: {
       headerVisible={props.headerVisible ?? true}
       headerShadowVisible={false}
       animation={props.animation}
-      ios={ios}
-      headerRight={mobile && !nativeHeaderItems ? props.actions : undefined}
+      ios={hasNativeHeaderItems() ? { headerRightItems: props.iosHeaderItems } : undefined}
+      headerRight={mobile && !hasNativeHeaderItems() ? props.actions : undefined}
       header={header}
       onDismiss={props.onDismiss}
       statusBar={props.statusBar}
