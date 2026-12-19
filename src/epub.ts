@@ -3,10 +3,11 @@
 // NCX, and each chapter's XHTML with its images kept as references.
 
 import { ZipFile, loadInflate } from "./zip";
-import { attr, escapeAttr, htmlToText, resolvePath } from "./text";
-import { cssImports } from "./css";
+import { attr, escapeAttr, htmlToText, resolvePath, toBase64 } from "./text";
+import { cssImports, parseFontFaces } from "./css";
 import { parseChapter, renderChapter } from "./htmlcss";
-import type { BookContent, BookImage, Chapter, TocEntry } from "./types";
+import { packChapterCss } from "./chaptercss";
+import type { BookContent, BookFont, BookImage, Chapter, TocEntry } from "./types";
 
 interface ManifestItem {
   id: string;
@@ -28,10 +29,16 @@ const IMAGE_MIME: Record<string, string> = {
   gif: "image/gif",
   webp: "image/webp",
   bmp: "image/bmp",
+  svg: "image/svg+xml",
+  avif: "image/avif",
 };
 
-const MAX_IMAGE_BYTES = 1_500_000;
-const MAX_COVER_BYTES = 900_000;
+const FONT_MIME: Record<string, string> = {
+  ttf: "font/ttf",
+  otf: "font/otf",
+  woff: "font/woff",
+  woff2: "font/woff2",
+};
 
 export async function parseEpub(bytes: Uint8Array, fallbackTitle: string): Promise<BookContent> {
   const zip = new ZipFile(bytes, await loadInflate());
@@ -85,8 +92,10 @@ export async function parseEpub(bytes: Uint8Array, fallbackTitle: string): Promi
   const indexByPath = new Map<string, number>();
   const imageKeys = new Map<string, string>();
   const images: BookImage[] = [];
-  const budget = { left: 6_000_000 };
-  const cover = await readCover(opf, manifest, zip, imageKeys, images, budget);
+  const fonts: BookFont[] = [];
+  const fontKeys = new Set<string>();
+  const imageDimsByKey = new Map<string, { width: number; height: number }>();
+  const cover = await readCover(opf, manifest, zip, imageKeys, images);
   const cssCache = new Map<string, string | null>();
   for (const item of spine) {
     const raw = await zip.readText(item.path);
@@ -96,23 +105,28 @@ export async function parseEpub(bytes: Uint8Array, fallbackTitle: string): Promi
     const seen = new Set<string>();
     for (const source of parsed.sources) {
       if (source.kind === "inline") {
-        await loadCssSheet(source.text, item.path, zip, sheets, seen, 0, cssCache);
+        await loadCssSheet(source.text, item.path, zip, sheets, seen, 0, cssCache, fonts, fontKeys);
       } else {
         const path = resolvePath(item.path, source.href);
         if (seen.has(path)) continue;
         seen.add(path);
         const css = await readCss(path, zip, cssCache);
         if (css !== null) {
-          await loadCssSheet(css, path, zip, sheets, seen, 0, cssCache);
+          await loadCssSheet(css, path, zip, sheets, seen, 0, cssCache, fonts, fontKeys);
         }
       }
     }
-    const body = renderChapter(parsed, sheets);
-    const plain = htmlToText(body).replace(/\s+/g, "");
-    const hasImage = /<img\b/i.test(body);
+    const legacyBody = renderChapter(parsed, sheets);
+    const plain = htmlToText(legacyBody).replace(/\s+/g, "");
+    const hasImage = /<img\b/i.test(legacyBody);
     if (plain.length === 0 && !hasImage) continue;
-    const html = await rewriteImages(body, item.path, zip, imageKeys, images, budget);
-    const title_ = titlesByPath.get(item.path) || firstHeading(html) || `第 ${chapters.length + 1} 章`;
+    // Store the chapter with its source markup and stylesheets preserved so
+    // the reader's own layout engine can apply the full CSS box model.
+    const cleaned = stripChapterHead(raw);
+    const prepared = inlineSvgs(cleaned);
+    const rewritten = await rewriteImages(prepared, item.path, zip, imageKeys, images, imageDimsByKey);
+    const html = packChapterCss(rewritten, sheets);
+    const title_ = titlesByPath.get(item.path) || firstHeading(legacyBody) || firstHeading(html) || `第 ${chapters.length + 1} 章`;
     indexByPath.set(item.path, chapters.length);
     chapters.push({ title: title_, html, src: item.path });
   }
@@ -122,15 +136,26 @@ export async function parseEpub(bytes: Uint8Array, fallbackTitle: string): Promi
   for (const pair of rawToc) {
     const index = indexByPath.get(stripFragment(pair.href));
     if (index === undefined) continue;
+    const hash = pair.href.indexOf("#");
+    const anchor = hash >= 0 ? decodeURIComponent(pair.href.slice(hash + 1)) : "";
     const last = toc[toc.length - 1];
-    if (last && last.chapter === index) continue;
-    toc.push({ title: pair.title, chapter: index });
+    if (last && last.chapter === index && !anchor) continue;
+    toc.push({ title: pair.title, chapter: index, ...(anchor ? { anchor } : {}) });
   }
   if (toc.length === 0) {
     chapters.forEach((chapter, index) => toc.push({ title: chapter.title, chapter: index }));
   }
 
-  return { title, author, format: "epub", chapters, toc, images, ...(cover ? { cover } : {}) };
+  return {
+    title,
+    author,
+    format: "epub",
+    chapters,
+    toc,
+    images,
+    ...(cover ? { cover } : {}),
+    ...(fonts.length > 0 ? { fonts } : {}),
+  };
 }
 
 /** The cover the package names (EPUB 3's `cover-image`, EPUB 2's meta), or one named like one. */
@@ -140,7 +165,6 @@ async function readCover(
   zip: ZipFile,
   keys: Map<string, string>,
   images: BookImage[],
-  budget: { left: number },
 ): Promise<BookImage | undefined> {
   const metaTag = opf.match(/<meta\b[^>]*\bname\s*=\s*["']cover["'][^>]*>/i);
   const metaId = metaTag ? attr(metaTag[0], "content") : null;
@@ -151,17 +175,14 @@ async function readCover(
     candidates.find((candidate) => candidate.properties.split(/\s+/).includes("cover-image")) ??
     candidates.find((candidate) => /^cover(-image)?$/i.test(candidate.id)) ??
     candidates.find((candidate) => /(^|\/)cover\.(jpe?g|png|gif|webp|bmp)$/i.test(candidate.path));
-  if (!item || budget.left <= 0) return undefined;
+  if (!item) return undefined;
   const mime = mimeOf(item.path) ?? item.mediaType;
   if (!mime.startsWith("image/")) return undefined;
   const bytes = await zip.read(item.path);
-  if (!bytes || bytes.length === 0 || bytes.length > MAX_COVER_BYTES || bytes.length > budget.left) {
-    return undefined;
-  }
+  if (!bytes || bytes.length === 0) return undefined;
   const cover: BookImage = { key: imageKey(item.path), mime, data: bytes };
   keys.set(item.path, cover.key);
   images.push(cover);
-  budget.left -= bytes.length;
   return cover;
 }
 
@@ -279,6 +300,8 @@ async function loadCssSheet(
   seen: Set<string>,
   depth: number,
   cache: Map<string, string | null>,
+  fonts?: BookFont[],
+  fontKeys?: Set<string>,
 ) {
   if (depth > 8) return;
   for (const href of cssImports(css)) {
@@ -287,10 +310,168 @@ async function loadCssSheet(
     seen.add(path);
     const imported = await readCss(path, zip, cache);
     if (imported !== null) {
-      await loadCssSheet(imported, path, zip, sheets, seen, depth + 1, cache);
+      await loadCssSheet(imported, path, zip, sheets, seen, depth + 1, cache, fonts, fontKeys);
+    }
+  }
+  if (fonts && fontKeys) {
+    for (const face of parseFontFaces(css)) {
+      for (const source of face.srcs) {
+        const path = resolvePath(base, source.url);
+        if (fontKeys.has(path)) break;
+        const bytes = await zip.read(path);
+        if (!bytes || bytes.length === 0) continue;
+        const mime = fontMimeOf(path, source.format);
+        if (!mime) continue;
+        fontKeys.add(path);
+        fonts.push({
+          key: fontKey(path),
+          mime,
+          family: face.family,
+          weight: face.weight,
+          style: face.style,
+          data: bytes,
+        });
+        break;
+      }
     }
   }
   sheets.push(css);
+}
+
+function fontMimeOf(path: string, format?: string): string | null {
+  const extension = (path.split(".").pop() ?? "").toLowerCase();
+  if (FONT_MIME[extension]) return FONT_MIME[extension];
+  if (format === "woff2") return "font/woff2";
+  if (format === "woff") return "font/woff";
+  if (format === "opentype") return "font/otf";
+  if (format === "truetype") return "font/ttf";
+  return null;
+}
+
+function fontKey(path: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < path.length; i++) hash = Math.imul(hash ^ path.charCodeAt(i), 16777619);
+  const extension = (path.split(".").pop() ?? "font").toLowerCase();
+  return `${(hash >>> 0).toString(36)}-${path.length}.${extension}`;
+}
+
+/** Removes scripts/styles/stylesheet links from the stored chapter markup. */
+function stripChapterHead(xhtml: string): string {
+  return xhtml
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "")
+    .replace(/<script\b[^>]*\/>/gi, "")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, "")
+    .replace(/<link\b[^>]*\brel\s*=\s*["'][^"']*\bstylesheet\b[^"']*["'][^>]*>/gi, "");
+}
+
+/** Turns inline <svg> drawings into image data URLs the native Image can show. */
+function inlineSvgs(html: string): string {
+  if (!/<svg\b/i.test(html)) return html;
+  return html.replace(/<svg\b[\s\S]*?<\/svg\s*>/gi, (svg) => {
+    const source = svg.includes("xmlns")
+      ? svg
+      : svg.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+    try {
+      const bytes = new TextEncoder().encode(source);
+      const dims = svgDimensions(source);
+      const size = dims ? ` width="${dims.width}" height="${dims.height}"` : "";
+      return `<img src="data:image/svg+xml;base64,${toBase64(bytes)}" alt=""${size}>`;
+    } catch {
+      return "";
+    }
+  });
+}
+
+function svgDimensions(svg: string): { width: number; height: number } | null {
+  const open = svg.match(/<svg\b[^>]*>/i);
+  if (!open) return null;
+  const widthAttr = attr(open[0], "width");
+  const heightAttr = attr(open[0], "height");
+  const viewBox = attr(open[0], "viewBox");
+  const num = (value: string | null) => {
+    if (!value) return null;
+    const match = value.match(/^\s*([+-]?\d*\.?\d+)(px|pt)?\s*$/i);
+    if (!match) return null;
+    const n = Number(match[1]);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+  let width = num(widthAttr);
+  let height = num(heightAttr);
+  if ((!width || !height) && viewBox) {
+    const parts = viewBox.trim().split(/[\s,]+/).map(Number);
+    if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+      if (!width && !height) {
+        width = parts[2];
+        height = parts[3];
+      } else if (!width && height) width = height * (parts[2] / parts[3]);
+      else if (width && !height) height = width * (parts[3] / parts[2]);
+    }
+  }
+  return width && height ? { width: Math.round(width), height: Math.round(height) } : null;
+}
+
+function imageDimensions(bytes: Uint8Array, mime: string): { width: number; height: number } | null {
+  const m = mime.toLowerCase();
+  if (m === "image/png" && bytes.length >= 24) {
+    const width = readU32(bytes, 16);
+    const height = readU32(bytes, 20);
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+  if (m === "image/gif" && bytes.length >= 10) {
+    const width = bytes[6] | (bytes[7] << 8);
+    const height = bytes[8] | (bytes[9] << 8);
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+  if (m === "image/jpeg") {
+    let i = 2;
+    while (i + 9 < bytes.length) {
+      if (bytes[i] !== 0xff) { i += 1; continue; }
+      const marker = bytes[i + 1];
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { i += 2; continue; }
+      const length = (bytes[i + 2] << 8) | bytes[i + 3];
+      if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
+        if (i + 8 < bytes.length) {
+          const height = (bytes[i + 5] << 8) | bytes[i + 6];
+          const width = (bytes[i + 7] << 8) | bytes[i + 8];
+          return width > 0 && height > 0 ? { width, height } : null;
+        }
+      }
+      if (length < 2) break;
+      i += 2 + length;
+    }
+    return null;
+  }
+  if (m === "image/webp" && bytes.length >= 30) {
+    const chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
+    if (chunk === "VP8X") {
+      const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+      const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+      return { width, height };
+    }
+    if (chunk === "VP8 ") {
+      const width = (bytes[26] | (bytes[27] << 8)) & 0x3fff;
+      const height = (bytes[28] | (bytes[29] << 8)) & 0x3fff;
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+  }
+  if (m === "image/svg+xml") {
+    try {
+      return svgDimensions(new TextDecoder().decode(bytes));
+    } catch {
+      return null;
+    }
+  }
+  if (m === "image/bmp" && bytes.length >= 26) {
+    const width = bytes[18] | (bytes[19] << 8) | (bytes[20] << 16) | (bytes[21] << 24);
+    const heightRaw = bytes[22] | (bytes[23] << 8) | (bytes[24] << 16) | (bytes[25] << 24);
+    const height = Math.abs(heightRaw);
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+  return null;
+}
+
+function readU32(bytes: Uint8Array, at: number): number {
+  return ((bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3]) >>> 0;
 }
 
 async function rewriteImages(
@@ -299,7 +480,7 @@ async function rewriteImages(
   zip: ZipFile,
   keys: Map<string, string>,
   images: BookImage[],
-  budget: { left: number },
+  imageDimsByKey: Map<string, { width: number; height: number }>,
 ): Promise<string> {
   const tags = Array.from(html.matchAll(/<img\b[^>]*>/gi), (match) => match[0]);
   const replacements = new Map<string, string>();
@@ -320,12 +501,13 @@ async function rewriteImages(
     if (key === undefined) {
       key = "";
       const mime = mimeOf(resolved);
-      if (mime && budget.left > 0) {
+      if (mime) {
         const bytes = await zip.read(resolved);
-        if (bytes && bytes.length > 0 && bytes.length <= MAX_IMAGE_BYTES && bytes.length <= budget.left) {
+        if (bytes && bytes.length > 0) {
           key = imageKey(resolved);
           images.push({ key, mime, data: bytes });
-          budget.left -= bytes.length;
+          const dims = imageDimensions(bytes, mime);
+          if (dims) imageDimsByKey.set(key, dims);
         }
       }
       keys.set(resolved, key);
@@ -334,8 +516,20 @@ async function rewriteImages(
       replacements.set(tag, "");
       continue;
     }
-    const alt = attr(tag, "alt") ?? "";
-    replacements.set(tag, `<img src="quire-img:${key}" alt="${escapeAttr(alt)}">`);
+    let rewritten = tag.replace(/\bsrc\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/i, `src="quire-img:${key}"`);
+    const dims = imageDimsByKey.get(key);
+    if (dims) {
+      if (!/\bwidth\s*=/i.test(rewritten)) {
+        rewritten = rewritten.replace(/\s*(\/?)>$/, ` width="${dims.width}"$1>`);
+      }
+      if (!/\bheight\s*=/i.test(rewritten)) {
+        rewritten = rewritten.replace(/\s*(\/?)>$/, ` height="${dims.height}"$1>`);
+      }
+    }
+    if (!/\balt\s*=/i.test(rewritten)) {
+      rewritten = rewritten.replace(/\s*(\/?)>$/, ` alt=""$1>`);
+    }
+    replacements.set(tag, rewritten);
   }
 
   return html.replace(/<img\b[^>]*>/gi, (tag) => replacements.get(tag) ?? "");

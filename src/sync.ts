@@ -213,6 +213,10 @@ function normalizeSettings(value: unknown): ReaderSettings {
       : DEFAULT_SETTINGS.pageAnimation;
   const num = (input: unknown, fallback: number, min: number, max: number): number =>
     typeof input === "number" && Number.isFinite(input) ? Math.min(max, Math.max(min, input)) : fallback;
+  const fontFamily =
+    parsed.fontFamily === "serif" || parsed.fontFamily === "sans-serif" || parsed.fontFamily === "book"
+      ? parsed.fontFamily
+      : DEFAULT_SETTINGS.fontFamily;
   return {
     fontSize: num(parsed.fontSize, DEFAULT_SETTINGS.fontSize, 12, 30),
     lineHeight: num(parsed.lineHeight, DEFAULT_SETTINGS.lineHeight, 1.2, 2.4),
@@ -221,6 +225,7 @@ function normalizeSettings(value: unknown): ReaderSettings {
     theme,
     mode,
     pageAnimation,
+    fontFamily,
   };
 }
 

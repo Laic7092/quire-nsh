@@ -22,22 +22,35 @@ import {
   type PanEvent,
   type ViewStyle,
 } from "nsh";
-import { TextView, type TextViewDocument } from "nsh/base";
-import { FlowFragmentView, MeasureFlowBlock } from "./FlowText";
+import { parseChapter } from "./htmlcss";
+import { unpackChapterCss } from "./chaptercss";
+import { computeStyledChapter } from "./docstyle";
 import {
-  flattenDocument,
-  lineRanges,
-  type FlowBlock,
-  type MeasuredBlock,
-} from "./flow";
-import { paginateLines, type LayoutPage } from "./layout";
+  buildFlow,
+  collectImageSources,
+  computeFlowLayout,
+  loadImageSizes,
+  paginateFlow,
+  pageIndexAtY,
+  yOfAnchor,
+  yOfBlockOffset,
+  type FlowBuild,
+  type FlowLayout,
+  type ImageSize,
+  type MeasureRequest,
+  type PagePlan,
+  type TextMeasure,
+} from "./flowlayout";
+import { FlowLayer, MeasureFlowText } from "./FlowRender";
+import { fontRevision } from "./fonts";
 import { resolvePath } from "./text";
 import {
   chapterHtml,
   clamp,
+  isFragmentLink,
   lineHeightOf,
+  linkAnchor,
   linkTarget,
-  readingStyles,
   type ChapterSource,
   type JumpRequest,
   type PagedApi,
@@ -46,7 +59,6 @@ import {
 } from "./reading";
 import {
   annotationSignature,
-  decorateDocument,
   type BookAnnotation,
   type SelectionInfo,
 } from "./annotations";
@@ -67,7 +79,7 @@ export interface PagedProps {
   annotations: Accessor<BookAnnotation[]>;
   annotationRevision: Accessor<number>;
   onPosition: (position: PositionReport) => void;
-  onLink: (chapter: number) => void;
+  onLink: (chapter: number, anchor?: string) => void;
   onImage: (image: { src: string; alt?: string }) => void;
   onSelection: (selection: SelectionInfo) => void;
   onHighlight: (chapter: number) => void;
@@ -86,10 +98,8 @@ const FOOTER_HEIGHT = 50;
 const KEEP_BEHIND = 6;
 interface ChapterLayout {
   key: string;
-  blocks: FlowBlock[];
-  byId: Map<string, FlowBlock>;
-  measured: Map<string, MeasuredBlock>;
-  pages: LayoutPage[];
+  layout: FlowLayout;
+  pages: PagePlan[];
 }
 
 interface PageEntry {
@@ -97,71 +107,38 @@ interface PageEntry {
   chapter: number;
   layout: ChapterLayout;
   pageIndex: number;
-  page: LayoutPage;
+  page: PagePlan;
 }
 
-interface MeasureRequest {
+interface MeasurePass {
   version: number;
-  blocks: FlowBlock[];
+  requests: MeasureRequest[];
 }
 
 interface RestorePlace {
   chapter: number;
   fraction: number;
   target?: SearchTarget;
+  anchor?: string;
 }
 
 /** The page holding a search target's block and line, or -1 when unknown. */
 function pageIndexForTarget(layout: ChapterLayout, target: SearchTarget): number {
   if (!target.blockId) return -1;
-  const block = layout.byId.get(target.blockId);
-  if (!block) return -1;
-  const measured = layout.measured.get(block.id);
-  let line = 0;
-  if (measured?.kind === "text") {
-    const count = Math.max(1, measured.lines.length);
-    if (measured.ranges) {
-      const exact = measured.ranges.findIndex(
-        (range) => target.blockOffset >= range.start && target.blockOffset < range.end,
-      );
-      if (exact >= 0) line = exact;
-      else {
-        line = clamp(
-          Math.floor((target.blockOffset / Math.max(1, block.plain.length)) * count),
-          0,
-          count - 1,
-        );
-      }
-    } else {
-      line = clamp(
-        Math.floor((target.blockOffset / Math.max(1, block.plain.length)) * count),
-        0,
-        count - 1,
-      );
-    }
-  }
-  for (let pageIndex = 0; pageIndex < layout.pages.length; pageIndex += 1) {
-    for (const fragment of layout.pages[pageIndex].fragments) {
-      if (fragment.id !== block.id) continue;
-      if (measured?.kind !== "text") return pageIndex;
-      if (line >= fragment.startLine && line < fragment.endLine) return pageIndex;
-    }
-  }
-  return -1;
+  const y = yOfBlockOffset(layout.layout, target.blockId, target.blockOffset);
+  if (y === null) return -1;
+  return pageIndexAtY(layout.pages, y);
 }
 
 interface MeasureJob {
   generation: number;
   version: number;
-  blocks: FlowBlock[];
-  width: number;
-  settings: ReaderSettings;
-  resolve: (results: Map<string, MeasuredBlock> | null) => void;
+  requests: MeasureRequest[];
+  resolve: (results: Map<string, TextMeasure> | null) => void;
 }
 
 interface ActiveMeasure extends MeasureJob {
-  byId: Map<string, FlowBlock>;
-  results: Map<string, MeasuredBlock>;
+  results: Map<string, TextMeasure>;
   expected: Set<string>;
   timer: number;
 }
@@ -179,7 +156,7 @@ export function PagedReader(props: PagedProps) {
   const entryIndex = signal(0);
   const entries = signal<PageEntry[]>([]);
   const building = signal(true);
-  const measureRequest = signal<MeasureRequest | null>(null);
+  const measureRequest = signal<MeasurePass | null>(null);
   // True while a swipe or a page-turn animation is in flight: neighbouring
   // pages need their own head and tail while both are on screen.
   const turning = signal(false);
@@ -225,7 +202,6 @@ export function PagedReader(props: PagedProps) {
     const rows = Math.floor(available / line);
     return rows > 0 ? rows * line : available;
   });
-  const styles = computed(() => readingStyles(props.settings(), props.palette()));
   // Round the full-bleed page to the device's screen corners on phones and
   // tablets, so the stacked sheets do not look like sharp rectangles sliding
   // inside a rounded display.
@@ -252,6 +228,7 @@ export function PagedReader(props: PagedProps) {
   let activeMeasure: ActiveMeasure | null = null;
   let measureJobs: MeasureJob[] = [];
   const cache = new Map<string, ChapterLayout>();
+  const imageSizes = new Map<string, ImageSize>();
   const activeLayouts = new Map<number, ChapterLayout>();
   const pendingLayouts = new Map<number, string>();
   const entryCache = new WeakMap<ChapterLayout, PageEntry[]>();
@@ -301,29 +278,7 @@ export function PagedReader(props: PagedProps) {
     turning.set(false);
   }
 
-  function fallbackMeasure(
-    block: FlowBlock,
-    width: number,
-    settings: ReaderSettings,
-  ): MeasuredBlock {
-    if (block.role === "atomic") {
-      return { kind: "atomic", height: Math.max(block.lineHeight, 1) };
-    }
-    const contentWidth = Math.max(1, width - block.indent);
-    const fontSize =
-      typeof block.style.fontSize === "number" ? block.style.fontSize : settings.fontSize;
-    const perLine = Math.max(1, Math.floor(contentWidth / Math.max(1, fontSize)));
-    const count = Math.max(1, Math.ceil(block.plain.length / perLine));
-    const chunk = Math.max(1, Math.ceil(block.plain.length / count));
-    const lines: string[] = [];
-    for (let i = 0; i < count; i += 1) {
-      lines.push(block.plain.slice(i * chunk, (i + 1) * chunk));
-    }
-    if (lines.length === 0) lines.push("");
-    return { kind: "text", lines, ranges: null };
-  }
-
-  function finishMeasure(results: Map<string, MeasuredBlock> | null) {
+  function finishMeasure(results: Map<string, TextMeasure> | null) {
     const active = activeMeasure;
     if (!active) return;
     clearTimeout(active.timer);
@@ -347,46 +302,36 @@ export function PagedReader(props: PagedProps) {
         job.resolve(null);
         continue;
       }
-      const expected = new Set(job.blocks.map((block) => block.id));
+      const expected = new Set(job.requests.map((request) => request.id));
       if (expected.size === 0) {
         job.resolve(new Map());
         continue;
       }
-      const byId = new Map(job.blocks.map((block) => [block.id, block]));
-      const results = new Map<string, MeasuredBlock>();
+      const results = new Map<string, TextMeasure>();
       const active: ActiveMeasure = {
         ...job,
-        byId,
         results,
         expected,
         timer: 0,
       };
       active.timer = setTimeout(() => {
         if (activeMeasure !== active) return;
-        for (const block of active.blocks) {
-          if (!active.results.has(block.id)) {
-            active.results.set(
-              block.id,
-              fallbackMeasure(block, active.width, active.settings),
-            );
-          }
-        }
+        // Let computeFlowLayout synthesize approximate lines for anything
+        // that did not report; keep whatever real measurements arrived.
         const done = active.results;
         finishMeasure(done);
         pumpMeasure();
       }, 3000);
       activeMeasure = active;
-      measureRequest.set({ version: active.version, blocks: active.blocks });
+      measureRequest.set({ version: active.version, requests: active.requests });
       return;
     }
   }
 
-  function measureBlocks(
-    blocks: FlowBlock[],
-    width: number,
-    settings: ReaderSettings,
+  function measureTexts(
+    requests: MeasureRequest[],
     gen: number,
-  ): Promise<Map<string, MeasuredBlock> | null> {
+  ): Promise<Map<string, TextMeasure> | null> {
     return new Promise((resolve) => {
       if (gen !== generation || disposed) {
         resolve(null);
@@ -395,9 +340,7 @@ export function PagedReader(props: PagedProps) {
       measureJobs.push({
         generation: gen,
         version: nextMeasureVersion++,
-        blocks,
-        width,
-        settings,
+        requests,
         resolve,
       });
       pumpMeasure();
@@ -405,28 +348,14 @@ export function PagedReader(props: PagedProps) {
   }
 
   function reportMeasure(
-    version: number,
+    version: number | string,
     id: string,
-    result: {
-      kind: "text";
-      lines: string[];
-    } | { kind: "atomic"; height: number },
+    result: TextMeasure,
   ) {
     const active = activeMeasure;
-    if (!active || active.version !== version) return;
-    const block = active.byId.get(id);
-    if (!block || !active.expected.has(id)) return;
-    let measured: MeasuredBlock;
-    if (result.kind === "text") {
-      measured = {
-        kind: "text",
-        lines: result.lines,
-        ranges: lineRanges(block.plain, result.lines),
-      };
-    } else {
-      measured = { kind: "atomic", height: Math.max(1, result.height) };
-    }
-    active.results.set(id, measured);
+    if (!active || active.version !== Number(version)) return;
+    if (!active.expected.has(id)) return;
+    active.results.set(id, result);
     if (active.results.size >= active.expected.size) {
       const done = active.results;
       finishMeasure(done);
@@ -456,7 +385,7 @@ export function PagedReader(props: PagedProps) {
     height: number,
     settings: ReaderSettings,
   ): string {
-    return `${index}|${raw.length}|${width}|${height}|${settings.fontSize}|${settings.lineHeight}|${settings.pageMargin}|${settings.paragraphSpacing}|${annotationSignature(props.annotations(), index)}`;
+    return `${index}|${raw.length}|${width}|${height}|${settings.fontSize}|${settings.lineHeight}|${settings.pageMargin}|${settings.paragraphSpacing}|${settings.fontFamily ?? "book"}|${annotationSignature(props.annotations(), index)}|${fontRevision()}`;
   }
 
   function resetWindow() {
@@ -626,6 +555,10 @@ export function PagedReader(props: PagedProps) {
         total <= 1
           ? 0
           : clamp(Math.round(target.fraction * (total - 1)), 0, total - 1);
+      if (target.anchor) {
+        const y = yOfAnchor(layout.layout, target.anchor);
+        if (y !== null) local = clamp(pageIndexAtY(layout.pages, y), 0, total - 1);
+      }
       if (target.target) {
         const exact = pageIndexForTarget(layout, target.target);
         if (exact >= 0) local = clamp(exact, 0, total - 1);
@@ -751,61 +684,79 @@ export function PagedReader(props: PagedProps) {
     if (pendingLayouts.get(index) === key) return;
     pendingLayouts.set(index, key);
 
-    let document: TextViewDocument;
+    const palette = props.palette();
+    const env = {
+      width,
+      height,
+      colorScheme: settings.theme === "dark" ? ("dark" as const) : ("light" as const),
+    };
+    let styled: ReturnType<typeof computeStyledChapter>;
     try {
-      document = decorateDocument(
-        TextView.parseHtml(
-          chapterHtml(props.format, props.chapters[index]?.title ?? "", raw),
-        ),
-        props.annotations(),
-        index,
+      const unpacked = unpackChapterCss(chapterHtml(props.format, props.chapters[index]?.title ?? "", raw));
+      const parsed = parseChapter(unpacked.html);
+      const sheets = [
+        ...unpacked.sheets,
+        ...parsed.sources
+          .filter((source): source is Extract<typeof source, { kind: "inline" }> => source.kind === "inline")
+          .map((source) => source.text),
+      ];
+      styled = computeStyledChapter(
+        parsed.root,
+        sheets,
+        {
+          fontSize: settings.fontSize,
+          lineHeight: settings.lineHeight,
+          paragraphSpacing: settings.paragraphSpacing,
+          fontFamily: settings.fontFamily,
+        },
+        palette,
+        env,
       );
     } catch {
-      document = { blocks: [] };
+      const parsed = parseChapter("<body></body>");
+      styled = computeStyledChapter(
+        parsed.root,
+        [],
+        {
+          fontSize: settings.fontSize,
+          lineHeight: settings.lineHeight,
+          paragraphSpacing: settings.paragraphSpacing,
+          fontFamily: settings.fontFamily,
+        },
+        palette,
+        env,
+      );
     }
-    const blocks = flattenDocument(document, settings, width);
-    void measureBlocks(blocks, width, settings, gen).then((measured) => {
+    const sources = collectImageSources(styled.body);
+    const missing = sources.filter((src) => !imageSizes.has(src));
+    if (missing.length > 0) {
+      void loadImageSizes(missing, imageSizes).then(() => {
+        if (disposed || gen !== generation) return;
+        if (pendingLayouts.get(index) !== key) return;
+        pendingLayouts.delete(index);
+        ensureLayout(index, gen);
+      });
+      return;
+    }
+    const flow = buildFlow(styled.body, {
+      width,
+      settings,
+      palette,
+      annotations: props.annotations(),
+      chapter: index,
+      imageSizes,
+      maxImageHeight: height,
+    });
+    void measureTexts(flow.measures, gen).then((measured) => {
       if (disposed || gen !== generation) return;
       if (pendingLayouts.get(index) !== key) return;
       pendingLayouts.delete(index);
       if (!measured) return;
-      const layoutBlocks = blocks.map((block) => {
-        const result = measured.get(block.id);
-        if (block.role === "atomic") {
-          return {
-            id: block.id,
-            lines: 0,
-            lineHeight: block.lineHeight,
-            height:
-              result && result.kind === "atomic"
-                ? result.height
-                : Math.max(block.lineHeight, 1),
-            marginBefore: block.marginBefore,
-            marginAfter: block.marginAfter,
-            keepWithNext: block.keepWithNext,
-            flushable: block.flushable,
-          };
-        }
-        const lines = result && result.kind === "text" ? result.lines.length : 1;
-        return {
-          id: block.id,
-          lines: Math.max(1, lines),
-          lineHeight: block.lineHeight,
-          marginBefore: block.marginBefore,
-          marginAfter: block.marginAfter,
-          keepWithNext: block.keepWithNext,
-          flushable: block.flushable,
-        };
-      });
-      const pages = paginateLines(layoutBlocks, height, {
-        orphans: 2,
-        widows: 2,
-      });
+      const laidOut = computeFlowLayout(flow, measured, settings);
+      const pages = paginateFlow(laidOut, height, { orphans: 2, widows: 2 });
       const layout: ChapterLayout = {
         key,
-        blocks,
-        byId: new Map(blocks.map((block) => [block.id, block])),
-        measured,
+        layout: laidOut,
         pages,
       };
       if (cache.size > 24) cache.clear();
@@ -822,7 +773,7 @@ export function PagedReader(props: PagedProps) {
     const width = Math.round(textWidth());
     const height = Math.round(textHeight());
     if (width < 40 || height < 40) return;
-    const metrics = `${width}|${height}|${settings.fontSize}|${settings.lineHeight}|${settings.pageMargin}|${settings.paragraphSpacing}`;
+    const metrics = `${width}|${height}|${settings.fontSize}|${settings.lineHeight}|${settings.pageMargin}|${settings.paragraphSpacing}|${settings.fontFamily ?? "book"}`;
     if (metrics === lastMetrics) return;
     lastMetrics = metrics;
     untracked(() => {
@@ -902,6 +853,7 @@ export function PagedReader(props: PagedProps) {
         chapter: target,
         fraction: clamp(request.fraction, 0, 1),
         ...(request.target ? { target: request.target } : {}),
+        ...(request.anchor ? { anchor: request.anchor } : {}),
       };
       lastSentChapter = -1;
       lastSentFraction = -1;
@@ -1313,40 +1265,30 @@ export function PagedReader(props: PagedProps) {
                       overflow: "hidden",
                     }}
                   >
-                    <Each
-                      of={item().entry.page.fragments}
-                      key={(fragment, fragmentIndex) =>
-                        `${item().entry.chapter}:${item().entry.pageIndex}:${fragmentIndex}:${fragment.id}:${fragment.startLine}:${fragment.endLine}`
-                      }
-                    >
-                      {(fragment) => {
-                        const layout = item().entry.layout;
-                        const fragmentValue = fragment();
-                        const block = layout.byId.get(fragmentValue.id);
-                        const measured = layout.measured.get(fragmentValue.id);
-                        if (!block || !measured) return null;
-                        return (
-                          <FlowFragmentView
-                            fragment={fragmentValue}
-                            block={block}
-                            measured={measured}
-                            textWidth={textWidth()}
-                            palette={props.palette()}
-                            styles={styles()}
-                            onLink={(url) => {
-                              const target = linkTarget(
-                                props.chapters,
-                                props.chapters[item().entry.chapter],
-                                url,
-                                resolvePath,
-                              );
-                              if (target >= 0) props.onLink(target);
-                            }}
-                            onImage={(image) => props.onImage(image)}
-                          />
-                        );
+                    <FlowLayer
+                      layout={item().entry.layout.layout}
+                      offset={item().entry.page.start}
+                      height={textHeight()}
+                      clip={true}
+                      palette={props.palette()}
+                      handlers={{
+                        onLink: (url) => {
+                          const anchor = linkAnchor(url);
+                          if (isFragmentLink(url)) {
+                            props.onLink(item().entry.chapter, anchor);
+                            return;
+                          }
+                          const target = linkTarget(
+                            props.chapters,
+                            props.chapters[item().entry.chapter],
+                            url,
+                            resolvePath,
+                          );
+                          if (target >= 0) props.onLink(target, anchor);
+                        },
+                        onImage: (image) => props.onImage(image),
                       }}
-                    </Each>
+                    />
                   </View>
                   <If when={furnitureVisible(item().index)}>
                     <View
@@ -1444,16 +1386,14 @@ export function PagedReader(props: PagedProps) {
         }}
       >
         <Each
-          of={measureRequest()?.blocks ?? []}
-          key={(block) => `${measureRequest()?.version ?? 0}:${block.id}`}
+          of={measureRequest()?.requests ?? []}
+          key={(request) => `${measureRequest()?.version ?? 0}:${request.id}`}
         >
-          {(block) => (
-            <MeasureFlowBlock
+          {(request) => (
+            <MeasureFlowText
               version={measureRequest()?.version ?? 0}
-              block={block()}
-              textWidth={textWidth()}
+              request={request()}
               palette={props.palette()}
-              styles={styles()}
               onMeasure={reportMeasure}
             />
           )}

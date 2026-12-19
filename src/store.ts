@@ -17,6 +17,7 @@ import {
   DEFAULT_SHELF_VIEW,
   type BookContent,
   type BookCover,
+  type BookFont,
   type BookFormat,
   type BookImage,
   type BookMeta,
@@ -42,6 +43,14 @@ interface StoredImage {
   mime: string;
 }
 
+interface StoredFont {
+  key: string;
+  mime: string;
+  family: string;
+  weight: string;
+  style: string;
+}
+
 interface StoredMeta {
   title: string;
   author: string;
@@ -49,6 +58,7 @@ interface StoredMeta {
   toc: BookText["toc"];
   chapters: { title: string; src?: string }[];
   images?: StoredImage[];
+  fonts?: StoredFont[];
   cover?: StoredImage;
   online?: OnlineBookRef;
 }
@@ -148,6 +158,17 @@ export async function saveBook(id: string, content: BookContent): Promise<void> 
     toc: content.toc,
     chapters: content.chapters.map((chapter) => ({ title: chapter.title, src: chapter.src })),
     images: (content.images ?? []).map((image) => ({ key: image.key, mime: image.mime })),
+    ...(content.fonts && content.fonts.length > 0
+      ? {
+          fonts: content.fonts.map((font) => ({
+            key: font.key,
+            mime: font.mime,
+            family: font.family,
+            weight: font.weight,
+            style: font.style,
+          })),
+        }
+      : {}),
   };
   if (content.cover) meta.cover = { key: content.cover.key, mime: content.cover.mime };
   const metaJson = JSON.stringify(meta);
@@ -155,11 +176,15 @@ export async function saveBook(id: string, content: BookContent): Promise<void> 
 
   if (dir) {
     await mkdir(`${dir}/img`, { recursive: true });
+    if (content.fonts && content.fonts.length > 0) await mkdir(`${dir}/font`, { recursive: true });
     await writeInBatches(content.chapters, (chapter, index) =>
       writeFile(`${dir}/${index}.html`, chapter.html),
     );
     await writeInBatches(content.images ?? [], (image) =>
       writeFile(`${dir}/img/${image.key}`, image.data),
+    );
+    await writeInBatches(content.fonts ?? [], (font) =>
+      writeFile(`${dir}/font/${font.key}`, font.data),
     );
     await writeFile(`${dir}/meta.json`, metaJson);
     return;
@@ -175,6 +200,11 @@ export async function saveBook(id: string, content: BookContent): Promise<void> 
     await writeInBatches(content.images ?? [], async (image) => {
       const key = contentKey(id, `img.${image.key}`);
       await Storage.setItem(key, `data:${image.mime};base64,${toBase64(image.data)}`);
+      written.push(key);
+    });
+    await writeInBatches(content.fonts ?? [], async (font) => {
+      const key = contentKey(id, `font.${font.key}`);
+      await Storage.setItem(key, `data:${font.mime};base64,${toBase64(font.data)}`);
       written.push(key);
     });
     await Storage.setItem(contentKey(id, "meta"), metaJson);
@@ -217,6 +247,7 @@ export async function loadBook(id: string): Promise<BookText | null> {
     chapters: content.chapters.map(({ title, src }) => ({ title, src })),
     toc: content.toc,
     imageTypes: {},
+    ...(content.fonts && content.fonts.length > 0 ? { fonts: content.fonts } : {}),
   };
   open.set(id, book);
   return book;
@@ -302,6 +333,9 @@ async function removeContentFiles(id: string, book: BookText | undefined): Promi
   for (const key of Object.keys(book?.imageTypes ?? {})) {
     await Storage.removeItem(contentKey(id, `img.${key}`));
   }
+  for (const font of book?.fonts ?? []) {
+    await Storage.removeItem(contentKey(id, `font.${font.key}`));
+  }
   await Storage.removeItem(contentKey(id, "meta"));
   await Storage.removeItem(BOOK_PREFIX + id);
 
@@ -336,6 +370,19 @@ function parseBookText(raw: string): BookText | null {
     for (const image of parsed.images ?? []) {
       if (image && typeof image.key === "string") imageTypes[image.key] = image.mime ?? "image/jpeg";
     }
+    const fonts: BookFont[] = [];
+    for (const font of parsed.fonts ?? []) {
+      if (font && typeof font.key === "string" && typeof font.family === "string") {
+        fonts.push({
+          key: font.key,
+          mime: font.mime ?? "font/ttf",
+          family: font.family,
+          weight: font.weight ?? "normal",
+          style: font.style ?? "normal",
+          data: new Uint8Array(0),
+        });
+      }
+    }
     const cover = coverOf(parsed.cover);
     return {
       title: String(parsed.title ?? ""),
@@ -347,6 +394,7 @@ function parseBookText(raw: string): BookText | null {
       })),
       toc: Array.isArray(parsed.toc) ? parsed.toc : [],
       imageTypes,
+      ...(fonts.length > 0 ? { fonts } : {}),
       ...(cover ? { cover } : {}),
       ...(parsed.online ? { online: parsed.online } : {}),
     };
@@ -511,6 +559,11 @@ export async function exportBookContent(id: string): Promise<BookContent | null>
     });
   }
 
+  const fonts: BookFont[] = [];
+  for (const font of book.fonts ?? []) {
+    const bytes = await loadFontBytes(id, font.key);
+    if (bytes) fonts.push({ ...font, data: bytes });
+  }
   const images: BookImage[] = [];
   let cover: BookImage | undefined;
   for (const [key, mime] of Object.entries(book.imageTypes)) {
@@ -535,6 +588,7 @@ export async function exportBookContent(id: string): Promise<BookContent | null>
     chapters,
     toc: book.toc,
     images,
+    ...(fonts.length > 0 ? { fonts } : {}),
     ...(cover ? { cover } : {}),
   };
 }
@@ -647,6 +701,17 @@ export async function updateBookMetadata(
         ...(chapter.src ? { src: chapter.src } : {}),
       })),
       images: Object.entries(book.imageTypes).map(([key, mime]) => ({ key, mime })),
+      ...(book.fonts && book.fonts.length > 0
+        ? {
+            fonts: book.fonts.map((font) => ({
+              key: font.key,
+              mime: font.mime,
+              family: font.family,
+              weight: font.weight,
+              style: font.style,
+            })),
+          }
+        : {}),
       ...(book.cover ? { cover: { key: book.cover.key, mime: book.cover.mime } } : {}),
       ...(book.online ? { online: book.online } : {}),
     };
@@ -669,6 +734,35 @@ export async function updateBookMetadata(
   }
 
   return result;
+}
+
+/** Reads an embedded font's bytes for registerFont(). */
+export async function loadFontBytes(id: string, key: string): Promise<Uint8Array | null> {
+  const book = open.get(id) ?? (await loadBook(id));
+  const font = book?.fonts?.find((item) => item.key === key);
+  if (font && font.data.length > 0) return font.data;
+  const legacyBook = legacy.get(id);
+  if (legacyBook?.fonts) {
+    const found = legacyBook.fonts.find((item) => item.key === key);
+    if (found) return found.data;
+  }
+  const dir = bookDir(id);
+  if (dir) {
+    try {
+      return await readFile(`${dir}/font/${key}`);
+    } catch {
+      // fall back to the key-value copy
+    }
+  }
+  const stored = await Storage.getItem(contentKey(id, `font.${key}`));
+  if (!stored) return null;
+  const comma = stored.indexOf(",");
+  const encoded = stored.startsWith("data:") && comma >= 0 ? stored.slice(comma + 1) : stored;
+  try {
+    return fromBase64(encoded);
+  } catch {
+    return null;
+  }
 }
 
 async function readImage(id: string, key: string, mime: string): Promise<string> {
@@ -739,7 +833,11 @@ export async function loadSettings(): Promise<ReaderSettings> {
       parsed.pageAnimation === "slide" || parsed.pageAnimation === "fade"
         ? parsed.pageAnimation
         : DEFAULT_SETTINGS.pageAnimation;
-    return { fontSize, lineHeight, pageMargin, paragraphSpacing, theme, mode, pageAnimation };
+    const fontFamily =
+      parsed.fontFamily === "serif" || parsed.fontFamily === "sans-serif" || parsed.fontFamily === "book"
+        ? parsed.fontFamily
+        : DEFAULT_SETTINGS.fontFamily;
+    return { fontSize, lineHeight, pageMargin, paragraphSpacing, theme, mode, pageAnimation, fontFamily };
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
