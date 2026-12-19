@@ -24,7 +24,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Compute cache version
         id: toolchain
@@ -34,7 +34,7 @@ jobs:
           echo "rustc=$RUSTC" >> "$GITHUB_OUTPUT"
 
       - name: Cache Cargo registry and Legado engine
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -45,7 +45,7 @@ jobs:
             ios26-cargo-v1-${{ runner.os }}-${{ env.NSH_VERSION }}-
 
       - name: Cache iOS Rust build
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             target
@@ -127,7 +127,7 @@ jobs:
             echo "- It is not signed: re-sign with your own certificate to install on a device."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: quire-nsh-unsigned-ipa
           path: quire-nsh-unsigned.ipa
