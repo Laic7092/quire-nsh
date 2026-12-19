@@ -1,20 +1,6 @@
 import { expect, test } from "nsh/test";
 import { DEFAULT_SETTINGS } from "./types";
-import type { MeasureRequest, TextMeasure } from "./flowlayout";
-import {
-  LayoutCache,
-  createFlowMeasurer,
-  flowCacheKey,
-  flowSettingsSignature,
-} from "./flowSession";
-
-function request(id: string): MeasureRequest {
-  return { id, width: 300, textStyle: {}, nodes: [], plain: id };
-}
-
-function result(height = 20): TextMeasure {
-  return { lines: [], height };
-}
+import { LayoutCache, flowCacheKey, flowSettingsSignature } from "./flowSession";
 
 test("layout cache is bounded and refreshes entries on use", () => {
   const cache = new LayoutCache<number>(2);
@@ -91,53 +77,4 @@ test("settings signature tracks typography and theme", () => {
   expect(flowSettingsSignature({ ...DEFAULT_SETTINGS })).toBe(key);
   expect(flowSettingsSignature({ ...DEFAULT_SETTINGS, fontSize: 22 })).not.toBe(key);
   expect(flowSettingsSignature({ ...DEFAULT_SETTINGS, theme: "dark" })).not.toBe(key);
-});
-
-test("flow measurer runs jobs in order and batches their requests", async () => {
-  const measurer = createFlowMeasurer(2);
-  const seen: string[] = [];
-  const done = measurer.measure(
-    [request("a"), request("b"), request("c")],
-    (id) => seen.push(id),
-  );
-  expect(measurer.requests().map((item) => item.id)).toEqual(["a", "b"]);
-  expect(measurer.version()).toBe(1);
-  measurer.report(measurer.version(), "a", result());
-  measurer.report(measurer.version(), "b", result());
-  expect(seen).toEqual(["a", "b"]);
-  expect(measurer.requests().map((item) => item.id)).toEqual(["c"]);
-  measurer.report(measurer.version(), "c", result());
-  const results = await done;
-  expect(Array.from(results?.keys() ?? [])).toEqual(["a", "b", "c"]);
-  expect(measurer.requests().length).toBe(0);
-});
-
-test("flow measurer ignores stale reports and cancels queued jobs", async () => {
-  const measurer = createFlowMeasurer(1);
-  const first = measurer.measure([request("a")]);
-  const second = measurer.measure([request("b")]);
-  const oldVersion = measurer.version();
-  measurer.report(oldVersion + 99, "a", result());
-  expect(measurer.requests().map((item) => item.id)).toEqual(["a"]);
-  measurer.cancel();
-  expect(await first).toBeNull();
-  expect(await second).toBeNull();
-  expect(measurer.requests().length).toBe(0);
-
-  // A new job after cancellation starts with a fresh version.
-  const third = measurer.measure([request("c")]);
-  expect(measurer.version()).not.toBe(oldVersion);
-  measurer.report(measurer.version(), "c", result());
-  expect((await third)?.has("c")).toBe(true);
-});
-
-test("a throwing measurement listener does not stall later batches", async () => {
-  const measurer = createFlowMeasurer(1);
-  const done = measurer.measure([request("a"), request("b")], () => {
-    throw new Error("listener failed");
-  });
-  expect(() => measurer.report(measurer.version(), "a", result())).toThrow("listener failed");
-  expect(measurer.requests().map((item) => item.id)).toEqual(["b"]);
-  expect(() => measurer.report(measurer.version(), "b", result())).toThrow("listener failed");
-  expect(Array.from((await done)?.keys() ?? [])).toEqual(["a", "b"]);
 });

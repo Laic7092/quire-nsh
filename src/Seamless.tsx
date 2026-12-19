@@ -25,10 +25,9 @@ import {
   type FlowLayout,
   type ImageSize,
 } from "./flowlayout";
-import { MeasurePass, FlowScrollView } from "./FlowRender";
+import { FlowScrollView } from "./FlowRender";
 import {
   LayoutCache,
-  createFlowMeasurer,
   flowCacheKey,
   flowSettingsSignature,
 } from "./flowSession";
@@ -57,7 +56,7 @@ import type {
   ChapterInfo,
   ReaderSettings,
 } from "./types";
-import type { StyleNode } from "./css";
+import type { NativeSegmentRoot } from "./nativeSegment";
 
 export interface SeamlessProps {
   chapters: ChapterInfo[];
@@ -101,7 +100,7 @@ interface SegmentRef {
   chapter: number;
   segment: number;
   count: number;
-  root: StyleNode;
+  root: NativeSegmentRoot;
   sheets: string[];
 }
 
@@ -152,7 +151,6 @@ export function SeamlessReader(props: SeamlessProps) {
   const plans = new Map<number, ChapterPlan>();
   const cache = new LayoutCache<MeasuredSegment>(64);
   const activeJobs = new Map<string, string>();
-  const measurer = createFlowMeasurer();
   const imageSizes = new Map<string, ImageSize>();
   const listWidth = signal(0);
   const windowSig = signal<WindowItem[]>([]);
@@ -246,7 +244,7 @@ export function SeamlessReader(props: SeamlessProps) {
       return existing;
     }
     const html = chapterHtml(props.format, props.chapters[chapter]?.title ?? "", raw);
-    const plan = prepareChapterSegments(html, { nativeRoots: true });
+    const plan = prepareChapterSegments(html);
     const entry: ChapterPlan = { raw, contentKey: contentFingerprint(raw), plan };
     plans.set(chapter, entry);
     while (plans.size > PLAN_CACHE_SIZE) {
@@ -319,7 +317,6 @@ export function SeamlessReader(props: SeamlessProps) {
             imageSizes,
             paginate: false,
           },
-          measurer,
           cancelled,
         );
         if (layout) {
@@ -528,7 +525,6 @@ export function SeamlessReader(props: SeamlessProps) {
     props.source.ensure(lastPlace.chapter);
     generation += 1;
     activeJobs.clear();
-    measurer.cancel();
     windowSig.set([]);
     visibleKeysSig.set(new Set());
     pendingScroll = null;
@@ -694,7 +690,6 @@ export function SeamlessReader(props: SeamlessProps) {
   cleanup(() => {
     disposed = true;
     measureToken += 1;
-    measurer.cancel();
     if (measureTimer !== undefined) clearTimeout(measureTimer);
   });
 
@@ -720,8 +715,7 @@ export function SeamlessReader(props: SeamlessProps) {
           listWidth.set(size.width);
           if (widthChanged) {
             activeJobs.clear();
-            measurer.cancel();
-            resetLayout();
+                    resetLayout();
           } else if (!started && contentWidth() >= 40) {
             started = true;
             place(lastPlace, false);
@@ -755,23 +749,6 @@ export function SeamlessReader(props: SeamlessProps) {
           />
         )}
       </List>
-
-      <View
-        style={{
-          position: "absolute",
-          left: -20000,
-          top: 0,
-          width: contentWidth(),
-          opacity: 0,
-        }}
-      >
-        <MeasurePass
-          version={measurer.version}
-          requests={measurer.requests}
-          palette={props.palette}
-          onMeasure={measurer.report}
-        />
-      </View>
 
       {jumping() || (started && windowSig().length === 0) ? (
         <View

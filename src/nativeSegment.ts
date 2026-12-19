@@ -1,50 +1,65 @@
-// Virtual segment roots for the native DOM/CSS/flow pipeline. The TypeScript
-// layout functions only see a marker root plus its style sheets; the actual
-// markup lives in the Rust `quire-layout` split plan. If the chapter uses
-// unsupported markup the layout flow materializes the segment HTML once and
-// falls back to the TypeScript engine.
+// Virtual segment roots for the native layout pipeline. The markup lives in
+// the Rust `quire-layout` split plan; TypeScript only carries an opaque marker
+// plus stylesheet metadata to the layout job.
 
-import type { StyleNode } from "./css";
+import { QuireLayout } from "quire-layout";
 
-const nativeHtml = new WeakMap<StyleNode, string>();
-const nativeHandles = new WeakMap<StyleNode, NativeSegmentHandle>();
+const nativeHtml = new WeakMap<NativeSegmentRoot, string>();
+const nativeHandles = new WeakMap<NativeSegmentRoot, NativeSegmentHandle>();
 
 /** A segment whose HTML stays inside a native split plan until needed. */
 export interface NativeSegmentHandle {
-  /** Runs the self-measured native flat layout for this segment. */
+  /** Runs the native layout for this segment. */
   layout(optionsJson: string): string | null;
-  /** Materializes the segment HTML for the JS fallback path. */
+  /** Lists image sources referenced by this segment. */
+  images(): string;
+  /** Extracts the segment's plain text for error/placeholder messages. */
+  text(): string;
+  /** Materializes the segment HTML when needed. */
   html(): string;
 }
 
-function emptyRoot(): StyleNode {
-  return {
-    type: "element",
-    tag: "#document",
-    attrs: {},
-    children: [],
-    parent: null,
-  };
+export interface NativeSegmentRoot {
+  readonly __nativeSegmentRoot: true;
 }
 
-export function nativeSegmentRoot(html: string): StyleNode {
+function emptyRoot(): NativeSegmentRoot {
+  return { __nativeSegmentRoot: true };
+}
+
+export function nativeSegmentRoot(html: string): NativeSegmentRoot {
   const root = emptyRoot();
   nativeHtml.set(root, html);
   return root;
 }
 
-export function nativeSegmentHandleRoot(handle: NativeSegmentHandle): StyleNode {
+export function nativeSegmentHandleRoot(handle: NativeSegmentHandle): NativeSegmentRoot {
   const root = emptyRoot();
   nativeHandles.set(root, handle);
   return root;
 }
 
-export function nativeSegmentHandle(root: StyleNode): NativeSegmentHandle | null {
+export function nativeSegmentHandle(root: NativeSegmentRoot): NativeSegmentHandle | null {
   return nativeHandles.get(root) ?? null;
 }
 
-export function nativeSegmentHtml(root: StyleNode): string | null {
+export function nativeSegmentHtml(root: NativeSegmentRoot): string | null {
   const handle = nativeHandles.get(root);
   if (handle) return handle.html();
   return nativeHtml.get(root) ?? null;
+}
+
+export function nativeSegmentText(root: NativeSegmentRoot): string {
+  const handle = nativeHandles.get(root);
+  if (handle) return handle.text();
+  const html = nativeHtml.get(root);
+  if (html === null || html === undefined) return "";
+  try {
+    const parsed = JSON.parse(
+      QuireLayout.extractSearchText(html, "epub", ""),
+    ) as { plain?: string };
+    return parsed.plain ?? "";
+  } catch {
+    return "";
+  }
 }

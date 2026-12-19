@@ -1,5 +1,5 @@
 // What both reading modes share: chapter formatting, position messages and
-// the image bounds used by the flow layout.
+// link/position helpers.
 
 import type { Accessor } from "nsh";
 import { decodeComponent, escapeHtml, resolvePath } from "./text";
@@ -61,53 +61,6 @@ export interface ChapterSource {
   text(index: number): string | undefined;
   /** Asks for the text of a chapter the view is about to show. */
   ensure(index: number): void;
-}
-
-/**
- * Global display bounds for reader images. The native `<Image>` keeps its
- * original source (tapping opens it full-screen at full resolution); the
- * in-flow box stays within one reading area, preserves the intrinsic aspect
- * ratio and shows the whole picture (`contain`). Both paged and scrolling
- * layouts use these same limits.
- */
-export const READER_IMAGE_LIMITS = {
-  /** Never wider than this share of the reading column. */
-  maxWidthRatio: 1,
-  /** Never taller than this share of the visible reading area. */
-  maxHeightRatio: 1,
-  /** Optional absolute ceilings in points (0: no absolute ceiling). */
-  absoluteMaxWidth: 0,
-  absoluteMaxHeight: 0,
-} as const;
-
-export interface ReaderImageLimits {
-  maxWidth: number;
-  maxHeight: number;
-}
-
-/** Resolves the global image bounds for a reading area of this size. */
-export function readerImageLimits(
-  areaWidth: number,
-  areaHeight: number,
-): ReaderImageLimits {
-  const width = Math.max(1, areaWidth);
-  const height = Math.max(1, areaHeight);
-  const capWidth = Math.round(width * READER_IMAGE_LIMITS.maxWidthRatio);
-  const capHeight = Math.round(height * READER_IMAGE_LIMITS.maxHeightRatio);
-  return {
-    maxWidth: Math.max(
-      1,
-      READER_IMAGE_LIMITS.absoluteMaxWidth > 0
-        ? Math.min(capWidth, READER_IMAGE_LIMITS.absoluteMaxWidth)
-        : capWidth,
-    ),
-    maxHeight: Math.max(
-      1,
-      READER_IMAGE_LIMITS.absoluteMaxHeight > 0
-        ? Math.min(capHeight, READER_IMAGE_LIMITS.absoluteMaxHeight)
-        : capHeight,
-    ),
-  };
 }
 
 /** The line box height every block of the reading text is built on. */

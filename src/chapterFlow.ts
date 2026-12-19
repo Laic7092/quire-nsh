@@ -1,193 +1,51 @@
-// Shared chapter pipeline for both reading views: HTML -> parsed document
-// (with its merged stylesheets) -> computed styles -> flow tree. Keeping this
-// in one place means scrolling and paging always agree on chapter parsing,
-// image sizing, error fallbacks and cache fingerprints.
+// Shared chapter pipeline for both reading views. All parsing, CSS cascade,
+// text measurement, flow layout and pagination happen in the native Rust
+// `quire-layout` module; this file prepares the options, loads intrinsic
+// image sizes, and hydrates the compact native result for rendering.
 
 import { QuireLayout } from "quire-layout";
-import type { StyleNode } from "./css";
 import { unpackChapterCss } from "./chaptercss";
-import { parseChapter } from "./htmlcss";
 import {
-  computeStyledChapter,
-  type ComputedStyle,
-  type StyledChapter,
-} from "./docstyle";
-import {
-  buildFlow,
-  collectImageSources,
-  createFlowLayoutSession,
   loadImageSizes,
   type BreakUnit,
-  type FlowBuild,
   type FlowLayout,
   type ImageSize,
   type LaidTextBlock,
   type LayoutBox,
+  type LayoutImage,
   type LayoutPrimitive,
   type LayoutText,
-  type MeasureRequest,
   type PagePlan,
-  type TextMeasure,
   type TextNode,
 } from "./flowlayout";
+import type { ComputedStyle, InlineNode } from "./flowlayout";
 import {
   nativeSegmentHandle,
   nativeSegmentHtml,
+  nativeSegmentRoot,
   type NativeSegmentHandle,
+  type NativeSegmentRoot,
 } from "./nativeSegment";
-import type { FlowMeasureSink } from "./flowSession";
-import { chapterHtml, readerImageLimits } from "./reading";
 import type { BookAnnotation } from "./annotations";
 import type { Palette } from "./theme";
-import type { BookFormat, ReaderSettings } from "./types";
+import type { ReaderSettings } from "./types";
 
 export interface ChapterDocument {
-  /** Parsed `#document` root. */
-  root: StyleNode;
+  /** Virtual native segment root or a marker holding raw chapter HTML. */
+  root: NativeSegmentRoot;
   /** Stylesheet sources collected while parsing (inline style/link bundles). */
   sheets: string[];
 }
 
-export interface ChapterStyleOptions {
-  settings: ReaderSettings;
-  palette: Palette;
-  width: number;
-  height: number;
-}
-
-export interface ChapterFlowOptions extends ChapterStyleOptions {
-  styled: StyledChapter;
-  annotations: readonly BookAnnotation[];
-  chapter: number;
-  imageSizes: Map<string, ImageSize>;
-}
-
-/** Parses one chapter's HTML and folds its stylesheets into one list. */
-export function parseChapterDocument(html: string): ChapterDocument {
-  const unpacked = unpackChapterCss(html);
-  const parsed = parseChapter(unpacked.html);
-  const sheets = [
-    ...unpacked.sheets,
-    ...parsed.sources
-      .filter(
-        (source): source is Extract<typeof source, { kind: "inline" }> =>
-          source.kind === "inline",
-      )
-      .map((source) => source.text),
-  ];
-  return { root: parsed.root, sheets };
-}
-
-/** Parses the chapter HTML after adding format-specific wrappers (TXT title). */
-export function chapterDocument(
-  format: BookFormat,
-  title: string,
-  html: string,
-): ChapterDocument {
-  return parseChapterDocument(chapterHtml(format, title, html));
-}
-
 /** A minimal one-paragraph document used when a chapter cannot be parsed. */
-export function fallbackChapterRoot(message: string): StyleNode {
-  const text: StyleNode = {
-    type: "text",
-    tag: "",
-    attrs: {},
-    text: message,
-    children: [],
-    parent: null,
-  };
-  const p: StyleNode = {
-    type: "element",
-    tag: "p",
-    attrs: {},
-    children: [],
-    parent: null,
-  };
-  p.children = [text];
-  text.parent = p;
-  const body: StyleNode = {
-    type: "element",
-    tag: "body",
-    attrs: {},
-    children: [],
-    parent: null,
-  };
-  body.children = [p];
-  p.parent = body;
-  const doc: StyleNode = {
-    type: "element",
-    tag: "#document",
-    attrs: {},
-    children: [],
-    parent: null,
-  };
-  doc.children = [body];
-  body.parent = doc;
-  return doc;
-}
-
 export function fallbackChapterDocument(message = "此章节无法显示"): ChapterDocument {
-  return { root: fallbackChapterRoot(message), sheets: [] };
+  const escaped = message.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return { root: nativeSegmentRoot(`<p>${escaped}</p>`), sheets: [] };
 }
 
-/** Computes the chapter's styled DOM at its final layout width. */
-export function styleChapter(
-  document: ChapterDocument,
-  options: ChapterStyleOptions,
-): StyledChapter {
-  const { settings, palette, width, height } = options;
-  return computeStyledChapter(
-    document.root,
-    document.sheets,
-    {
-      fontSize: settings.fontSize,
-      lineHeight: settings.lineHeight,
-      paragraphSpacing: settings.paragraphSpacing,
-      fontFamily: settings.fontFamily,
-    },
-    palette,
-    {
-      width,
-      height,
-      colorScheme: settings.theme === "dark" ? "dark" : "light",
-    },
-  );
-}
-
-/** Image sources in a styled chapter whose intrinsic size is still unknown. */
-export function missingImageSources(
-  styled: StyledChapter,
-  imageSizes: Map<string, ImageSize>,
-): string[] {
-  return collectImageSources(styled.body).filter((src) => !imageSizes.has(src));
-}
-
-/** Loads every missing image size for a styled chapter. */
-export async function loadChapterImageSizes(
-  styled: StyledChapter,
-  imageSizes: Map<string, ImageSize>,
-): Promise<void> {
-  const missing = missingImageSources(styled, imageSizes);
-  if (missing.length === 0) return;
-  await loadImageSizes(missing, imageSizes);
-}
-
-/** Builds the chapter's flow tree with the shared image bounds. */
-export function buildChapterFlow(options: ChapterFlowOptions): FlowBuild {
-  const { styled, width, height, settings, palette, annotations, chapter, imageSizes } =
-    options;
-  const limits = readerImageLimits(width, height);
-  return buildFlow(styled.body, {
-    width,
-    settings,
-    palette,
-    annotations,
-    chapter,
-    imageSizes,
-    maxImageWidth: limits.maxWidth,
-    maxImageHeight: limits.maxHeight,
-  });
+/** Unpacks a chapter HTML bundle and returns its raw markup plus CSS. */
+export function chapterParts(html: string): { html: string; sheets: string[] } {
+  return unpackChapterCss(html);
 }
 
 /** Small synchronous content fingerprint for layout cache keys. */
@@ -250,6 +108,307 @@ interface NativeFinished {
   pages?: NativePageTuple[];
 }
 
+
+interface NativeRichInlineText {
+  type: "text";
+  text: string;
+  style: number;
+  highlight?: string;
+}
+interface NativeRichInlineGroup {
+  type: "group";
+  style: number;
+  href?: string;
+  highlight?: string;
+  children: NativeRichInline[];
+}
+interface NativeRichInlineBreak {
+  type: "br";
+  style: number;
+}
+interface NativeRichInlineImage {
+  type: "image";
+  src: string;
+  alt: string;
+  width: number;
+  height: number;
+  style: number;
+}
+interface NativeRichInlineRuby {
+  type: "ruby";
+  base: NativeRichInline[];
+  rt: string;
+  style: number;
+}
+type NativeRichInline =
+  | NativeRichInlineText
+  | NativeRichInlineGroup
+  | NativeRichInlineBreak
+  | NativeRichInlineImage
+  | NativeRichInlineRuby;
+
+interface NativeRichBlock {
+  id: string;
+  tag: string;
+  style: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  lineHeight: number;
+  plain: string;
+  nodes: NativeRichInline[];
+  lines: [number, number, number, number, string][];
+  marker: {
+    x: number;
+    y: number;
+    width: number;
+    text: string;
+    style: number;
+  } | null;
+  hidden: boolean;
+  keepWithNext: boolean;
+  breakBefore: string;
+  breakAfter: string;
+  breakInside: string;
+  orphans: number;
+  widows: number;
+}
+
+interface NativeRichBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  style: number;
+  hidden: boolean;
+}
+interface NativeRichImage {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  src: string;
+  alt: string;
+  href: string | null;
+  style: number;
+  hidden: boolean;
+}
+interface NativeRichPage {
+  start: number;
+  end: number;
+  height: number;
+  fragments: [number, number, number, number, number, number][];
+}
+interface NativeRichFinished {
+  rich?: boolean;
+  ok?: boolean;
+  width?: number;
+  height?: number;
+  styles?: ComputedStyle[];
+  blocks?: NativeRichBlock[];
+  boxes?: NativeRichBox[];
+  images?: NativeRichImage[];
+  anchors?: [string, number][];
+  pages?: NativeRichPage[];
+}
+
+function hydrateRichInline(
+  nodes: NativeRichInline[],
+  styles: ComputedStyle[],
+): import("./flowlayout").InlineNode[] {
+  return nodes.map((node) => {
+    const style = styles[node.style] ?? styles[0];
+    switch (node.type) {
+      case "text":
+        return {
+          type: "text" as const,
+          text: node.text,
+          style,
+          ...(node.highlight ? { highlight: node.highlight } : {}),
+        };
+      case "group":
+        return {
+          type: "group" as const,
+          style,
+          ...(node.href ? { href: node.href } : {}),
+          ...(node.highlight ? { highlight: node.highlight } : {}),
+          children: hydrateRichInline(node.children, styles),
+        };
+      case "br":
+        return { type: "br" as const, style };
+      case "image":
+        return {
+          type: "image" as const,
+          src: node.src,
+          alt: node.alt,
+          width: node.width,
+          height: node.height,
+          style,
+          onImage: true,
+        };
+      case "ruby":
+        return {
+          type: "ruby" as const,
+          base: hydrateRichInline(node.base, styles),
+          rt: node.rt,
+          style,
+        };
+    }
+  });
+}
+
+function hydrateRichLayout(payload: NativeRichFinished): FlowLayout | null {
+  if (!payload || payload.ok !== true) return null;
+  const styles = payload.styles ?? [];
+  if (styles.length === 0) return null;
+  const width = payload.width ?? 0;
+  const height = payload.height ?? 1;
+  const primitives: LayoutPrimitive[] = [];
+  const boxes = new Map<string, LayoutBox>();
+  const texts = new Map<string, LayoutText>();
+  const blocks = new Map<string, LaidTextBlock>();
+  const anchors = new Map<string, number>();
+  for (const [key, y] of payload.anchors ?? []) anchors.set(key, y);
+  for (let index = 0; index < (payload.boxes?.length ?? 0); index += 1) {
+    const raw = payload.boxes![index];
+    const box: LayoutBox = {
+      kind: "box",
+      x: raw.x,
+      y: raw.y,
+      width: raw.width,
+      height: raw.height,
+      style: styles[raw.style] ?? styles[0],
+      ...(raw.hidden ? { opacity: 0 } : {}),
+    };
+    boxes.set(`box${index + 1}`, box);
+    primitives.push(box);
+  }
+  for (const raw of payload.images ?? []) {
+    const image: LayoutImage = {
+      kind: "image",
+      id: raw.id,
+      x: raw.x,
+      y: raw.y,
+      width: raw.width,
+      height: raw.height,
+      src: raw.src,
+      alt: raw.alt,
+      ...(raw.href ? { href: raw.href } : {}),
+      style: styles[raw.style] ?? styles[0],
+      hidden: raw.hidden,
+    };
+    primitives.push(image);
+  }
+  const richBlocks = payload.blocks ?? [];
+  const textByIndex: (LayoutText | undefined)[] = new Array(richBlocks.length);
+  for (let index = 0; index < richBlocks.length; index += 1) {
+    const raw = richBlocks[index];
+    const style = styles[raw.style] ?? styles[0];
+    const nodes = hydrateRichInline(raw.nodes, styles);
+    const ranges = raw.lines.map((line) => ({ start: line[2], end: line[3] }));
+    const measured = raw.lines.map((line) => ({
+      text: line[4],
+      x: 0,
+      y: line[0],
+      width: raw.width,
+      height: line[1],
+    }));
+    const textNode: TextNode = {
+      kind: "text",
+      id: raw.id,
+      tag: raw.tag,
+      attrs: {},
+      style,
+      width: raw.width,
+      nodes,
+      plain: raw.plain,
+      breakBefore: raw.breakBefore,
+      breakAfter: raw.breakAfter,
+      breakInside: raw.breakInside,
+      keepWithNext: raw.keepWithNext,
+      anchors: [],
+      highlighted: false,
+      ...(raw.marker
+        ? {
+            marker: {
+              text: raw.marker.text,
+              width: raw.marker.width,
+              style: styles[raw.marker.style] ?? styles[0],
+            },
+          }
+        : {}),
+    };
+    const text: LayoutText = {
+      kind: "text",
+      id: raw.id,
+      x: raw.x,
+      y: raw.y,
+      width: raw.width,
+      height: raw.height,
+      node: textNode,
+      style,
+      lines: measured,
+      ranges,
+      ...(raw.marker
+        ? {
+            marker: {
+              x: raw.marker.x,
+              y: raw.marker.y,
+              width: raw.marker.width,
+              text: raw.marker.text,
+              style: styles[raw.marker.style] ?? styles[0],
+            },
+          }
+        : {}),
+      hidden: raw.hidden,
+    };
+    textByIndex[index] = text;
+    texts.set(text.id, text);
+    blocks.set(text.id, {
+      node: textNode,
+      top: raw.y,
+      height: raw.height,
+      lines: raw.lines.map((line) => ({
+        y: raw.y + line[0],
+        height: line[1],
+        text: line[4],
+      })),
+      ranges,
+      plain: raw.plain,
+    });
+    primitives.push(text);
+  }
+  const nativeTextAt = (index: number) => textByIndex[index];
+  const pages: PagePlan[] | undefined = payload.pages?.map((page) => ({
+    start: page.start,
+    end: page.end,
+    height: page.height,
+    firstUnit: 0,
+    endUnit: 0,
+    fragments: page.fragments.map((fragment) => ({
+      block: fragment[0],
+      startLine: fragment[1],
+      endLine: fragment[2],
+      start: fragment[3],
+      end: fragment[4],
+      lineY: fragment[5],
+    })),
+  }));
+  return {
+    width,
+    height,
+    primitives,
+    boxes,
+    texts,
+    blocks,
+    anchors,
+    units: [],
+    nativeTextAt,
+    ...(pages ? { pages } : {}),
+  };
+}
 
 function materializeNativeText(
   rawBlocks: NativeBlockTuple[],
@@ -375,12 +534,27 @@ async function nativeLayoutChapterFlow(
   handle: NativeSegmentHandle | null,
   options: ChapterFlowLayoutOptions,
   isCancelled: () => boolean,
-): Promise<FlowLayout | null | "unsupported"> {
-  const { document, width, height, settings, palette, annotations } = options;
-  if (annotations.length > 0) return "unsupported";
+): Promise<FlowLayout | null> {
+  const { document, width, height, settings, palette, annotations, chapter, imageSizes } = options;
   const paged = options.paginate !== false;
-  let finished: NativeFinished;
   try {
+    const sourcesRaw = handle
+      ? handle.images()
+      : QuireLayout.flatFlowImages(html ?? "");
+    const sources = JSON.parse(sourcesRaw || "[]") as string[];
+    const missing = sources.filter((src) => !imageSizes.has(src));
+    if (missing.length > 0) await loadImageSizes(missing, imageSizes);
+    if (isCancelled()) return null;
+    const sizes: Record<string, { width: number; height: number }> = {};
+    for (const [src, size] of imageSizes) sizes[src] = size;
+    const highlights = annotations
+      .filter(
+        (item) =>
+          item.chapter === chapter &&
+          (item.kind === "highlight" || item.kind === "note") &&
+          item.text.trim().length > 0,
+      )
+      .map((item) => item.text.trim());
     const optionsJson = JSON.stringify({
       width,
       height,
@@ -388,77 +562,38 @@ async function nativeLayoutChapterFlow(
       lineHeight: settings.lineHeight,
       paragraphSpacing: settings.paragraphSpacing,
       fontFamily: settings.fontFamily ?? "book",
-      palette: { foreground: palette.foreground, background: palette.background },
+      palette: { foreground: palette.foreground, background: palette.background, accent: palette.accent, card: palette.card },
       sheets: document.sheets,
       paginate: paged,
+      highlights,
+      highlightColor: palette.background === "#131316" ? "#facc1555" : "#fde68a",
+      imageSizes: sizes,
     });
     const raw = handle
       ? handle.layout(optionsJson)
       : QuireLayout.flatFlowLayout(html ?? "", optionsJson);
-    if (!raw) return "unsupported";
-    finished = JSON.parse(raw) as NativeFinished;
+    if (!raw) return null;
+    const finished = JSON.parse(raw) as NativeRichFinished & NativeFinished;
+    if (isCancelled()) return null;
+    if (finished.rich) return hydrateRichLayout(finished);
+    return hydrateNativeLayout(finished, paged);
   } catch {
-    return "unsupported";
+    return null;
   }
-  if (isCancelled()) return null;
-  const layout = hydrateNativeLayout(finished, paged);
-  return layout ?? "unsupported";
 }
 
 /**
- * The shared layout job for one chapter or segment: compute styles, load any
- * missing image sizes, build the flow tree and measure its text blocks before
- * laying out the final flow. Returns null when cancelled.
+ * The shared layout job for one chapter or segment. Everything runs in the
+ * native Rust layout module; this only loads intrinsic image sizes and
+ * hydrates the compact result for rendering.
  */
 export async function layoutChapterFlow(
   options: ChapterFlowLayoutOptions,
-  measure: FlowMeasureSink,
   isCancelled: () => boolean = () => false,
 ): Promise<FlowLayout | null> {
-  const { document, chapter, width, height, settings, palette, annotations, imageSizes } =
-    options;
+  const { document } = options;
   const handle = nativeSegmentHandle(document.root);
   const nativeHtml = handle ? null : nativeSegmentHtml(document.root);
-  if (handle || nativeHtml !== null) {
-    const nativeResult = await nativeLayoutChapterFlow(
-      nativeHtml,
-      handle,
-      options,
-      isCancelled,
-    );
-    if (nativeResult !== "unsupported") return nativeResult;
-    if (isCancelled()) return null;
-  }
-  const fallbackHtml = handle ? handle.html() : nativeHtml;
-  const root =
-    fallbackHtml !== null ? parseChapter(fallbackHtml).root : document.root;
-  const styled = styleChapter(
-    { root, sheets: document.sheets },
-    { settings, palette, width, height },
-  );
-  if (isCancelled()) return null;
-  if (missingImageSources(styled, imageSizes).length > 0) {
-    await loadChapterImageSizes(styled, imageSizes);
-    if (isCancelled()) return null;
-  }
-  const flow = buildChapterFlow({
-    styled,
-    width,
-    height,
-    settings,
-    palette,
-    annotations,
-    chapter,
-    imageSizes,
-  });
-  const session = createFlowLayoutSession(flow, settings);
-  if (flow.measures.length > 0) {
-    const results = await measure.measure(flow.measures, (id, result) => {
-      if (isCancelled()) return;
-      session.setMeasure(id, result);
-      session.step();
-    });
-    if (!results || isCancelled()) return null;
-  }
-  return session.finish();
+  if (!handle && nativeHtml === null) return null;
+  return nativeLayoutChapterFlow(nativeHtml, handle, options, isCancelled);
 }

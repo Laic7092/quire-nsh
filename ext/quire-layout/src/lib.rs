@@ -44,23 +44,6 @@ impl QuireLayout {
         split::content_key(&text)
     }
 
-    /// Parses a flat chapter DOM, computes its CSS cascade and flow blocks.
-    pub fn flat_flow_prepare(html: String, options_json: String) -> String {
-        flatflow::prepare(&html, &options_json)
-    }
-
-    /// Prepares one segment straight from a cached native split plan.
-    pub fn flat_flow_prepare_segment(
-        plan_id: u32,
-        index: u32,
-        options_json: String,
-    ) -> String {
-        split::with_segment_html(plan_id, index, |html| {
-            flatflow::prepare(html, &options_json)
-        })
-        .unwrap_or_default()
-    }
-
     /// Parses, measures, lays out and paginates a flat chapter in one call.
     pub fn flat_flow_layout(html: String, options_json: String) -> String {
         flatflow::layout_html(&html, &options_json)
@@ -78,9 +61,33 @@ impl QuireLayout {
         .unwrap_or_default()
     }
 
-    /// Lays out a previously prepared flat chapter using measured text lines.
-    pub fn flat_flow_finish(plan_id: u32, measurements_json: String) -> String {
-        flatflow::finish(plan_id, &measurements_json)
+    /// Returns the image sources referenced by a chapter's markup.
+    pub fn flat_flow_images(html: String) -> String {
+        richflow::image_sources(&html)
+    }
+
+    /// Returns the image sources referenced by a split-plan segment.
+    pub fn flat_flow_images_segment(plan_id: u32, index: u32) -> String {
+        split::with_segment_html(plan_id, index, |html| richflow::image_sources(html))
+            .unwrap_or_default()
+    }
+
+    /// Extracts searchable plain text and paragraph block spans natively.
+    pub fn extract_search_text(html: String, format: String, title: String) -> String {
+        richflow::extract_search_text(&html, &format, &title)
+    }
+
+    /// Extracts searchable plain text from one split-plan segment.
+    pub fn extract_search_text_segment(
+        plan_id: u32,
+        index: u32,
+        format: String,
+        title: String,
+    ) -> String {
+        split::with_segment_html(plan_id, index, |html| {
+            richflow::extract_search_text(html, &format, &title)
+        })
+        .unwrap_or_default()
     }
 }
 
@@ -121,13 +128,13 @@ mod split {
     ];
 
     #[derive(Clone)]
-    struct ArenaNode {
-        is_text: bool,
-        tag: String,
-        attrs: Vec<(String, String)>,
-        text: String,
-        children: Vec<usize>,
-        parent: Option<usize>,
+    pub(super) struct ArenaNode {
+        pub(super) is_text: bool,
+        pub(super) tag: String,
+        pub(super) attrs: Vec<(String, String)>,
+        pub(super) text: String,
+        pub(super) children: Vec<usize>,
+        pub(super) parent: Option<usize>,
     }
 
     #[derive(Clone)]
@@ -156,15 +163,15 @@ mod split {
         chars: usize,
     }
 
-    struct Arena {
-        nodes: Vec<ArenaNode>,
-        sheets: Vec<String>,
+    pub(super) struct Arena {
+        pub(super) nodes: Vec<ArenaNode>,
+        pub(super) sheets: Vec<String>,
         has_anchors: bool,
     }
 
-    struct Parsed {
-        arena: Arena,
-        root: usize,
+    pub(super) struct Parsed {
+        pub(super) arena: Arena,
+        pub(super) root: usize,
     }
 
     #[derive(Default)]
@@ -1295,7 +1302,7 @@ mod split {
         Some(blocks)
     }
 
-    fn parse_html(input: &str) -> Parsed {
+    pub(super) fn parse_html(input: &str) -> Parsed {
         let html = input.strip_prefix('\u{feff}').unwrap_or(input);
         let mut arena = Arena {
             nodes: Vec::new(),
@@ -2033,3 +2040,4 @@ mod split {
 }
 
 mod flatflow;
+mod richflow;

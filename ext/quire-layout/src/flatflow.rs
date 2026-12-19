@@ -1,12 +1,11 @@
 //! Native DOM -> CSS cascade -> flow layout for simple flat chapters.
 //!
-//! Flattens leaf block text into styled flow boxes, asks the native text
-//! measurer for line boxes, and lays out the vertical flow with the same
-//! margin collapsing and line ranges as the TypeScript layout engine. The
+//! Flattens leaf block text into styled flow boxes, measures lines with the
+//! platform text measurer, and lays out the vertical flow and page plan. The
 //! JSON bridge is written directly into strings to keep the dev build fast.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -30,34 +29,6 @@ struct BlockStyle {
 }
 
 impl BlockStyle {
-    fn weight_text(&self) -> String {
-        if self.font_weight >= 600 {
-            "\"bold\"".to_string()
-        } else if self.font_weight <= 300 {
-            "\"normal\"".to_string()
-        } else {
-            self.font_weight.to_string()
-        }
-    }
-    fn text_style_json(&self) -> String {
-        let mut out = String::with_capacity(180);
-        out.push_str("{\"fontSize\":");
-        push_num(&mut out, self.font_size);
-        out.push_str(",\"lineHeight\":");
-        push_num(&mut out, self.line_height);
-        out.push_str(",\"fontWeight\":");
-        out.push_str(&self.weight_text());
-        out.push_str(",\"fontStyle\":");
-        push_json_string(&mut out, &self.font_style);
-        out.push_str(",\"color\":");
-        push_json_string(&mut out, &self.color);
-        out.push_str(",\"letterSpacing\":0,\"textAlign\":");
-        push_json_string(&mut out, &self.text_align);
-        out.push_str(",\"textTransform\":\"none\",\"textDecorationLine\":\"none\",\"textIndent\":");
-        push_num(&mut out, self.text_indent_px);
-        out.push('}');
-        out
-    }
     fn full_style_json(&self) -> String {
         let mut out = String::with_capacity(420);
         out.push_str("{\"fontFamily\":");
@@ -87,48 +58,15 @@ struct FlowBlock {
     plain: String,
     style: Arc<BlockStyle>,
     style_index: usize,
-    text_style_index: usize,
     keep_with_next: bool,
 }
 
 struct FlowPlan {
     blocks: Vec<FlowBlock>,
-    text_styles: Vec<String>,
     full_styles: Vec<String>,
     width: f64,
     height: f64,
     paginate: bool,
-}
-
-struct PlanStore {
-    next_id: u32,
-    order: VecDeque<u32>,
-    plans: HashMap<u32, FlowPlan>,
-}
-
-static PLAN_STORE: OnceLock<Mutex<PlanStore>> = OnceLock::new();
-
-fn plan_store() -> &'static Mutex<PlanStore> {
-    PLAN_STORE.get_or_init(|| {
-        Mutex::new(PlanStore {
-            next_id: 1,
-            order: VecDeque::new(),
-            plans: HashMap::new(),
-        })
-    })
-}
-
-fn insert_plan(plan: FlowPlan) -> Option<u32> {
-    let mut store = plan_store().lock().ok()?;
-    while store.plans.len() >= 64 {
-        let oldest = store.order.pop_front()?;
-        store.plans.remove(&oldest);
-    }
-    let id = store.next_id;
-    store.next_id = store.next_id.wrapping_add(1).max(1);
-    store.order.push_back(id);
-    store.plans.insert(id, plan);
-    Some(id)
 }
 
 struct Settings {
@@ -778,7 +716,6 @@ fn style_cache_key(tag: &str, attrs: &[(String, String)]) -> String {
 #[derive(Clone)]
 struct StyleCacheEntry {
     style: Arc<BlockStyle>,
-    text_style_at: usize,
     full_style_index: usize,
 }
 
@@ -788,7 +725,6 @@ fn build_plan(html: &str, options_json: &str) -> Option<FlowPlan> {
     let raw_blocks: Vec<RawBlock> = flat_blocks(html)?;
     let rules = &prepared_options.rules;
     let mut blocks = Vec::with_capacity(raw_blocks.len());
-    let mut text_styles: Vec<String> = Vec::new();
     let mut full_styles: Vec<String> = Vec::new();
     let mut style_cache: HashMap<String, StyleCacheEntry> = HashMap::new();
     for raw in raw_blocks.into_iter() {
@@ -809,16 +745,6 @@ fn build_plan(html: &str, options_json: &str) -> Option<FlowPlan> {
                 text: String::new(),
             };
             let style = Arc::new(compute_style(&raw, rules, settings)?);
-            let text_style_json = style.text_style_json();
-            let text_style_at = if let Some(existing) =
-                text_styles.iter().position(|item| *item == text_style_json)
-            {
-                existing
-            } else {
-                let at = text_styles.len();
-                text_styles.push(text_style_json);
-                at
-            };
             let full_style_json = style.full_style_json();
             let full_style_index = if let Some(existing) =
                 full_styles.iter().position(|item| *item == full_style_json)
@@ -831,7 +757,6 @@ fn build_plan(html: &str, options_json: &str) -> Option<FlowPlan> {
             };
             let entry = StyleCacheEntry {
                 style,
-                text_style_at,
                 full_style_index,
             };
             style_cache.insert(lookup_key.to_string(), entry.clone());
@@ -847,69 +772,16 @@ fn build_plan(html: &str, options_json: &str) -> Option<FlowPlan> {
             plain,
             style: cached.style,
             style_index: cached.full_style_index,
-            text_style_index: cached.text_style_at,
             keep_with_next,
         });
     }
     Some(FlowPlan {
         blocks,
-        text_styles,
         full_styles,
         width: settings.width,
         height: settings.height,
         paginate: settings.paginate,
     })
-}
-
-pub(super) fn prepare(html: &str, options_json: &str) -> String {
-    let mut output = String::new();
-    let prepare_result = (|| -> Option<()> {
-        let plan = build_plan(html, options_json)?;
-        let mut measures_json = String::with_capacity(plan.blocks.len() * 100);
-        measures_json.push('[');
-        let mut first_measure = true;
-        for (index, block) in plan.blocks.iter().enumerate() {
-            if !block.plain.is_empty() {
-                if !first_measure {
-                    measures_json.push(',');
-                }
-                first_measure = false;
-                measures_json.push('[');
-                push_i64(&mut measures_json, index as i64);
-                measures_json.push(',');
-                push_i64(&mut measures_json, block.text_style_index as i64);
-                measures_json.push(',');
-                push_json_string(&mut measures_json, &block.plain);
-                measures_json.push(']');
-            }
-        }
-        measures_json.push(']');
-        let width = plan.width;
-        let height = plan.height;
-        let text_styles = plan.text_styles.clone();
-        let id = insert_plan(plan)?;
-        output.push_str("{\"ok\":true,\"id\":");
-        push_i64(&mut output, id as i64);
-        output.push_str(",\"width\":");
-        push_num(&mut output, width);
-        output.push_str(",\"styles\":[");
-        for (index, style) in text_styles.iter().enumerate() {
-            if index > 0 {
-                output.push(',');
-            }
-            output.push_str(style);
-        }
-        output.push_str("],\"measures\":");
-        output.push_str(&measures_json);
-        output.push('}');
-        let _ = height;
-        Some(())
-    })();
-    if prepare_result.is_none() {
-        "{\"ok\":false}".to_string()
-    } else {
-        output
-    }
 }
 
 thread_local! {
@@ -1196,13 +1068,42 @@ fn self_measure_plan(plan: &FlowPlan) -> Vec<Option<CompactMeasure>> {
     out
 }
 
+fn options_have_highlights(options_json: &str) -> bool {
+    serde_json::from_str::<Value>(options_json)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("highlights")
+                .and_then(Value::as_array)
+                .map(|items| !items.is_empty())
+        })
+        .unwrap_or(false)
+}
+
 pub(super) fn layout_html(html: &str, options_json: &str) -> String {
-    let result = (|| -> Option<String> {
-        let plan = build_plan(html, options_json)?;
-        let measurements = self_measure_plan(&plan);
-        finish_plan(&plan, measurements)
-    })();
-    result.unwrap_or_else(|| "{\"ok\":false}".to_string())
+    let result = if options_have_highlights(options_json) {
+        None
+    } else {
+        (|| -> Option<String> {
+            let plan = build_plan(html, options_json)?;
+            let measurements = self_measure_plan(&plan);
+            finish_plan(&plan, measurements)
+        })()
+    };
+    match result {
+        Some(output) => output,
+        None => super::richflow::layout_html(html, options_json),
+    }
+}
+
+pub(super) fn platform_width(font: &str, text: &str) -> Option<f32> {
+    let captured = PLATFORM_MEASURER.with(|slot| slot.borrow().clone());
+    captured.map(|measurer| measurer(font, text))
+}
+
+pub(super) fn platform_uniform_advance() -> Option<f32> {
+    let captured = PLATFORM_MEASURER.with(|slot| slot.borrow().clone());
+    captured.and_then(|measurer| detect_approx(&measurer))
 }
 
 fn utf16_units(text: &str) -> Vec<u16> {
@@ -1312,83 +1213,6 @@ struct CompactMeasure {
     lines: Vec<ParsedLine>,
     height: f64,
     uniform: Option<UniformLines>,
-}
-
-fn parse_until(bytes: &[u8], pos: &mut usize, end: u8) -> Option<f64> {
-    let start = *pos;
-    while *pos < bytes.len() && bytes[*pos] != end {
-        *pos += 1;
-    }
-    if *pos >= bytes.len() {
-        return None;
-    }
-    let value = std::str::from_utf8(&bytes[start..*pos]).ok()?.parse::<f64>().ok()?;
-    *pos += 1;
-    Some(value)
-}
-
-fn parse_usize_until(bytes: &[u8], pos: &mut usize, end: u8) -> Option<usize> {
-    let start = *pos;
-    while *pos < bytes.len() && bytes[*pos] != end {
-        *pos += 1;
-    }
-    if *pos >= bytes.len() {
-        return None;
-    }
-    let value = std::str::from_utf8(&bytes[start..*pos]).ok()?.parse::<usize>().ok()?;
-    *pos += 1;
-    Some(value)
-}
-
-// Compact measurement protocol from the TypeScript measurer:
-//   blockIndex,height,lineCount; len:text,x,y,width,height; ... repeated.
-fn parse_compact_measurements(
-    text: &str,
-    block_count: usize,
-) -> Option<Vec<Option<CompactMeasure>>> {
-    let mut out: Vec<Option<CompactMeasure>> = (0..block_count).map(|_| None).collect();
-    let bytes = text.as_bytes();
-    let mut pos = 0usize;
-    while pos < bytes.len() {
-        let block_index = parse_usize_until(bytes, &mut pos, b',')?;
-        if block_index >= block_count {
-            return None;
-        }
-        let height = parse_until(bytes, &mut pos, b',')?;
-        let line_count = parse_usize_until(bytes, &mut pos, b';')?;
-        let mut lines = Vec::with_capacity(line_count);
-        for _ in 0..line_count {
-            let text_units = parse_usize_until(bytes, &mut pos, b':')?;
-            let start_byte = pos;
-            let mut units = 0usize;
-            while units < text_units {
-                let ch = text[pos..].chars().next()?;
-                units += ch.len_utf16();
-                pos += ch.len_utf8();
-            }
-            if units != text_units {
-                return None;
-            }
-            let line_text = text[start_byte..pos].to_string();
-            if bytes.get(pos) != Some(&b',') {
-                return None;
-            }
-            pos += 1;
-            let _x = parse_until(bytes, &mut pos, b',')?;
-            let y = parse_until(bytes, &mut pos, b',')?;
-            let _width = parse_until(bytes, &mut pos, b',')?;
-            let line_height = parse_until(bytes, &mut pos, b';')?;
-            lines.push(ParsedLine {
-                text: line_text,
-                y,
-                height: line_height,
-                start: NO_RANGE,
-                end: NO_RANGE,
-            });
-        }
-        out[block_index] = Some(CompactMeasure { lines, height, uniform: None });
-    }
-    Some(out)
 }
 
 struct LineUnit {
@@ -1678,14 +1502,4 @@ fn finish_plan(
     }
     output.push('}');
     Some(output)
-}
-
-pub(super) fn finish(plan_id: u32, measurements_text: &str) -> String {
-    let finish_result = (|| -> Option<String> {
-        let store = plan_store().lock().ok()?;
-        let plan = store.plans.get(&plan_id)?;
-        let measurements = parse_compact_measurements(measurements_text, plan.blocks.len())?;
-        finish_plan(plan, measurements)
-    })();
-    finish_result.unwrap_or_else(|| "{\"ok\":false}".to_string())
 }

@@ -31,15 +31,6 @@ test("nested wrappers are cloned around split children", () => {
   ).join("")}</div></body></html>`;
   const prepared = prepareChapterSegments(html);
   expect(prepared.segments.length).toBeGreaterThan(1);
-  for (const segment of prepared.segments) {
-    const htmlNode = segment.children.find((child) => child.tag === "html");
-    expect(htmlNode).toBeTruthy();
-    const bodyNode = htmlNode!.children.find((child) => child.tag === "body");
-    expect(bodyNode).toBeTruthy();
-    const wrapper = bodyNode!.children.find((child) => child.tag === "div");
-    expect(wrapper).toBeTruthy();
-    expect(wrapper!.attrs.class).toBe("chapter");
-  }
   const all = prepared.segments.map((segment) => plainText(segment)).join(" ");
   expect(all).toContain("第0段");
   expect(all).toContain("第99段");
@@ -66,12 +57,7 @@ test("native splitting keeps styles, entities, anchors and attributes", () => {
   expect(prepared.sheets[0]).toContain("p{color:red}");
   expect(prepared.anchorSegments.get("first")).toBe(0);
   expect(prepared.anchorSegments.get("last")).toBe(0);
-  const root = prepared.segments[0];
-  const htmlNode = root.children.find((child) => child.tag === "html");
-  const bodyNode = htmlNode!.children.find((child) => child.tag === "body");
-  const wrapper = bodyNode!.children.find((child) => child.tag === "div");
-  expect(wrapper!.attrs["data-kind"]).toBe("a&b");
-  const text = plainText(root);
+  const text = plainText(prepared.segments[0]);
   expect(text).toContain("A & B <中> 中");
   expect(text).toContain("two &unknown;");
 });

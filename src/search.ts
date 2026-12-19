@@ -3,16 +3,12 @@
 // full-width forms while keeping a map back to the original text, and scans
 // the book in small batches so the UI stays responsive and cancellable.
 
-import { parseChapter } from "./htmlcss";
-import { unpackChapterCss } from "./chaptercss";
-import { computeStyledChapter } from "./docstyle";
-import { buildFlow, type FlowNode, type TextNode } from "./flowlayout";
-import { PALETTES } from "./theme";
+import { QuireLayout } from "quire-layout";
 import { loadSearchCache, readRawChapter, saveSearchCache } from "./store";
-import { DEFAULT_SETTINGS, type BookFormat, type ChapterInfo } from "./types";
+import type { BookFormat, ChapterInfo } from "./types";
 
 /** Bump when the extraction or block-id scheme changes. */
-export const SEARCH_INDEX_VERSION = 2;
+export const SEARCH_INDEX_VERSION = 3;
 
 export interface SearchRange {
   start: number;
@@ -102,58 +98,13 @@ export function extractSearchText(
   let plain = "";
   let blockList: SearchBlock[] = [];
   try {
-    const unpacked = unpackChapterCss(format === "txt" ? `<h2>${title}</h2>${html}` : html);
-    const parsed = parseChapter(unpacked.html);
-    const sheets = [
-      ...unpacked.sheets,
-      ...parsed.sources
-        .filter((source): source is Extract<typeof source, { kind: "inline" }> => source.kind === "inline")
-        .map((source) => source.text),
-    ];
-    const styled = computeStyledChapter(
-      parsed.root,
-      sheets,
-      {
-        fontSize: DEFAULT_SETTINGS.fontSize,
-        lineHeight: DEFAULT_SETTINGS.lineHeight,
-        paragraphSpacing: DEFAULT_SETTINGS.paragraphSpacing,
-        fontFamily: "book",
-      },
-      PALETTES.light,
-      { width: 800, height: 600, colorScheme: "light" },
-    );
-    const flow = buildFlow(styled.body, {
-      width: 800,
-      settings: DEFAULT_SETTINGS,
-      palette: PALETTES.light,
-      annotations: [],
-      chapter: 0,
-      imageSizes: new Map(),
-    });
-    const blocks: TextNode[] = [];
-    const visit = (node: FlowNode) => {
-      if (node.kind === "text") {
-        blocks.push(node);
-      } else if (node.kind === "box") {
-        for (const child of node.children) visit(child);
-      } else if (node.kind === "table") {
-        for (const row of node.rows) {
-          for (const cell of row.cells) {
-            for (const child of cell.node.children) visit(child);
-          }
-        }
-      }
+    const raw = QuireLayout.extractSearchText(html, format, title);
+    const parsed = JSON.parse(raw) as {
+      plain?: string;
+      blocks?: [string, number, number][];
     };
-    visit(flow.root);
-    for (const block of blocks) {
-      const text = block.plain;
-      if (text.length === 0) continue;
-      if (plain.length > 0) plain += "\n";
-      const start = plain.length;
-      plain += text;
-      const end = plain.length;
-      blockList.push({ id: block.id, start, end });
-    }
+    plain = parsed.plain ?? "";
+    blockList = (parsed.blocks ?? []).map(([id, start, end]) => ({ id, start, end }));
   } catch {
     plain = html
       .replace(/<[^>]*>/g, " ")

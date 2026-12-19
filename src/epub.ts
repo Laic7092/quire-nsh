@@ -12,8 +12,6 @@ import {
   resolvePath,
   toBase64,
 } from "./text";
-import { cssImports, parseFontFaces } from "./css";
-import { parseChapter } from "./htmlcss";
 import { packChapterCss } from "./chaptercss";
 import type { BookContent, BookFont, BookImage, Chapter, TocEntry } from "./types";
 
@@ -108,13 +106,14 @@ export async function parseEpub(bytes: Uint8Array, fallbackTitle: string): Promi
   for (const item of spine) {
     const raw = await zip.readText(item.path);
     if (raw === null) continue;
-    const parsed = parseChapter(raw);
     const sheets: string[] = [];
     const seen = new Set<string>();
-    for (const source of parsed.sources) {
+    for (const source of chapterStyleSources(raw)) {
       if (source.kind === "inline") {
+        if (!source.text) continue;
         await loadCssSheet(source.text, item.path, zip, sheets, seen, 0, cssCache, fonts, fontKeys);
       } else {
+        if (!source.href) continue;
         const path = resolvePath(item.path, source.href);
         if (seen.has(path)) continue;
         seen.add(path);
@@ -291,6 +290,108 @@ function firstHeading(html: string): string {
   const match = html.match(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]\s*>/i);
   const text = match ? htmlToText(match[1]).replace(/\s+/g, " ").trim() : "";
   return text.length > 0 && text.length <= 80 ? text : "";
+}
+
+interface ChapterStyleSource {
+  kind: "inline" | "link";
+  text?: string;
+  href?: string;
+}
+
+function mediaMatchesDefault(media: string | undefined): boolean {
+  const text = (media ?? "").trim().toLowerCase();
+  if (!text) return true;
+  const clauses = text.split(",").map((part) => part.trim()).filter(Boolean);
+  if (clauses.length === 0) return true;
+  return clauses.some((clause) => {
+    let body = clause;
+    const negated = /^not\s+/.test(body);
+    if (negated) body = body.replace(/^not\s+/, "");
+    const onlyPrint = /\bprint\b/.test(body) && !/\b(screen|all)\b/.test(body);
+    const onlySpeech = /\bspeech\b/.test(body) && !/\b(screen|all|print)\b/.test(body);
+    return onlyPrint || onlySpeech ? negated : true;
+  });
+}
+
+function unquoteCss(value: string): string {
+  const trimmed = value.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function cssImports(css: string): string[] {
+  const out: string[] = [];
+  const re = /@import\s+(?:url\(\s*)?(?:"([^"]+)"|'([^']+)'|([^)\s;]+))\s*\)?([^;]*);?/gi;
+  for (const match of css.matchAll(re)) {
+    const href = unquoteCss(match[1] ?? match[2] ?? match[3] ?? "");
+    const media = (match[4] ?? "").trim();
+    if (href && mediaMatchesDefault(media)) out.push(href);
+  }
+  return out;
+}
+
+interface ParsedFontFace {
+  family: string;
+  srcs: { url: string; format?: string }[];
+  weight: string;
+  style: string;
+}
+
+function parseFontFaces(css: string): ParsedFontFace[] {
+  const out: ParsedFontFace[] = [];
+  for (const match of css.matchAll(/@font-face\s*\{([^}]*)\}/gi)) {
+    const body = match[1];
+    const decl = (name: string) => {
+      const found = body.match(new RegExp(`(?:^|;)\\s*${name}\\s*:\\s*([^;]+)`, "i"));
+      return found ? found[1].trim() : "";
+    };
+    const family = unquoteCss(decl("font-family").replace(/^["']|["']$/g, ""));
+    if (!family) continue;
+    const srcText = decl("src");
+    const srcs: { url: string; format?: string }[] = [];
+    for (const source of srcText.matchAll(/url\(\s*([^)]+?)\s*\)(?:\s*format\(\s*["']?([^"')]+)["']?\s*\))?/gi)) {
+      const url = unquoteCss(source[1]);
+      if (url && !url.startsWith("data:")) {
+        srcs.push({ url, ...(source[2] ? { format: source[2].toLowerCase() } : {}) });
+      }
+    }
+    out.push({
+      family,
+      srcs,
+      weight: decl("font-weight") || "normal",
+      style: decl("font-style") || "normal",
+    });
+  }
+  return out;
+}
+
+function chapterStyleSources(raw: string): ChapterStyleSource[] {
+  const out: ChapterStyleSource[] = [];
+  const re = /<style\b([^>]*)>([\s\S]*?)<\/style\s*>|<link\b([^>]*?)\/?>/gi;
+  for (const match of raw.matchAll(re)) {
+    if (match[2] !== undefined) {
+      const open = `<style ${match[1] ?? ""}>`;
+      const media = attr(open, "media") ?? undefined;
+      if (!mediaMatchesDefault(media)) continue;
+      const text = match[2].replace(/<!\[CDATA\[/g, "").replace(/\]\]>/g, "");
+      if (text) out.push({ kind: "inline", text });
+      continue;
+    }
+    const open = `<link ${match[3] ?? ""}>`;
+    const rel = (attr(open, "rel") ?? "").toLowerCase().split(/\s+/);
+    const href = attr(open, "href");
+    const media = attr(open, "media") ?? undefined;
+    if (rel.includes("stylesheet") && href && mediaMatchesDefault(media)) {
+      out.push({ kind: "link", href });
+    }
+  }
+  return out;
 }
 
 async function readCss(

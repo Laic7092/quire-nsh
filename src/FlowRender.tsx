@@ -2,25 +2,21 @@
 // positioned in one continuous chapter flow; a page clips a window of that
 // flow with a negative top offset instead of re-rendering paragraph slices.
 
-import { effect, Image, Text, View, type Accessor, type TextStyle, type ViewStyle } from "nsh";
-import type { TextLayoutLine } from "nsh/types";
+import { Image, Text, View, type TextStyle, type ViewStyle } from "nsh";
 import {
   inlineTextStyle,
   toTextStyle,
-  type FlowBuild,
+  type ComputedStyle,
   type FlowLayout,
   type InlineNode,
   type LayoutImage,
   type LayoutPrimitive,
   type LayoutText,
-  type MeasureRequest,
   type PagePlan,
-  type TextMeasure,
   SCROLL_BUCKET_HEIGHT,
   sliceInlineNodes,
 } from "./flowlayout";
 import type { Palette } from "./theme";
-import type { ComputedStyle } from "./docstyle";
 
 export interface InlineHandlers {
   onLink?: (url: string) => void;
@@ -142,173 +138,6 @@ export function renderInline(
     }
   }
   return out;
-}
-
-/** Keep a measurement request from hanging forever if the native text view
-    never reports its layout. */
-const MEASURE_TIMEOUT = 3000;
-
-/** The offscreen measuring pass for one text block. */
-export function MeasureFlowText(props: {
-  version: number | string;
-  request: MeasureRequest;
-  palette: Palette;
-  onMeasure: (version: number | string, id: string, measure: TextMeasure) => void;
-}) {
-  const request = props.request;
-  const fontSize =
-    typeof request.textStyle.fontSize === "number" ? request.textStyle.fontSize : 16;
-  const lineHeight =
-    typeof request.textStyle.lineHeight === "number" && request.textStyle.lineHeight > 0
-      ? request.textStyle.lineHeight
-      : fontSize * 1.4;
-  let reported: TextLayoutLine[] = [];
-  let sawLines = false;
-  let sawHeight = false;
-  let measuredHeight = 0;
-  let emitted = false;
-
-  const emitMeasured = (lines: TextLayoutLine[], height: number) => {
-    if (emitted) return;
-    emitted = true;
-    const measured: TextMeasure = {
-      lines: lines.map((line, index) => {
-        const bounds = line.bounds;
-        const x = bounds?.origin?.x ?? 0;
-        const y = bounds?.origin?.y ?? index * lineHeight;
-        const width = bounds?.size?.width ?? request.width;
-        const lineBoxHeight = bounds?.size?.height ?? lineHeight;
-        return {
-          text: line.text,
-          x,
-          y,
-          width,
-          height: lineBoxHeight > 0 ? lineBoxHeight : lineHeight,
-          ascender: line.ascender,
-          descender: line.descender,
-        };
-      }),
-      height: height > 0 ? height : Math.max(lineHeight, lines.length * lineHeight),
-    };
-    props.onMeasure(props.version, request.id, measured);
-  };
-
-  const emit = () => {
-    if (emitted || !sawLines || !sawHeight) return;
-    let lines = reported;
-    const expected = Math.max(1, Math.round(measuredHeight / Math.max(1, lineHeight)));
-    if (lines.length <= 1 && expected > 1) {
-      lines = containsInlineImage(request.nodes)
-        ? [{
-            text: request.plain,
-            bounds: {
-              origin: { x: 0, y: 0 },
-              size: { width: request.width, height: measuredHeight },
-            },
-            ascender: lineHeight * 0.8,
-            descender: lineHeight * 0.2,
-            capHeight: lineHeight * 0.7,
-            xHeight: lineHeight * 0.5,
-          }]
-        : synthesizeLines(request.plain, request.width, lineHeight, expected);
-    }
-    emitMeasured(lines, measuredHeight);
-  };
-
-  const emitFallback = () => {
-    if (emitted) return;
-    const plain = request.plain;
-    const charsPerLine = Math.max(1, Math.floor(request.width / Math.max(1, fontSize)));
-    const count = Math.max(1, Math.ceil(Math.max(1, plain.length) / charsPerLine));
-    emitMeasured(
-      synthesizeLines(plain, request.width, lineHeight, count),
-      measuredHeight > 0 ? measuredHeight : count * lineHeight,
-    );
-  };
-
-  effect(() => {
-    const timer = setTimeout(emitFallback, MEASURE_TIMEOUT);
-    return () => clearTimeout(timer);
-  });
-
-  return (
-    <Text
-      style={{ ...request.textStyle, width: request.width }}
-      onLayout={(event) => {
-        if (event.bounds.size.height <= 0) return;
-        measuredHeight = event.bounds.size.height;
-        sawHeight = true;
-        emit();
-      }}
-      onTextLayout={(event) => {
-        reported = event.lines;
-        sawLines = true;
-        emit();
-      }}
-    >
-      {request.nodes.length === 0
-        ? request.plain
-        : renderInline(request.nodes, props.palette, {})}
-    </Text>
-  );
-}
-
-/** Shared offscreen measurement pass for a list of text requests. */
-export function MeasurePass(props: {
-  version: Accessor<number | string>;
-  requests: Accessor<readonly MeasureRequest[]>;
-  palette: Accessor<Palette>;
-  onMeasure: (version: number | string, id: string, measure: TextMeasure) => void;
-}) {
-  return (
-    <Each of={props.requests()} key={(request) => `${props.version()}:${request.id}`}>
-      {(request) => (
-        <MeasureFlowText
-          version={props.version()}
-          request={request()}
-          palette={props.palette()}
-          onMeasure={props.onMeasure}
-        />
-      )}
-    </Each>
-  );
-}
-
-function containsInlineImage(nodes: readonly InlineNode[]): boolean {
-  for (const node of nodes) {
-    if (node.type === "image") return true;
-    if (node.type === "group" && containsInlineImage(node.children)) return true;
-    if (node.type === "ruby") {
-      if (containsInlineImage(node.base)) return true;
-    }
-  }
-  return false;
-}
-
-function synthesizeLines(
-  plain: string,
-  width: number,
-  lineHeight: number,
-  count: number,
-): TextLayoutLine[] {
-  const lines: TextLayoutLine[] = [];
-  const total = Math.max(1, count);
-  const chars = Math.max(1, Math.ceil(plain.length / total));
-  for (let index = 0; index < total; index += 1) {
-    const text = plain.slice(index * chars, (index + 1) * chars);
-    lines.push({
-      text,
-      bounds: {
-        origin: { x: 0, y: index * lineHeight },
-        size: { width: Math.min(width, text.length * 8), height: lineHeight },
-      },
-      ascender: lineHeight * 0.8,
-      descender: lineHeight * 0.2,
-      capHeight: lineHeight * 0.7,
-      xHeight: lineHeight * 0.5,
-    });
-  }
-  return lines;
 }
 
 function resolveBorderColor(color: string | null, fallback: string): string {
@@ -788,12 +617,4 @@ export function FlowScrollView(props: {
       </Each>
     </View>
   );
-}
-
-/** Collects the measurement requests still without a result. */
-export function pendingMeasures(
-  build: FlowBuild,
-  measured: Map<string, TextMeasure>,
-): MeasureRequest[] {
-  return build.measures.filter((request) => !measured.has(request.id));
 }

@@ -34,10 +34,9 @@ import {
   type ImageSize,
   type PagePlan,
 } from "./flowlayout";
-import { FlowLayer, MeasurePass } from "./FlowRender";
+import { FlowLayer } from "./FlowRender";
 import {
   LayoutCache,
-  createFlowMeasurer,
   flowCacheKey,
   flowSettingsSignature,
 } from "./flowSession";
@@ -261,7 +260,6 @@ export function PagedReader(props: PagedProps) {
   let disposed = false;
   let generation = 0;
   let nextPageId = 1;
-  const measurer = createFlowMeasurer();
   const cache = new LayoutCache<SegmentLayout>(SEGMENT_CACHE_SIZE);
   const chapterPlans = new Map<number, PlanEntry>();
   const imageSizes = new Map<string, ImageSize>();
@@ -345,7 +343,6 @@ export function PagedReader(props: PagedProps) {
     animTarget = null;
     stopTurning();
     position.set(0);
-    measurer.cancel();
     if (prefetchTimer !== undefined) {
       clearTimeout(prefetchTimer);
       prefetchTimer = undefined;
@@ -791,8 +788,8 @@ export function PagedReader(props: PagedProps) {
       contentKey: contentFingerprint(raw),
       plan:
         props.format === "txt" && raw.length >= LAZY_TXT_THRESHOLD
-          ? prepareChapterSegmentsLazy(html, { nativeRoots: true })
-          : prepareChapterSegments(html, { nativeRoots: true }),
+          ? prepareChapterSegmentsLazy(html)
+          : prepareChapterSegments(html),
     };
     chapterPlans.set(index, entry);
     while (chapterPlans.size > PLAN_CACHE_SIZE) {
@@ -925,7 +922,7 @@ export function PagedReader(props: PagedProps) {
       }
       pendingLayouts.delete(segId);
       if (backgroundKey === segId) backgroundKey = null;
-      const pages = paginateFlow(laidOut, height, { orphans: 2, widows: 2 });
+      const pages = paginateFlow(laidOut, height);
       const segmentLayout: SegmentLayout = {
         key,
         segment: segIndex,
@@ -953,7 +950,6 @@ export function PagedReader(props: PagedProps) {
             document: { root, sheets: entry.plan.sheets },
             ...options,
           },
-          measurer,
           isCancelled,
         );
         if (laidOut) commit(laidOut);
@@ -969,7 +965,6 @@ export function PagedReader(props: PagedProps) {
               document: fallbackChapterDocument("此章节无法显示"),
               ...options,
             },
-            measurer,
             isCancelled,
           );
           if (fallback) commit(fallback);
@@ -1482,7 +1477,6 @@ export function PagedReader(props: PagedProps) {
     void position.stop();
     props.register(null);
     generation += 1;
-    measurer.cancel();
     if (interactionTimer !== undefined) clearTimeout(interactionTimer);
     if (scrollingTimer !== undefined) clearTimeout(scrollingTimer);
     if (prefetchTimer !== undefined) clearTimeout(prefetchTimer);
@@ -1710,24 +1704,6 @@ export function PagedReader(props: PagedProps) {
         </View>
       </If>
 
-      {/* Offscreen measuring pass: `<Text onTextLayout>` reports the native
-          line boxes once per block; atomic blocks report their height. */}
-      <View
-        style={{
-          position: "absolute",
-          left: -20000,
-          top: 0,
-          width: textWidth(),
-          opacity: 0,
-        }}
-      >
-        <MeasurePass
-          version={measurer.version}
-          requests={measurer.requests}
-          palette={props.palette}
-          onMeasure={measurer.report}
-        />
-      </View>
     </View>
   );
 }
