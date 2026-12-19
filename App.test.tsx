@@ -584,6 +584,41 @@ test("reading buttons are finger-sized glass targets", async () => {
   }
 });
 
+test("scroll mode keeps enough chapters loaded to scroll from the first screen", async () => {
+  const app = await open("./App.tsx", {
+    storage: seedBook({ title: "短章之书", chapters: 4, repeat: 8 }),
+  });
+  await app.waitFor("id:library");
+  await app.press("text:短章之书");
+  await app.waitFor("id:reader");
+  await app.wait(400);
+  expect(app.layout("id:chapter-row-0")).not.toBeNull();
+  expect(app.layout("id:chapter-row-2")).not.toBeNull();
+  await app.scroll("id:reader-scroll", 500);
+  await app.wait(500);
+  const progress = JSON.parse(app.storage()["quire.progress.seed1"] ?? "{}") as {
+    chapter?: number;
+  };
+  expect(progress.chapter).toBeGreaterThanOrEqual(1);
+});
+
+test("scroll mode can scroll back into the previous chapter from its start", async () => {
+  const app = await open("./App.tsx", {
+    storage: seedBook({ title: "回看之书", chapters: 3, chapter: 2, repeat: 60 }),
+  });
+  await app.waitFor("id:library");
+  await app.press("text:回看之书");
+  await app.waitFor("id:reader");
+  await app.wait(400);
+  expect(app.layout("id:chapter-row-1")).not.toBeNull();
+  await app.scroll("id:reader-scroll", -700);
+  await app.wait(500);
+  const progress = JSON.parse(app.storage()["quire.progress.seed1"] ?? "{}") as {
+    chapter?: number;
+  };
+  expect(progress.chapter).toBeLessThan(2);
+});
+
 test("scroll mode fills the screen behind system insets", async () => {
   const app = await open("./App.tsx", {
     storage: seedBook({ title: "满屏之书", chapters: 3, chapter: 1, mode: "scroll" }),

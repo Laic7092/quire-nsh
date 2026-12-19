@@ -12,6 +12,12 @@
       "version": "0.1.0",
       "path": "ext/quire-legado",
       "module": "quire-legado"
+    },
+    {
+      "name": "quire-reader",
+      "version": "0.1.0",
+      "path": "ext/quire-reader",
+      "module": "quire-reader"
     }
   ]
 }

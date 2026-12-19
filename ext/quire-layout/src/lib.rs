@@ -22,6 +22,50 @@ pub fn TextMetricsBridge() -> impl IntoElement {
     view()
 }
 
+/// Public Rust API for the reader UI crate: parse/split/layout/query one chapter.
+pub mod api {
+    use super::{flatflow, richflow, split};
+
+    /// Runs the native flat/rich layout pipeline for chapter HTML.
+    pub fn layout_html(html: &str, options_json: &str) -> String {
+        flatflow::layout_html(html, options_json)
+    }
+
+    /// Splits chapter HTML into a native plan and returns its metadata JSON.
+    pub fn split_chapter(html: &str) -> Result<serde_json::Value, String> {
+        split::split_chapter(html)
+    }
+
+    /// Layout of one segment of a native split plan.
+    pub fn layout_segment(plan_id: u32, index: u32, options_json: &str) -> String {
+        split::with_segment_html(plan_id, index, |html| {
+            flatflow::layout_html(html, options_json)
+        })
+        .unwrap_or_default()
+    }
+
+    /// Copies one segment's HTML out of a split plan.
+    pub fn segment_html(plan_id: u32, index: u32) -> String {
+        split::with_segment_html(plan_id, index, |html| html.to_string()).unwrap_or_default()
+    }
+
+    /// Image sources referenced by chapter HTML.
+    pub fn image_sources(html: &str) -> String {
+        richflow::image_sources(html)
+    }
+
+    /// Image sources referenced by a split-plan segment.
+    pub fn segment_image_sources(plan_id: u32, index: u32) -> String {
+        split::with_segment_html(plan_id, index, |html| richflow::image_sources(html))
+            .unwrap_or_else(|| "[]".to_string())
+    }
+
+    /// Plain text / search blocks extracted from chapter HTML.
+    pub fn search_text(html: &str, format: &str, title: &str) -> String {
+        richflow::extract_search_text(html, format, title)
+    }
+}
+
 /// Native chapter splitting entry point.
 #[module]
 pub struct QuireLayout;

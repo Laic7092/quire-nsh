@@ -22,6 +22,7 @@ import type { ComputedStyle, InlineNode } from "./flowlayout";
 import {
   nativeSegmentHandle,
   nativeSegmentHtml,
+  nativeSegmentImages,
   nativeSegmentRoot,
   type NativeSegmentHandle,
   type NativeSegmentRoot,
@@ -530,6 +531,7 @@ function hydrateNativeLayout(payload: NativeFinished, paged: boolean): FlowLayou
 }
 
 async function nativeLayoutChapterFlow(
+  root: NativeSegmentRoot,
   html: string | null,
   handle: NativeSegmentHandle | null,
   options: ChapterFlowLayoutOptions,
@@ -538,15 +540,16 @@ async function nativeLayoutChapterFlow(
   const { document, width, height, settings, palette, annotations, chapter, imageSizes } = options;
   const paged = options.paginate !== false;
   try {
-    const sourcesRaw = handle
-      ? handle.images()
-      : QuireLayout.flatFlowImages(html ?? "");
+    const sourcesRaw = nativeSegmentImages(root);
     const sources = JSON.parse(sourcesRaw || "[]") as string[];
     const missing = sources.filter((src) => !imageSizes.has(src));
     if (missing.length > 0) await loadImageSizes(missing, imageSizes);
     if (isCancelled()) return null;
     const sizes: Record<string, { width: number; height: number }> = {};
-    for (const [src, size] of imageSizes) sizes[src] = size;
+    for (const src of sources) {
+      const size = imageSizes.get(src);
+      if (size) sizes[src] = size;
+    }
     const highlights = annotations
       .filter(
         (item) =>
@@ -595,5 +598,5 @@ export async function layoutChapterFlow(
   const handle = nativeSegmentHandle(document.root);
   const nativeHtml = handle ? null : nativeSegmentHtml(document.root);
   if (!handle && nativeHtml === null) return null;
-  return nativeLayoutChapterFlow(nativeHtml, handle, options, isCancelled);
+  return nativeLayoutChapterFlow(document.root, nativeHtml, handle, options, isCancelled);
 }

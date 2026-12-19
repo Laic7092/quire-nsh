@@ -4870,7 +4870,32 @@ fn css_owned(css: &str) -> String {
 // ---------------------------------------------------------------------------
 // Auxiliary native queries: image sources and search text
 
+fn may_contain_image_tag(html: &str) -> bool {
+    let bytes = html.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let rest = &bytes[i + 1..];
+            let starts = |needle: &[u8]| {
+                rest.len() >= needle.len()
+                    && rest[..needle.len()]
+                        .iter()
+                        .zip(needle)
+                        .all(|(a, b)| a.eq_ignore_ascii_case(b))
+            };
+            if starts(b"img") || starts(b"image") || starts(b"svg") {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 pub(super) fn image_sources(html: &str) -> String {
+    if !may_contain_image_tag(html) {
+        return "[]".to_string();
+    }
     let parsed = parse_html(html);
     let arena = parsed.arena;
     let mut out: Vec<String> = Vec::new();

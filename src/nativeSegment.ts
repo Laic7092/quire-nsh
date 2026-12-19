@@ -6,6 +6,7 @@ import { QuireLayout } from "quire-layout";
 
 const nativeHtml = new WeakMap<NativeSegmentRoot, string>();
 const nativeHandles = new WeakMap<NativeSegmentRoot, NativeSegmentHandle>();
+const nativeImages = new WeakMap<NativeSegmentRoot, string>();
 
 /** A segment whose HTML stays inside a native split plan until needed. */
 export interface NativeSegmentHandle {
@@ -47,6 +48,23 @@ export function nativeSegmentHtml(root: NativeSegmentRoot): string | null {
   const handle = nativeHandles.get(root);
   if (handle) return handle.html();
   return nativeHtml.get(root) ?? null;
+}
+
+/** Image source lookup is immutable for a root and can be reused across
+    relayouts; scanning huge TXT chapters on every font change is wasted work. */
+export function nativeSegmentImages(root: NativeSegmentRoot): string {
+  const cached = nativeImages.get(root);
+  if (cached !== undefined) return cached;
+  const handle = nativeHandles.get(root);
+  let raw: string;
+  if (handle) {
+    raw = handle.images();
+  } else {
+    const html = nativeHtml.get(root);
+    raw = html === null || html === undefined ? "[]" : QuireLayout.flatFlowImages(html);
+  }
+  nativeImages.set(root, raw);
+  return raw;
 }
 
 export function nativeSegmentText(root: NativeSegmentRoot): string {

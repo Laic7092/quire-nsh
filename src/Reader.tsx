@@ -45,8 +45,7 @@ import { Page } from "./ui/Page";
 import { Sheet } from "./ui/Sheet";
 import { glassSurface, glassTintSurface, isMobile } from "./ui/surface";
 import { ReaderSettingsPanel } from "./reader/ReaderSettings";
-import { PagedReader } from "./Paged";
-import { SeamlessReader } from "./Seamless";
+import { PagedView, ScrollView } from "quire-reader";
 import {
   clamp,
   externalUrl,
@@ -54,13 +53,12 @@ import {
   linkDestination,
   type ChapterSource,
   type JumpRequest,
-  type PagedApi,
   type PositionReport,
   type SearchTarget,
 } from "./reading";
 import { searchBook, type SearchHit, type SearchSnapshot } from "./search";
 import { loadChapter, loadFontBytes } from "./store";
-import { registerBookFonts } from "./fonts";
+import { fontRevision, registerBookFonts } from "./fonts";
 import { recordReading } from "./stats";
 import { PALETTES } from "./theme";
 import type {
@@ -108,6 +106,7 @@ export function Reader(props: ReaderProps) {
   const chapter = signal(startChapter);
   const fraction = signal(clamp(props.initial.fraction, 0, 1));
   const jump = signal<JumpRequest>({ chapter: startChapter, fraction: fraction(), seq: 0 });
+  const pagedTap = signal<{ seq: number; x: number }>({ seq: 0, x: 0 });
   const tocOpen = signal(false);
   const settingsOpen = signal(false);
   const annotations = signal<BookAnnotation[]>([]);
@@ -259,7 +258,19 @@ export function Reader(props: ReaderProps) {
     return text;
   });
 
-  let pagedApi: PagedApi | null = null;
+  const chaptersTextJson = computed(() => {
+    chapterRevision();
+    const map: Record<string, string> = {};
+    for (const [index, html] of chapterTexts) map[String(index)] = html;
+    return JSON.stringify(map);
+  });
+  const chaptersJson = computed(() => JSON.stringify(props.content.chapters));
+  const paletteJson = computed(() => JSON.stringify(palette()));
+  const jumpJson = computed(() => JSON.stringify(jump()));
+  const pagedTapJson = computed(() => JSON.stringify(pagedTap()));
+  const annotationsJson = computed(() => JSON.stringify(displayAnnotations()));
+  const settingsJson = computed(() => JSON.stringify(props.settings()));
+
   let saveTimer: number | undefined;
 
   function percentOf(index: number, value: number): number {
@@ -411,12 +422,10 @@ export function Reader(props: ReaderProps) {
   }
 
   function stepNext() {
-    if (mode() === "paged" && pagedApi && pagedApi.next()) return;
     if (chapter() < chapterCount - 1) jumpTo(chapter() + 1, 0);
   }
 
   function stepPrev() {
-    if (mode() === "paged" && pagedApi && pagedApi.prev()) return;
     if (chapter() > 0) jumpTo(chapter() - 1, 1);
   }
 
@@ -495,11 +504,8 @@ export function Reader(props: ReaderProps) {
   function handleTap(x: number) {
     if (Date.now() < tapSuppressedUntil) return;
     if (mode() === "paged") {
-      const width = surfaceWidth();
-      if (width > 0) {
-        if (x < width * 0.25) return turn(-1);
-        if (x > width * 0.75) return turn(1);
-      }
+      pagedTap.set({ seq: pagedTap().seq + 1, x });
+      return;
     }
     chrome.set(!chrome());
   }
@@ -756,50 +762,56 @@ export function Reader(props: ReaderProps) {
         <If
           when={mode() === "scroll"}
           else={
-            <PagedReader
-              chapters={props.content.chapters}
-              source={source}
+            <PagedView
               title={props.meta.title}
+              chaptersJson={chaptersJson()}
+              chaptersTextJson={chaptersTextJson()}
               format={props.content.format}
-              start={() => ({ chapter: chapter(), fraction: fraction() })}
-              jump={jump}
-              settings={props.settings}
-              palette={palette}
-              annotations={displayAnnotations}
-              annotationRevision={annotationRevision}
+              revision={chapterRevision()}
+              settingsJson={settingsJson()}
+              paletteJson={paletteJson()}
+              annotationsJson={annotationsJson()}
+              annotationRevision={annotationRevision()}
+              startJson={JSON.stringify({ chapter: chapter(), fraction: fraction() })}
+              jumpJson={jumpJson()}
+              fontRevision={fontRevision()}
+              tapJson={pagedTapJson()}
+              onNeedChapter={({ chapter: index }) => source.ensure(index)}
               onPosition={reportPosition}
-              onLink={handleLink}
-              onLinkLongPress={handleLinkLongPress}
+              onLink={({ chapter: from, url }) => handleLink(from, url)}
+              onLinkLongPress={({ chapter: from, url }) => handleLinkLongPress(from, url)}
               onImage={(image) => preview.set(image)}
-              onSelection={reportSelection}
-              onHighlight={(chapterIndex) => addHighlight(chapterIndex)}
-              onNote={(chapterIndex) => startNote(chapterIndex)}
+              onSelection={(info) => reportSelection(info)}
+              onHighlight={({ chapter: index }) => addHighlight(index)}
+              onNote={({ chapter: index }) => startNote(index)}
               onTurn={() => {
                 chrome.set(false);
                 statPages += 1;
               }}
-              register={(api) => {
-                pagedApi = api;
-              }}
+              onChrome={() => chrome.set(!chrome())}
             />
           }
         >
-          <SeamlessReader
-            chapters={props.content.chapters}
-            source={source}
+          <ScrollView
+            chaptersJson={chaptersJson()}
+            chaptersTextJson={chaptersTextJson()}
             format={props.content.format}
-            start={() => ({ chapter: chapter(), fraction: fraction() })}
-            jump={jump}
-            settings={props.settings}
-            palette={palette}
-            annotations={displayAnnotations}
+            revision={chapterRevision()}
+            settingsJson={settingsJson()}
+            paletteJson={paletteJson()}
+            annotationsJson={annotationsJson()}
+            annotationRevision={annotationRevision()}
+            startJson={JSON.stringify({ chapter: chapter(), fraction: fraction() })}
+            jumpJson={jumpJson()}
+            fontRevision={fontRevision()}
+            onNeedChapter={({ chapter: index }) => source.ensure(index)}
             onPosition={reportPosition}
-            onLink={handleLink}
-            onLinkLongPress={handleLinkLongPress}
+            onLink={({ chapter: from, url }) => handleLink(from, url)}
+            onLinkLongPress={({ chapter: from, url }) => handleLinkLongPress(from, url)}
             onImage={(image) => preview.set(image)}
-            onSelection={reportSelection}
-            onHighlight={(chapterIndex) => addHighlight(chapterIndex)}
-            onNote={(chapterIndex) => startNote(chapterIndex)}
+            onSelection={(info) => reportSelection(info)}
+            onHighlight={({ chapter: index }) => addHighlight(index)}
+            onNote={({ chapter: index }) => startNote(index)}
           />
         </If>
       </View>
