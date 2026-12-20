@@ -4,9 +4,7 @@
 //! platform text measurer, and lays out the vertical flow and page plan. The
 //! JSON bridge is written directly into strings to keep the dev build fast.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::Value;
@@ -562,7 +560,7 @@ fn compute_style(block: &RawBlock, rules: &[Rule], settings: &Settings) -> Optio
         let extra = (root_font * settings.line_height).max(1.0) * settings.paragraph_spacing;
         style.margin_bottom += extra;
     }
-    style.line_height = (style.font_size * settings.line_height).max(1.0);
+    style.line_height = (style.font_size * settings.line_height).round().max(1.0);
     Some(style)
 }
 
@@ -784,290 +782,6 @@ fn build_plan(html: &str, options_json: &str) -> Option<FlowPlan> {
     })
 }
 
-thread_local! {
-    static PLATFORM_MEASURER: RefCell<Option<Rc<dyn Fn(&str, &str) -> f32>>> =
-        RefCell::new(None);
-}
-
-pub fn set_platform_measurer<F>(measurer: F)
-where
-    F: Fn(&str, &str) -> f32 + 'static,
-{
-    PLATFORM_MEASURER.with(|slot| {
-        *slot.borrow_mut() = Some(Rc::new(measurer));
-    });
-}
-
-fn css_font(style: &BlockStyle) -> String {
-    let family = if style.font_family.is_empty() {
-        "system-ui"
-    } else {
-        style.font_family.as_str()
-    };
-    if style.font_style == "italic" {
-        format!("italic {} {}px {}", style.font_weight, style.font_size, family)
-    } else {
-        format!("{} {}px {}", style.font_weight, style.font_size, family)
-    }
-}
-
-fn fake_measure(plan: &FlowPlan, block: &FlowBlock) -> CompactMeasure {
-    let fs = block.style.font_size.max(1.0);
-    let lh = block.style.line_height.max(1.0);
-    let per_line = ((plan.width / fs).floor() as usize).max(1);
-    let total_units = block.plain.encode_utf16().count();
-    let count = ((total_units.max(1) + per_line - 1) / per_line).max(1);
-    CompactMeasure {
-        lines: Vec::new(),
-        height: count as f64 * lh,
-        uniform: Some(UniformLines {
-            count,
-            height: lh,
-            chunk: per_line,
-            total_units,
-        }),
-    }
-}
-
-fn is_cjk(ch: char) -> bool {
-    let code = ch as u32;
-    (0x2E80..=0x9FFF).contains(&code)
-        || (0xAC00..=0xD7AF).contains(&code)
-        || (0xF900..=0xFAFF).contains(&code)
-        || (0xFF00..=0xFFEF).contains(&code)
-        || (0x20000..=0x2FA1F).contains(&code)
-}
-
-fn approx_measure(plan: &FlowPlan, block: &FlowBlock, advance: f32) -> CompactMeasure {
-    let lh = block.style.line_height.max(1.0);
-    let total_units = block.plain.encode_utf16().count();
-    let plain_units = total_units.max(1);
-    let total = plain_units as f32 * advance;
-    let max_width = plan.width as f32;
-    let indent = block.style.text_indent_px.max(0.0) as f32;
-    let line_count = if max_width <= 0.0 {
-        1.0f32
-    } else if indent <= 0.0 {
-        (total / max_width).ceil().max(1.0)
-    } else {
-        let first = (max_width - indent).max(0.0);
-        if total <= first {
-            1.0
-        } else {
-            1.0 + ((total - first) / max_width).ceil()
-        }
-    };
-    let count = line_count.max(1.0) as usize;
-    let chunk = (plain_units + count - 1) / count;
-    CompactMeasure {
-        lines: Vec::new(),
-        height: count as f64 * lh,
-        uniform: Some(UniformLines {
-            count,
-            height: lh,
-            chunk,
-            total_units,
-        }),
-    }
-}
-
-fn measure_char(
-    font: &str,
-    measurer: &Rc<dyn Fn(&str, &str) -> f32>,
-    cache: &mut HashMap<String, HashMap<char, f32>>,
-    ch: char,
-) -> f32 {
-    let entry = cache.entry(font.to_string()).or_default();
-    if let Some(width) = entry.get(&ch) {
-        return *width;
-    }
-    let text: String = ch.to_string();
-    let width = measurer(font, &text);
-    entry.insert(ch, width);
-    width
-}
-
-fn push_wrapped_line(lines: &mut Vec<String>, current: &mut String, current_width: &mut f32) {
-    while current.ends_with(' ') {
-        current.pop();
-    }
-    lines.push(std::mem::take(current));
-    *current_width = 0.0;
-}
-
-#[allow(clippy::too_many_arguments)]
-fn flush_wrapped_word(
-    font: &str,
-    measurer: &Rc<dyn Fn(&str, &str) -> f32>,
-    cache: &mut HashMap<String, HashMap<char, f32>>,
-    word: &mut String,
-    word_width: &mut f32,
-    current: &mut String,
-    current_width: &mut f32,
-    lines: &mut Vec<String>,
-    line_avail: &mut f32,
-    max_width: f32,
-) {
-    if word.is_empty() {
-        return;
-    }
-    let token_width = *word_width;
-    if *current_width > 0.0 && *current_width + token_width > *line_avail + 0.01 {
-        push_wrapped_line(lines, current, current_width);
-        *line_avail = max_width;
-    }
-    if token_width > *line_avail + 0.01 {
-        for ch in word.chars() {
-            let cw = measure_char(font, measurer, cache, ch);
-            if *current_width > 0.0 && *current_width + cw > *line_avail + 0.01 {
-                push_wrapped_line(lines, current, current_width);
-                *line_avail = max_width;
-            }
-            current.push(ch);
-            *current_width += cw;
-        }
-    } else {
-        current.push_str(word);
-        *current_width += token_width;
-    }
-    word.clear();
-    *word_width = 0.0;
-}
-
-fn wrap_platform_measure(
-    plan: &FlowPlan,
-    block: &FlowBlock,
-    style_font: &str,
-    measurer: &Rc<dyn Fn(&str, &str) -> f32>,
-    char_cache: &mut HashMap<String, HashMap<char, f32>>,
-) -> CompactMeasure {
-    let lh = block.style.line_height.max(1.0);
-    let max_width = plan.width as f32;
-    let indent = block.style.text_indent_px.max(0.0) as f32;
-    let mut lines_text: Vec<String> = Vec::new();
-    let mut current = String::new();
-    let mut current_width = 0.0f32;
-    let mut word = String::new();
-    let mut word_width = 0.0f32;
-    let mut line_avail = if indent > 0.0 {
-        (max_width - indent).max(0.0)
-    } else {
-        max_width
-    };
-    for ch in block.plain.chars() {
-        if ch == ' ' {
-            flush_wrapped_word(
-                style_font,
-                measurer,
-                char_cache,
-                &mut word,
-                &mut word_width,
-                &mut current,
-                &mut current_width,
-                &mut lines_text,
-                &mut line_avail,
-                max_width,
-            );
-            if current_width > 0.0 && !current.ends_with(' ') {
-                let sw = measure_char(style_font, measurer, char_cache, ch);
-                if current_width + sw <= line_avail + 0.01 {
-                    current.push(' ');
-                    current_width += sw;
-                } else {
-                    push_wrapped_line(&mut lines_text, &mut current, &mut current_width);
-                    line_avail = max_width;
-                }
-            }
-        } else if is_cjk(ch) {
-            flush_wrapped_word(
-                style_font,
-                measurer,
-                char_cache,
-                &mut word,
-                &mut word_width,
-                &mut current,
-                &mut current_width,
-                &mut lines_text,
-                &mut line_avail,
-                max_width,
-            );
-            let cw = measure_char(style_font, measurer, char_cache, ch);
-            if current_width > 0.0 && current_width + cw > line_avail + 0.01 {
-                push_wrapped_line(&mut lines_text, &mut current, &mut current_width);
-                line_avail = max_width;
-            }
-            current.push(ch);
-            current_width += cw;
-        } else {
-            word.push(ch);
-            word_width += measure_char(style_font, measurer, char_cache, ch);
-        }
-    }
-    flush_wrapped_word(
-        style_font,
-        measurer,
-        char_cache,
-        &mut word,
-        &mut word_width,
-        &mut current,
-        &mut current_width,
-        &mut lines_text,
-        &mut line_avail,
-        max_width,
-    );
-    if !current.is_empty() || lines_text.is_empty() {
-        lines_text.push(current);
-    }
-    let mut lines = Vec::with_capacity(lines_text.len());
-    for (index, text) in lines_text.into_iter().enumerate() {
-        lines.push(ParsedLine {
-            text,
-            y: index as f64 * lh,
-            height: lh,
-            start: NO_RANGE,
-            end: NO_RANGE,
-        });
-    }
-    let height = lines.len() as f64 * lh;
-    CompactMeasure { lines, height, uniform: None }
-}
-
-fn detect_approx(measure: &Rc<dyn Fn(&str, &str) -> f32>) -> Option<f32> {
-    let font = "16px system-ui";
-    let wi = measure(font, "i");
-    let ww = measure(font, "W");
-    if wi <= 0.0 || ww <= 0.0 || (wi - ww).abs() > 0.01 {
-        return None;
-    }
-    let w4 = measure(font, "iiii");
-    if (w4 - wi * 4.0).abs() > 0.02 {
-        return None;
-    }
-    Some(wi)
-}
-
-fn self_measure_plan(plan: &FlowPlan) -> Vec<Option<CompactMeasure>> {
-    let captured = PLATFORM_MEASURER.with(|slot| slot.borrow().clone());
-    let approx = captured.as_ref().and_then(detect_approx);
-    let mut char_cache: HashMap<String, HashMap<char, f32>> = HashMap::new();
-    let mut out: Vec<Option<CompactMeasure>> = (0..plan.blocks.len()).map(|_| None).collect();
-    for (index, block) in plan.blocks.iter().enumerate() {
-        if block.plain.is_empty() {
-            continue;
-        }
-        let measure = if let (Some(_measurer), Some(advance)) = (&captured, approx) {
-            approx_measure(plan, block, advance)
-        } else if let Some(measurer) = &captured {
-            let font = css_font(&block.style);
-            wrap_platform_measure(plan, block, &font, measurer, &mut char_cache)
-        } else {
-            fake_measure(plan, block)
-        };
-        out[index] = Some(measure);
-    }
-    out
-}
-
 fn options_have_highlights(options_json: &str) -> bool {
     serde_json::from_str::<Value>(options_json)
         .ok()
@@ -1080,139 +794,103 @@ fn options_have_highlights(options_json: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub(super) fn layout_html(html: &str, options_json: &str) -> String {
-    let result = if options_have_highlights(options_json) {
-        None
-    } else {
-        (|| -> Option<String> {
-            let plan = build_plan(html, options_json)?;
-            let measurements = self_measure_plan(&plan);
-            finish_plan(&plan, measurements)
-        })()
-    };
-    match result {
-        Some(output) => output,
-        None => super::richflow::layout_html(html, options_json),
-    }
-}
-
-pub(super) fn platform_width(font: &str, text: &str) -> Option<f32> {
-    let captured = PLATFORM_MEASURER.with(|slot| slot.borrow().clone());
-    captured.map(|measurer| measurer(font, text))
-}
-
-pub(super) fn platform_uniform_advance() -> Option<f32> {
-    let captured = PLATFORM_MEASURER.with(|slot| slot.borrow().clone());
-    captured.and_then(|measurer| detect_approx(&measurer))
-}
-
-fn utf16_units(text: &str) -> Vec<u16> {
-    text.encode_utf16().collect()
-}
-
-fn is_space_unit(unit: u16) -> bool {
-    matches!(unit, 32 | 9 | 10 | 13 | 12 | 160)
-}
-
-fn find_units(haystack: &[u16], needle: &[u16]) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(0);
-    }
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
-}
-
-fn line_ranges(plain: &str, lines: &[ParsedLine]) -> Option<Vec<(usize, usize)>> {
-    let plain_units = utf16_units(plain);
-    let mut ranges = Vec::with_capacity(lines.len());
-    let mut cursor = 0usize;
-    for line in lines {
-        let text_units = utf16_units(&line.text);
-        let mut start = cursor;
-        if !text_units.is_empty() && !is_space_unit(text_units[0]) {
-            while start < plain_units.len() && is_space_unit(plain_units[start]) {
-                start += 1;
-            }
+fn serialize_requests(plan: &FlowPlan) -> String {
+    let mut out = String::new();
+    out.push_str("{\"ok\":true,\"rich\":false,\"width\":");
+    push_num(&mut out, plan.width);
+    out.push_str(",\"height\":");
+    push_num(&mut out, plan.height);
+    out.push_str(",\"styles\":[");
+    for (index, style) in plan.full_styles.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
         }
-        let end;
-        if plain_units
-            .get(start..)
-            .is_some_and(|rest| rest.starts_with(&text_units))
-        {
-            end = start + text_units.len();
-        } else {
-            let found = find_units(&plain_units[cursor..], &text_units)? + cursor;
-            if !plain_units[cursor..found]
-                .iter()
-                .all(|&unit| is_space_unit(unit))
-            {
-                return None;
-            }
-            start = found;
-            end = found + text_units.len();
-        }
-        ranges.push((start, end));
-        cursor = end;
+        out.push_str(style);
     }
-    if !plain_units[cursor..]
-        .iter()
-        .all(|&unit| is_space_unit(unit))
-    {
+    out.push_str("],\"requests\":[");
+    let mut first = true;
+    for (index, block) in plan.blocks.iter().enumerate() {
+        if block.plain.is_empty() {
+            continue;
+        }
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        let width = (plan.width - block.style.margin_left - block.style.margin_right).max(0.0);
+        let id = format!("b{}", index + 1);
+        out.push_str("{\"id\":");
+        push_json_string(&mut out, &id);
+        out.push_str(",\"width\":");
+        push_num(&mut out, width);
+        out.push_str(",\"style\":");
+        push_i64(&mut out, block.style_index as i64);
+        out.push_str(",\"plain\":");
+        push_json_string(&mut out, &block.plain);
+        out.push('}');
+    }
+    out.push_str("]}");
+    out
+}
+
+pub(super) fn measure_requests(html: &str, options_json: &str) -> Option<String> {
+    if options_have_highlights(options_json) {
         return None;
     }
-    Some(ranges)
+    let plan = build_plan(html, options_json)?;
+    Some(serialize_requests(&plan))
+}
+
+pub(super) fn layout_measured(
+    html: &str,
+    options_json: &str,
+    measurements_json: &str,
+) -> Option<String> {
+    if options_have_highlights(options_json) {
+        return None;
+    }
+    let plan = build_plan(html, options_json)?;
+    let measured = super::measure::parse_measurements(measurements_json);
+    let mut measurements: Vec<Option<CompactMeasure>> = Vec::with_capacity(plan.blocks.len());
+    for (index, block) in plan.blocks.iter().enumerate() {
+        if block.plain.is_empty() {
+            measurements.push(None);
+            continue;
+        }
+        let id = format!("b{}", index + 1);
+        let lines = if let Some(found) = measured.get(&id) {
+            found
+                .lines
+                .iter()
+                .map(|line| ParsedLine {
+                    y: line.y,
+                    height: line.height,
+                    start: line.start,
+                    end: line.end,
+                })
+                .collect::<Vec<_>>()
+        } else {
+            vec![ParsedLine {
+                y: 0.0,
+                height: block.style.line_height.max(1.0),
+                start: 0,
+                end: block.plain.encode_utf16().count(),
+            }]
+        };
+        let height = measured
+            .get(&id)
+            .map(|found| found.height)
+            .unwrap_or(block.style.line_height.max(1.0));
+        measurements.push(Some(CompactMeasure { lines, height }));
+    }
+    finish_plan(&plan, measurements)
 }
 
 struct ParsedLine {
-    text: String,
     y: f64,
     height: f64,
     start: usize,
     end: usize,
-}
-
-const NO_RANGE: usize = usize::MAX;
-
-fn fallback_lines(
-    plain: &str,
-    width: f64,
-    font_size: f64,
-    line_height: f64,
-) -> Vec<ParsedLine> {
-    let chars = plain.encode_utf16().count();
-    let per_line = ((width / font_size.max(1.0)).floor() as usize).max(1);
-    let count = ((chars.max(1) + per_line - 1) / per_line).max(1);
-    let chunk = ((chars + count - 1) / count).max(1);
-    let units = utf16_units(plain);
-    let mut lines = Vec::with_capacity(count);
-    for index in 0..count {
-        let start = (index * chunk).min(units.len());
-        let end = ((index + 1) * chunk).min(units.len());
-        let text = String::from_utf16_lossy(&units[start..end]);
-        let _ = width;
-        lines.push(ParsedLine {
-            text,
-            y: index as f64 * line_height,
-            height: line_height,
-            start: start.min(units.len()),
-            end: end.min(units.len()),
-        });
-    }
-    lines
-}
-
-struct UniformLines {
-    count: usize,
-    height: f64,
-    chunk: usize,
-    total_units: usize,
-}
-
-struct CompactMeasure {
-    lines: Vec<ParsedLine>,
-    height: f64,
-    uniform: Option<UniformLines>,
 }
 
 struct LineUnit {
@@ -1224,6 +902,11 @@ struct LineUnit {
     char_start: usize,
     char_end: usize,
     keep_with_next: bool,
+}
+
+struct CompactMeasure {
+    lines: Vec<ParsedLine>,
+    height: f64,
 }
 
 fn paginate_lines_json(units: &[LineUnit], page_height: f64) -> String {
@@ -1365,88 +1048,48 @@ fn finish_plan(
         let mut text_height = 0.0f64;
         let mut block_line_count = 0usize;
         if !block.plain.is_empty() {
-            let measure = match measurements[block_index].take() {
-                Some(measure) => measure,
-                None => {
-                    let lines = fallback_lines(
-                        &block.plain,
-                        box_width,
-                        block.style.font_size,
-                        block.style.line_height,
-                    );
-                    let height = lines.len() as f64 * block.style.line_height.max(1.0);
-                    CompactMeasure {
-                        lines,
-                        height,
-                        uniform: None,
-                    }
-                }
-            };
+            let lh = block.style.line_height.max(1.0);
+            let measure = measurements[block_index].take().unwrap_or_else(|| CompactMeasure {
+                lines: vec![ParsedLine {
+                    y: 0.0,
+                    height: lh,
+                    start: 0,
+                    end: block.plain.encode_utf16().count(),
+                }],
+                height: lh,
+            });
             let measured_height = measure.height;
-            if let Some(uniform) = measure.uniform {
-                let lh = uniform.height.max(1.0);
-                let line_count = uniform.count.max(1);
-                block_line_count = line_count;
-                text_height = if measured_height > 0.0 {
-                    measured_height
-                } else {
-                    line_count as f64 * lh
-                };
-                for line_index in 0..line_count {
-                    let char_start = (line_index * uniform.chunk).min(uniform.total_units);
-                    let char_end =
-                        ((line_index + 1) * uniform.chunk).min(uniform.total_units);
-                    let line_y = line_index as f64 * lh;
-                    line_units.push(LineUnit {
-                        y: box_y + line_y,
-                        height: lh,
-                        block: block_index,
-                        line_index,
-                        line_count,
-                        char_start,
-                        char_end,
-                        keep_with_next: block.keep_with_next && line_index + 1 == line_count,
-                    });
+            let mut lines = measure.lines;
+            for (index, line) in lines.iter_mut().enumerate() {
+                if line.y == 0.0 {
+                    line.y = index as f64 * lh;
                 }
+                if !(line.height > 0.0) {
+                    line.height = lh;
+                }
+            }
+            text_height = if measured_height > 0.0 {
+                measured_height
             } else {
-                let mut lines = measure.lines;
-                let lh = block.style.line_height.max(1.0);
-                for (index, line) in lines.iter_mut().enumerate() {
-                    if line.y == 0.0 {
-                        line.y = index as f64 * lh;
-                    }
-                    if !(line.height > 0.0) {
-                        line.height = lh;
-                    }
-                }
-                text_height = if measured_height > 0.0 {
-                    measured_height
-                } else {
-                    lines.len() as f64 * lh
-                };
-                let ranges = if lines.iter().all(|line| line.start != NO_RANGE) {
-                    lines
-                        .iter()
-                        .map(|line| (line.start, line.end))
-                        .collect::<Vec<_>>()
-                } else {
-                    line_ranges(&block.plain, &lines)?
-                };
-                let line_count = lines.len();
-                block_line_count = line_count;
-                for (line_index, line) in lines.iter().enumerate() {
-                    let (char_start, char_end) = ranges[line_index];
-                    line_units.push(LineUnit {
-                        y: box_y + line.y,
-                        height: line.height.max(1.0),
-                        block: block_index,
-                        line_index,
-                        line_count,
-                        char_start,
-                        char_end,
-                        keep_with_next: block.keep_with_next && line_index + 1 == line_count,
-                    });
-                }
+                lines
+                    .iter()
+                    .map(|line| line.y + line.height)
+                    .fold(0.0, f64::max)
+            };
+            let line_count = lines.len();
+            block_line_count = line_count;
+            for (line_index, line) in lines.iter().enumerate() {
+                let line_h = line.height.max(1.0);
+                line_units.push(LineUnit {
+                    y: box_y + line.y,
+                    height: line_h,
+                    block: block_index,
+                    line_index,
+                    line_count,
+                    char_start: line.start,
+                    char_end: line.end,
+                    keep_with_next: block.keep_with_next && line_index + 1 == line_count,
+                });
             }
         }
         blocks_json.push('[');

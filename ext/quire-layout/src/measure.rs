@@ -1,0 +1,183 @@
+//! Native text measurements handed back by the reader surface.
+//!
+//! `quire-layout` no longer guesses platform line breaks: the reader mounts
+//! each block as a native `Text`, collects its real laid-out lines through
+//! `on_text_layout`/`on_layout`, and passes the result to the final layout pass.
+
+use std::collections::HashMap;
+
+use serde_json::Value;
+
+pub(super) struct MeasuredLine {
+    pub y: f64,
+    pub height: f64,
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+}
+
+pub(super) struct MeasuredBlock {
+    pub height: f64,
+    pub lines: Vec<MeasuredLine>,
+}
+
+pub(super) fn parse_measurements(json: &str) -> HashMap<String, MeasuredBlock> {
+    let mut out = HashMap::new();
+    let Ok(value) = serde_json::from_str::<Value>(json) else {
+        return out;
+    };
+    let Some(map) = value.as_object() else {
+        return out;
+    };
+    for (id, block) in map {
+        let Some(object) = block.as_object() else {
+            continue;
+        };
+        let mut lines = Vec::new();
+        if let Some(items) = object.get("lines").and_then(Value::as_array) {
+            for item in items {
+                let Some(tuple) = item.as_array() else {
+                    continue;
+                };
+                let y = tuple.first().and_then(Value::as_f64).unwrap_or(0.0);
+                let height = tuple.get(1).and_then(Value::as_f64).unwrap_or(0.0);
+                let start = tuple.get(2).and_then(Value::as_u64).unwrap_or(0) as usize;
+                let end = tuple.get(3).and_then(Value::as_u64).unwrap_or(0) as usize;
+                let text = tuple
+                    .get(4)
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                lines.push(MeasuredLine {
+                    y,
+                    height,
+                    start,
+                    end,
+                    text,
+                });
+            }
+        }
+        let height = object
+            .get("height")
+            .and_then(Value::as_f64)
+            .or_else(|| {
+                lines
+                    .iter()
+                    .map(|line| line.y + line.height)
+                    .fold(None, |acc, value| Some(acc.map_or(value, |old: f64| old.max(value))))
+            })
+            .unwrap_or(0.0);
+        out.insert(
+            id.clone(),
+            MeasuredBlock {
+                height,
+                lines,
+            },
+        );
+    }
+    out
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api;
+    use serde_json::json;
+
+    fn options(sheets: &[&str]) -> String {
+        json!({
+            "width": 320,
+            "height": 240,
+            "fontSize": 18,
+            "lineHeight": 1.75,
+            "paragraphSpacing": 0,
+            "fontFamily": "book",
+            "palette": {
+                "foreground": "#1b1b1f",
+                "background": "#ffffff",
+                "accent": "#2563eb",
+                "card": "#f6f6f7"
+            },
+            "sheets": sheets,
+            "paginate": true,
+            "highlights": [],
+            "imageSizes": {}
+        })
+        .to_string()
+    }
+
+    fn measurements_for(requests: &Value, line_height: f64, lines_per_block: usize) -> String {
+        let mut out = serde_json::Map::new();
+        for request in requests["requests"].as_array().unwrap() {
+            let id = request["id"].as_str().unwrap().to_string();
+            let plain = request["plain"].as_str().unwrap();
+            let units: Vec<u16> = plain.encode_utf16().collect();
+            let count = lines_per_block.max(1);
+            let mut lines = Vec::new();
+            let mut start = 0usize;
+            let mut rest = units.len();
+            for index in 0..count {
+                let chunk = if index + 1 == count {
+                    rest
+                } else {
+                    (rest + (count - index) - 1) / (count - index)
+                };
+                let end = start + chunk;
+                lines.push(json!([
+                    index as f64 * line_height,
+                    line_height,
+                    start,
+                    end,
+                    ""
+                ]));
+                start = end;
+                rest = rest.saturating_sub(chunk);
+            }
+            out.insert(
+                id,
+                json!({
+                    "height": count as f64 * line_height,
+                    "lines": lines
+                }),
+            );
+        }
+        Value::Object(out).to_string()
+    }
+
+    #[test]
+    fn flat_layout_uses_native_line_measurements() {
+        let opts = options(&["body{margin:0}p{margin:0}"]);
+        let html = "<p>第一段正文。</p><p>第二段正文。</p>";
+        let raw = api::measure_html(html, &opts);
+        let requests: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(requests["rich"], json!(false));
+        assert_eq!(requests["requests"].as_array().unwrap().len(), 2);
+        let measured = measurements_for(&requests, 31.0, 2);
+        let raw = api::layout_html_measured(html, &opts, &measured);
+        let layout: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(layout["ok"], json!(true));
+        assert_eq!(layout["blocks"][0][5].as_f64(), Some(62.0));
+        assert_eq!(layout["blocks"][1][5].as_f64(), Some(62.0));
+        assert!(layout["pages"].as_array().unwrap().len() > 0);
+    }
+
+    #[test]
+    fn rich_measure_requests_keep_inline_nodes_and_use_their_lines() {
+        let opts = options(&["body{margin:0}p{margin:0}"]);
+        let html = "<p>前 <strong>后</strong> <a href=\"#note\">链接</a></p>";
+        let raw = api::measure_html(html, &opts);
+        let requests: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(requests["rich"], json!(true));
+        let list = requests["requests"].as_array().unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(list[0]["nodes"].to_string().contains("\"href\":\"#note\""));
+        let measured = measurements_for(&requests, 31.0, 1);
+        let raw = api::layout_html_measured(html, &opts, &measured);
+        let layout: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(layout["ok"], json!(true));
+        assert_eq!(layout["blocks"].as_array().unwrap().len(), 1);
+        assert_eq!(layout["blocks"][0]["height"].as_f64(), Some(31.0));
+        assert_eq!(layout["blocks"][0]["lines"][0][2], json!(0));
+    }
+}

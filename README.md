@@ -2,9 +2,11 @@
 
 一个用 [nsh](https://nsh.dev) 写的原生阅读器，支持 **EPUB** 与 **TXT**。
 界面、文本排版、翻章、目录、设置全部是原生视图（`View` / `Scroll` / `List` / `Text` / `Image`），
-没有 WebView，也没有 HTML 运行时。正文的 DOM 解析、CSS 层叠、文本测量、流式布局和分页
-全部由项目自己的 Rust 原生模块 `quire-layout` 完成；阅读正文的分页、滚动、裁剪和原生视图渲染
-也全部在纯 Rust 组件 `quire-reader` 里完成。TSX 只保留阅读器的外壳、悬浮按钮、目录/设置/搜索/笔记
+没有 WebView，也没有 HTML 运行时。正文的 DOM 解析、CSS 层叠、流式布局和分页由项目自己的
+Rust 原生模块 `quire-layout` 完成；文本的实际断行和行盒测量交给平台的 `Text` 引擎
+（CoreText / StaticLayout / Pango / Web），通过 `on_text_layout` 和 `on_layout` 把原生测量结果
+回传给 Rust 排版，保证测量与绘制只有一套断行规则。阅读正文的分页、滚动、裁剪和原生视图渲染
+全部在纯 Rust 组件 `quire-reader` 里完成。TSX 只保留阅读器的外壳、悬浮按钮、目录/设置/搜索/笔记
 浮层，以及书架、导入、同步等周边页面。
 
 ## 阅读方式
@@ -36,11 +38,12 @@ content inset 避开刘海，滚动时文字可以进入状态栏和 Home 指示
 章节 HTML 拆包、样式收集、调用原生排版、页计划/章内进度、可见图元裁剪、文字/图片/链接/高亮/
 选区与手势响应都在 Rust 里完成，不经过 JS hydration 或逐图元跨语言调用。
 没有 JavaScript 排版回退引擎：平铺块级章节和富章节（行内标记、链接、图片、列表、表格、ruby、
-批注高亮、复杂 CSS）都由同一个 Rust 模块解析、层叠、测量、排版和分页；JS 只负责按需读取章节
-与图片尺寸、注册书内字体，以及绘制阅读器外壳与浮层。切页不会重新断行、重新两端对齐，也不会把含
-`<br>`、行内图片或脚注引用的段落退化成原子块。页面规则保留孤行寡行、标题跟随、
-`break-before/after/inside`，表格按行跨页；段与段之间只按用户设置的段间距留白，不为了
-页底齐平拉伸段后空隙。每页只挂载可见窗口内的图元，选中、链接和旁白都只读到当前页。
+批注高亮、复杂 CSS）都由同一个 Rust 模块解析、层叠、排版和分页；文本块由隐藏的原生 `Text`
+批量测量真实行盒后，再完成块高度与页计划。JS 只负责按需读取章节与图片尺寸、注册书内字体，
+以及绘制阅读器外壳与浮层。切页不会重新断行、重新两端对齐，也不会把含 `<br>`、行内图片或
+脚注引用的段落退化成原子块。页面规则保留孤行寡行、标题跟随、`break-before/after/inside`，
+表格按行跨页；段与段之间只按用户设置的段间距留白，不为了页底齐平拉伸段后空隙。每页只挂载
+可见窗口内的图元，选中、链接和旁白都只读到当前页。
 
 ## 功能
 
@@ -128,8 +131,6 @@ data URL。旧的“整本一个 JSON”布局仍然能读，新导入走新布�
 nsh run              # 本机原生窗口（Linux 上是 GTK）
 nsh run --target web # 浏览器
 nsh test             # headless 测试
-nsh test bench/paged.test.tsx -v  # 分页性能基准（headless，仅作相对对比）
-nsh test bench/paged.test.tsx --target windows --fps -v  # Windows 真机帧统计
 nsh check            # 类型检查
 nsh package          # 打包安装包
 ```
@@ -153,18 +154,13 @@ src/importing.ts      导入：选文件、系统打开、拖放的统一读取�
 src/syncRun.ts        完整同步：执行 WebDAV 同步并把结果写回本地存储
 src/Reader.tsx        阅读界面的 TSX 外壳：悬浮 chrome、目录/设置/搜索/笔记浮层与进度保存
 src/reader/ReaderSettings.tsx  阅读设置面板：翻页方式、背景主题与字号/行距/边距控制
-src/chapterFlow.ts    原生排版参数/图片尺寸与内容指纹（兼容测试与基准；阅读视图直接调用 Rust API）
-src/flowSession.ts    共享缓存：布局缓存键与 LRU 布局缓存
-src/segments.ts       章节分段：原生 split plan、惰性段生成、锚点段索引与比例定位
-src/flowlayout.ts     排版结果类型与渲染辅助：行内切片、页/行定位、图片尺寸缓存
-src/styleTypes.ts     原生排版结果的样式类型定义
-src/nativeSegment.ts  原生分段虚拟根与句柄接口
+src/chapterPipeline.ts 章节展示管线：原始 XHTML 与样式包整理为阅读器输入的 HTML
 src/chaptercss.ts     章节样式包（随章节保存的 CSS）
 src/fonts.ts          书内 @font-face 的运行时注册与字体族别名
 src/reading.ts        两种模式共用的章标题格式化、位置/跳转与链接解析
 src/search.ts         全文搜索：原生纯文本抽取、归一化与位置映射、分批扫描、片段高亮
-ext/quire-layout/     原生 Rust 排版模块：切段、DOM/CSS、文本测量、流式布局、分页与搜索抽取
-ext/quire-reader/     纯 Rust 阅读视图组件：PagedView / ScrollView，排版、页/滚状态、裁剪与原生渲染
+ext/quire-layout/     原生 Rust 排版模块：DOM/CSS、流式布局、分页与搜索抽取（文本行盒由平台测量）
+ext/quire-reader/     纯 Rust 阅读视图组件：PagedView / ScrollView，原生测量桥、排版、页/滚状态、裁剪与渲染
 src/store.ts          持久化：书架索引、拆分后的书内容、派生搜索缓存、设置、阅读进度
 src/sync.ts           同步：catalog/内容包、合并规则、墓碑、进度/封面同步
 src/webdav.ts         WebDAV 客户端：仅用标准 HTTP 的 GET/PUT/DELETE（不依赖 PROPFIND/MKCOL）
@@ -177,11 +173,8 @@ src/text.ts           编码识别（UTF-8 / UTF-16 / GBK）、HTML 工具、路
 src/gbk-table.ts      GBK 码表（生成的字符串，供没有 GBK 解码器的平台使用）
 src/zip.ts            ZIP 目录与条目读取；解压走平台 zlib
 src/inflate.ts        纯 TypeScript 的 DEFLATE 解压（Web 上没有 zlib 时的回退）
-src/chapterFlow.test.ts 原生章节管线、富内容排版与批注高亮的单元测试
-src/flowSession.test.ts 布局缓存键与 LRU 缓存的单元测试
 src/reading.test.ts   位置换算与章节链接解析的单元测试
 src/import.test.ts    解析层单元测试
-bench/paged.test.tsx  分页性能基准（打开章节、翻页、纯解析/样式/排版/分页耗时）
 src/store.test.ts     拆分存储与旧格式兼容的单元测试
 App.test.tsx          界面的端到端测试（导入、阅读、目录、删除、两种模式、进度恢复）
 ```
@@ -195,15 +188,14 @@ App.test.tsx          界面的端到端测试（导入、阅读、目录、删�
 - 表格式阅读器仍以基础网格为主；超高的单行、单个大图或不可拆块可能被页底裁切。
 - 还没有随包内置中文字体，也还没做缺字诊断；目前使用系统字体族和书内 `@font-face`。
 - 跨页选择、脚注弹窗式预览、批注面板中的行内锚点编辑等交互尚未补齐。
-- 性能基准在 headless 上跑时，`*_ms` 是测试步骤耗时（`turn_wait_ms` 还包含 `scrollToOffset({ animated: true })` 的测试引擎动画稳定时间，不是帧耗时），`layouts` / `textMeasures` 是确定性的实际布局工作量。
 - Windows 真机帧统计看 `nsh::fps` 日志的 `frame`（avg/p50/p95/max，单位 ms）与 `over`（超过刷新间隔的帧占比）；按移动端约为桌面 10 倍的保守估计，`frame` 的 avg/p95 × 10 需不超过 7ms，`over` 应为 0%。
 - 系统“用 Quire 打开”的文件需要在 `fs.read` 授权范围内；授权外会提示读取失败，
   仍可从应用内文件选择器导入。
 - 系统分享面板（`nsh-extra` 的 `Share`）尚未接入。
 - 分页已经是连续流的行级裁剪，但还不是完整浏览器级分页：页面 DP 优化、
   自动 hyphenation 词典、中文标点悬挂和所有 CSS 分页断点的长尾规则还没做全。
-- 原生排版在首次打开章节、换字号或改尺寸时同步完成一章/一段的布局；一章很长或字号刚改时，
-  会短暂显示“正在排版…”。
+- 原生排版在首次打开章节、换字号或改尺寸时先批量测量该章文本块的真实行盒，再完成排版与分页；
+  一章很长或字号刚改时，会短暂显示“正在排版…”。
 - 搜索命中在分页模式定位到块所在的具体页，在无缝滚动模式仍用章内字符比例估算滚动位置，
   并用命中文本的临时高亮帮助确认；在线书只搜索本机已有（已下载）的章节，未下载章节会提示未收录。
 - 键值存储上限约 5 MB；在 Web 上导入图很多的大书仍可能存不下（图片在 KV 里是 base64，

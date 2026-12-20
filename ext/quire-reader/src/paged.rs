@@ -1,9 +1,11 @@
 //! Pure-Rust paged reading surface: chapter layout, page plans, input and
 //! native page rendering all stay in Rust.
 
+use crate::measure::{MeasureCoordinator, PendingLayout};
 use crate::render::{
     anchor_y, block_y, layout_page_ranges, num, render_page_content, PageHandlers, Palette,
 };
+use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -81,8 +83,10 @@ struct PageEntry {
     end: f64,
 }
 
+
 struct State {
     layouts: HashMap<u32, LoadedChapter>,
+    pending: HashMap<u32, PendingLayout>,
     image_sizes: HashMap<String, (f64, f64)>,
     size_loading: HashSet<String>,
     page: usize,
@@ -233,6 +237,71 @@ pub(super) fn chapter_title(chapters: &Value, index: u32) -> String {
         .to_string()
 }
 
+struct PageMetrics {
+    margin: f64,
+    content_width: f64,
+    header_h: f64,
+    footer_h: f64,
+    text_top: f64,
+    text_height: f64,
+}
+
+fn page_metrics(settings: &Value, width: f64, height: f64) -> PageMetrics {
+    let margin = num(settings, "pageMargin", 20.0)
+        .clamp(8.0, 48.0)
+        .min(width * 0.25);
+    let content_width = (width - margin * 2.0).max(1.0);
+    let body_line = (num(settings, "fontSize", 18.0) * num(settings, "lineHeight", 1.7))
+        .round()
+        .max(1.0);
+    let header_h = safe_area().top.0 as f64 + 44.0;
+    let footer_h = safe_area().bottom.0 as f64 + 50.0;
+    let text_top = header_h + 10.0;
+    let available = (height - header_h - footer_h - 20.0).max(1.0);
+    let rows = (available / body_line).floor();
+    let text_height = if rows >= 1.0 {
+        rows * body_line
+    } else {
+        available
+    };
+    PageMetrics {
+        margin,
+        content_width,
+        header_h,
+        footer_h,
+        text_top,
+        text_height,
+    }
+}
+
+fn screen_radius(width: f64, height: f64) -> f32 {
+    let safe = safe_area();
+    let phone = width.min(height) <= 520.0;
+    match os() {
+        Os::Ios => {
+            if phone {
+                if safe.top.0 as f64 >= 44.0 || safe.bottom.0 as f64 >= 34.0 {
+                    44.0
+                } else {
+                    0.0
+                }
+            } else if safe.top.0 as f64 > 0.0 {
+                18.0
+            } else {
+                0.0
+            }
+        }
+        Os::Android => {
+            if phone && safe.top.0 as f64 > 20.0 {
+                28.0
+            } else {
+                0.0
+            }
+        }
+        _ => 0.0,
+    }
+}
+
 pub(super) fn layout_options(
     settings: &Value,
     palette: &Value,
@@ -326,6 +395,87 @@ fn page_fraction(chapter: u32, chapter_count: u32, page_index: usize, page_count
     }
 }
 
+fn install_layout(
+    st: &Rc<RefCell<State>>,
+    image_rev: Signal<u64>,
+    chapter: u32,
+    raw: String,
+    html: &str,
+    raw_layout: String,
+) {
+    let parsed: Value = serde_json::from_str(&raw_layout).unwrap_or(Value::Null);
+    if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
+        return;
+    }
+    let rich = parsed.get("rich").and_then(Value::as_bool).unwrap_or(false);
+    let pages_list = parsed
+        .get("pages")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let pages = layout_page_ranges(&parsed)
+        .into_iter()
+        .enumerate()
+        .map(|(i, (start, end))| {
+            let p = pages_list.get(i);
+            let page_h = if rich {
+                p.map(|x| num(x, "height", end - start))
+                    .unwrap_or(end - start)
+            } else {
+                p.and_then(Value::as_array)
+                    .and_then(|t| t.get(2))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(end - start)
+            };
+            (start, end.max(start + 1.0), page_h)
+        })
+        .collect::<Vec<_>>();
+    let sources_raw = quire_layout::api::image_sources(html);
+    let sources: Vec<String> = serde_json::from_str(&sources_raw).unwrap_or_default();
+    let mut missing = Vec::new();
+    {
+        let mut s = st.borrow_mut();
+        for src in sources {
+            if !s.image_sizes.contains_key(&src) && s.size_loading.insert(src.clone()) {
+                missing.push(src);
+            }
+        }
+    }
+    if !missing.is_empty() {
+        let st2 = st.clone();
+        set_timeout(std::time::Duration::from_millis(0), move || {
+            for src in &missing {
+                let st3 = st2.clone();
+                let src = src.clone();
+                spawn(async move {
+                    let answer = nsh_core::element::image_size(src.clone());
+                    let size = answer.await.ok();
+                    let mut s = st3.borrow_mut();
+                    s.size_loading.remove(&src);
+                    s.image_sizes.insert(
+                        src,
+                        size.map(|z| (z.width.0 as f64, z.height.0 as f64))
+                            .unwrap_or((0.0, 0.0)),
+                    );
+                    let settled = s.size_loading.is_empty();
+                    drop(s);
+                    if settled {
+                        image_rev.set(image_rev.get_untracked() + 1);
+                    }
+                });
+            }
+        });
+    }
+    st.borrow_mut().layouts.insert(
+        chapter,
+        LoadedChapter {
+            raw,
+            layout: Rc::new(parsed),
+            pages,
+        },
+    );
+}
+
 /// Native paged reading surface.
 #[component]
 pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoElement {
@@ -335,8 +485,10 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
     let height = signal::<f64>(0.0);
     let building = signal::<bool>(true);
     let image_rev = signal::<u64>(0);
+    let measure = MeasureCoordinator::new();
     let state = Rc::new(RefCell::new(State {
         layouts: HashMap::new(),
+        pending: HashMap::new(),
         image_sizes: HashMap::new(),
         size_loading: HashSet::new(),
         page: usize::MAX,
@@ -371,6 +523,7 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
         let height = height;
         let building = building;
         let image_rev = image_rev;
+        let measure = measure.clone();
         let cx = cx;
         move || {
             let chapters: Value = serde_json::from_str(&props.chapters_json.get_untracked()).unwrap_or(json!([]));
@@ -392,39 +545,33 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
             let img_rev = image_rev.get_untracked();
             let metrics = format!("{settings_json}|{palette_json}|{w}|{h}");
             let current_chapter = st.borrow().chapter.min(chapter_count - 1);
-            {
+            let reset_layouts = {
                 let mut s = st.borrow_mut();
-                if s.last_metrics != metrics
+                let changed = s.last_metrics != metrics
                     || s.last_annotations != annotations_json
                     || s.last_annotation_revision != annotation_revision
                     || s.last_font_revision != font_revision
-                    || s.last_image_rev != img_rev
-                {
+                    || s.last_image_rev != img_rev;
+                if changed {
                     s.layouts.clear();
+                    s.pending.clear();
                     s.last_metrics = metrics;
                     s.last_annotations = annotations_json.clone();
                     s.last_annotation_revision = annotation_revision;
                     s.last_font_revision = font_revision;
                     s.last_image_rev = img_rev;
                 }
+                changed
+            };
+            if reset_layouts {
+                measure.cancel_all();
             }
             let settings: Value = serde_json::from_str(&settings_json).unwrap_or(Value::Null);
             let palette: Value = serde_json::from_str(&palette_json).unwrap_or(Value::Null);
             let annotations: Value = serde_json::from_str(&annotations_json).unwrap_or(Value::Null);
-            let margin = num(&settings, "pageMargin", 20.0).clamp(8.0, 48.0).min(w * 0.25);
-            let content_width = (w - margin * 2.0).max(1.0).round();
-            let body_line = (num(&settings, "fontSize", 18.0) * num(&settings, "lineHeight", 1.7))
-                .round()
-                .max(12.0);
-            let header_h = safe_area().top.0 as f64 + 44.0;
-            let footer_h = safe_area().bottom.0 as f64 + 50.0;
-            let available = (h - header_h - footer_h - 20.0).max(1.0);
-            let rows_line = (available / body_line).floor();
-            let content_height = if rows_line >= 1.0 {
-                (rows_line * body_line).round()
-            } else {
-                available.round()
-            };
+            let metrics = page_metrics(&settings, w, h);
+            let content_width = metrics.content_width;
+            let content_height = metrics.text_height;
             let mut chapters_to_load = vec![current_chapter];
             if current_chapter > 0 {
                 chapters_to_load.push(current_chapter - 1);
@@ -450,6 +597,23 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                 if !need_layout {
                     continue;
                 }
+                let pending = st.borrow().pending.get(&chapter).cloned();
+                if let Some(pending) = pending {
+                    if pending.raw != raw {
+                        st.borrow_mut().pending.remove(&chapter);
+                    } else if let Some(measurements) = measure.take_ready(pending.job_id) {
+                        let raw_layout = quire_layout::api::layout_html_measured(
+                            &pending.html,
+                            &pending.options,
+                            &measurements,
+                        );
+                        install_layout(&st, image_rev, chapter, raw, &pending.html, raw_layout);
+                        st.borrow_mut().pending.remove(&chapter);
+                        continue;
+                    } else {
+                        continue;
+                    }
+                }
                 let (html, sheets) = chapter_html(&format, &chapter_title(&chapters, chapter), &raw);
                 let sizes = st.borrow().image_sizes.clone();
                 let options = layout_options(
@@ -463,70 +627,40 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                     &sizes,
                     true,
                 );
-                let raw_layout = quire_layout::api::layout_html(&html, &options);
-                let parsed: Value = serde_json::from_str(&raw_layout).unwrap_or(Value::Null);
-                let rich = parsed.get("rich").and_then(Value::as_bool).unwrap_or(false);
-                let pages_list = parsed.get("pages").and_then(Value::as_array).cloned().unwrap_or_default();
-                let pages = layout_page_ranges(&parsed)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (start, end))| {
-                        let p = pages_list.get(i);
-                        let page_h = if rich {
-                            p.map(|x| num(x, "height", end - start)).unwrap_or(end - start)
-                        } else {
-                            p.and_then(Value::as_array)
-                                .and_then(|t| t.get(2))
-                                .and_then(Value::as_f64)
-                                .unwrap_or(end - start)
-                        };
-                        (start, end.max(start + 1.0), page_h)
-                    })
-                    .collect::<Vec<_>>();
-                // Native image dimensions arrive asynchronously.
-                let sources_raw = quire_layout::api::image_sources(&html);
-                let sources: Vec<String> = serde_json::from_str(&sources_raw).unwrap_or_default();
-                let mut missing = Vec::new();
-                {
-                    let mut s = st.borrow_mut();
-                    for src in sources {
-                        if !s.image_sizes.contains_key(&src) && s.size_loading.insert(src.clone()) {
-                            missing.push(src);
-                        }
+                let request_raw = quire_layout::api::measure_html(&html, &options);
+                let request: Value = serde_json::from_str(&request_raw).unwrap_or(Value::Null);
+                if request.get("ok").and_then(Value::as_bool) == Some(true) {
+                    let has_requests = request
+                        .get("requests")
+                        .and_then(Value::as_array)
+                        .map(|items| !items.is_empty())
+                        .unwrap_or(false);
+                    if has_requests {
+                        let job_id = measure.enqueue(request);
+                        st.borrow_mut().pending.insert(
+                            chapter,
+                            PendingLayout {
+                                raw,
+                                html,
+                                options,
+                                job_id,
+                            },
+                        );
+                    } else {
+                        let raw_layout = quire_layout::api::layout_html_measured(
+                            &html,
+                            &options,
+                            "{}",
+                        );
+                        install_layout(&st, image_rev, chapter, raw, &html, raw_layout);
                     }
+                } else {
+                    let raw_layout =
+                        quire_layout::api::layout_html_measured(&html, &options, "{}");
+                    install_layout(&st, image_rev, chapter, raw, &html, raw_layout);
                 }
-                if !missing.is_empty() {
-                    let st2 = st.clone();
-                    let image_rev = image_rev;
-                    set_timeout(std::time::Duration::from_millis(0), move || {
-                        for src in &missing {
-                            let st3 = st2.clone();
-                            let src = src.clone();
-                            spawn(async move {
-                                let answer = nsh_core::element::image_size(src.clone());
-                                let size = answer.await.ok();
-                                let mut s = st3.borrow_mut();
-                                s.size_loading.remove(&src);
-                                s.image_sizes.insert(
-                                    src,
-                                    size.map(|z| (z.width.0 as f64, z.height.0 as f64)).unwrap_or((0.0, 0.0)),
-                                );
-                                let settled = s.size_loading.is_empty();
-                                drop(s);
-                                if settled {
-                                    image_rev.set(image_rev.get_untracked() + 1);
-                                }
-                            });
-                        }
-                    });
-                }
-                let loaded = LoadedChapter {
-                    raw,
-                    layout: Rc::new(parsed),
-                    pages,
-                };
-                st.borrow_mut().layouts.insert(chapter, loaded);
             }
+            measure.poll();
             let mut s = st.borrow_mut();
             let chapter = s.chapter.min(chapter_count - 1);
             let Some(loaded) = s.layouts.get(&chapter).cloned() else {
@@ -628,11 +762,23 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
             rebuild();
         });
     }
+    // Native measurement progress wakes layout again.
+    {
+        let rebuild = rebuild.clone();
+        let measure = measure.clone();
+        effect(move || {
+            let _ = measure.tick.get();
+            rebuild();
+        });
+    }
     // Jump requests.
     {
         let props = props.clone();
         let st = state.clone();
         let rebuild = rebuild.clone();
+        let entries = entries;
+        let index = index;
+        let building = building;
         effect(move || {
             let jump_str = props.jump_json.get();
             let jump: Value = serde_json::from_str(&jump_str).unwrap_or(Value::Null);
@@ -651,6 +797,9 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                 s.pending_anchor = jump.get("anchor").and_then(Value::as_str).map(str::to_string);
                 s.pending_target = jump.get("target").cloned();
             }
+            entries.set(Vec::new());
+            index.set(0);
+            building.set(true);
             cx.emit(PagedEvent::NeedChapter { chapter });
             rebuild();
         });
@@ -658,18 +807,21 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
 
     let palette = Palette::from_json(&serde_json::from_str(&props.palette_json.get_untracked()).unwrap_or(Value::Null));
     let settings = serde_json::from_str::<Value>(&props.settings_json.get_untracked()).unwrap_or(Value::Null);
-    let margin = num(&settings, "pageMargin", 20.0).clamp(8.0, 48.0);
     let fade_animation = settings.get("pageAnimation").and_then(Value::as_str) == Some("fade");
 
     let turn: Rc<dyn Fn(i32) -> bool> = Rc::new({
         let st = state.clone();
         let entries = entries;
         let index = index;
+        let building = building;
         let width = width;
         let props = props.clone();
         let cx = cx;
         let rebuild = rebuild.clone();
         move |dir: i32| {
+            if building.get_untracked() {
+                return false;
+            }
             let list = entries.get_untracked();
             if list.is_empty() {
                 return false;
@@ -715,6 +867,9 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                     s.pending_anchor = None;
                     s.pending_target = None;
                 }
+                entries.set(Vec::new());
+                index.set(0);
+                building.set(true);
                 rebuild();
                 cx.emit(PagedEvent::NeedChapter { chapter: next_ch });
                 return true;
@@ -729,6 +884,9 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                     s.pending_anchor = None;
                     s.pending_target = None;
                 }
+                entries.set(Vec::new());
+                index.set(0);
+                building.set(true);
                 rebuild();
                 cx.emit(PagedEvent::NeedChapter { chapter: prev });
                 return true;
@@ -746,30 +904,8 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
         dir: 0,
     }));
 
-    let settle: Rc<dyn Fn()> = Rc::new({
-        let anim = anim.clone();
-        let turn = turn.clone();
-        let pan_x = pan_x;
-        let turning = turning;
-        move || {
-            let dir = {
-                let mut a = anim.borrow_mut();
-                if !a.active {
-                    return;
-                }
-                a.token += 1;
-                a.active = false;
-                a.dir = 0;
-                std::mem::take(&mut a.dir)
-            };
-            // Preserve the direction before clearing it.
-            let _ = dir;
-        }
-    });
-
-    // The settle closure above is rebuilt cleanly below; keeping the running
-    // animation state in one place makes rapid taps commit the previous page
-    // exactly once before starting the next transition.
+    // Rapid taps settle the running animation to its target first so every
+    // tap commits exactly one page.
     let settle: Rc<dyn Fn()> = Rc::new({
         let anim = anim.clone();
         let turn = turn.clone();
@@ -800,12 +936,16 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
         let anim = anim.clone();
         let entries = entries;
         let index = index;
+        let building = building;
         let props = props.clone();
         let width = width;
         let pan_x = pan_x;
         let turn = turn.clone();
         let turning = turning;
         move |dir: i32, duration: f32| -> bool {
+            if building.get_untracked() {
+                return false;
+            }
             let list = entries.get_untracked();
             if list.is_empty() {
                 return false;
@@ -869,6 +1009,7 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
     // so every tap advances exactly one page.
     {
         let props = props.clone();
+        let building = building;
         let width = width;
         let cx = cx;
         let settle = settle.clone();
@@ -882,6 +1023,9 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                 return;
             }
             last_tap.set(seq);
+            if building.get_untracked() {
+                return;
+            }
             let x = value.get("x").and_then(Value::as_f64).unwrap_or(0.0);
             let w = width.get_untracked();
             if w > 1.0 && x > 0.0 && x < w * 0.25 {
@@ -900,9 +1044,13 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
 
     let pan_start = {
         let settle = settle.clone();
+        let building = building;
         let turning = turning;
         let cx = cx;
         move |_event: &PanEvent| {
+            if building.get_untracked() {
+                return;
+            }
             settle();
             turning.set(true);
             cx.emit(PagedEvent::Turn);
@@ -910,10 +1058,17 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
     };
     let pan_end = {
         let width = width;
+        let building = building;
         let pan_x = pan_x;
         let turning = turning;
         let animate = animate.clone();
         move |event: &PanEvent| {
+            if building.get_untracked() {
+                pan_x.stop();
+                pan_x.set(0.0);
+                turning.set(false);
+                return;
+            }
             if event.cancelled {
                 spawn(async move {
                     pan_x
@@ -960,7 +1115,7 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
     let content_width = signal::<f64>(0.0);
     let content_height = signal::<f64>(0.0);
 
-    view()
+    let mut root = view()
         .flex_1()
         .relative()
         .overflow_hidden()
@@ -1015,7 +1170,9 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                     move || {
                         let list = entries.get();
                         let i = index.get().min(list.len().saturating_sub(1));
-                        let Some(entry) = list.get(i).cloned() else {
+                        let building_now = building.get();
+                        let entry = if building_now { None } else { list.get(i).cloned() };
+                        let Some(entry) = entry else {
                             return view()
                                 .flex_1()
                                 .items_center()
@@ -1023,7 +1180,6 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                                 .child(text("正在排版…").text_color(palette.muted))
                                 .into_element();
                         };
-                        let _ = building.get();
                         let turning_on = turning.get();
                         let w = content_width.get().max(1.0);
                         let h = content_height.get().max(1.0);
@@ -1034,17 +1190,12 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                             .and_then(Value::as_str)
                             .map(|a| a == "fade")
                             .unwrap_or(fade_animation);
-                        let live_margin = num(&live_settings, "pageMargin", margin).clamp(8.0, 48.0);
-                        let margin = live_margin.min(w * 0.25);
-                        let font_size = num(&live_settings, "fontSize", 18.0);
-                        let line_ratio = num(&live_settings, "lineHeight", 1.7);
-                        let body_line = (font_size * line_ratio).round().max(12.0);
-                        let header_h = safe_area().top.0 as f64 + 44.0;
-                        let footer_h = safe_area().bottom.0 as f64 + 50.0;
-                        let text_top = header_h + 10.0;
-                        let available = (h - header_h - footer_h - 20.0).max(1.0);
-                        let rows = (available / body_line).floor();
-                        let text_height = if rows >= 1.0 { rows * body_line } else { available };
+                        let metrics = page_metrics(&live_settings, w, h);
+                        let margin = metrics.margin;
+                        let header_h = metrics.header_h;
+                        let footer_h = metrics.footer_h;
+                        let text_top = metrics.text_top;
+                        let text_height = metrics.text_height;
                         let chapters: Value = serde_json::from_str(&props.chapters_json.get()).unwrap_or(json!([]));
                         let wf = w as f32;
                         let prev_entry = if i > 0 {
@@ -1077,11 +1228,12 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                         let state = state.clone();
                         let build_page = |p: &PageEntry, active: bool, furniture: bool, x: &AnimatedNode, opacity: &AnimatedNode| -> AnyElement {
                             let entry = p.clone();
+                            let page_content_height = (p.end - p.start).max(1.0) as f32;
                             let mut page_text = view()
                                 .absolute()
                                 .left(px(margin as f32))
                                 .top(px(text_top as f32))
-                                .w(px((w - margin * 2.0).max(1.0) as f32))
+                                .w(px(metrics.content_width as f32))
                                 .h(px(text_height as f32))
                                 .overflow_hidden()
                                 .selectable(true)
@@ -1125,8 +1277,18 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                                 &handlers,
                                 p.chapter,
                             );
-                            for child in children {
-                                page_text = page_text.child(child);
+                            if !children.is_empty() {
+                                let mut content = view()
+                                    .absolute()
+                                    .left(px(0.0))
+                                    .top(px(0.0))
+                                    .w(px(metrics.content_width as f32))
+                                    .h(px(page_content_height))
+                                    .overflow_hidden();
+                                for child in children {
+                                    content = content.child(child);
+                                }
+                                page_text = page_text.child(content);
                             }
                             let page_percent = {
                                 let count = p.page_count.max(1);
@@ -1141,6 +1303,7 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                             let page_id = if active { "reader-page" } else { "reader-page-idle" };
                             let percent_id = if active { "reader-percent" } else { "reader-percent-idle" };
                             let title_id = if active { "reader-page-title" } else { "reader-page-title-idle" };
+                            let radius = screen_radius(w, h);
                             let mut layer = view()
                                 .absolute()
                                 .left(px(0.0))
@@ -1153,6 +1316,37 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                                 .bind_opacity(opacity)
                                 .test_id(if active { "page-layer" } else { "page-layer-idle" })
                                 .child(page_text);
+                            if radius > 0.0 {
+                                layer = layer
+                                    .rounded(px(radius))
+                                    .border_curve(BorderCurve::Continuous);
+                            }
+                            if active && turning_on && !live_fade {
+                                let dark = palette.background == Hsla::from(rgb(0x131316));
+                                let (ring, soft) = if dark {
+                                    (Hsla::from(rgba(0xffffff24)), Hsla::from(rgba(0x0000008c)))
+                                } else {
+                                    (Hsla::from(rgba(0x0000001a)), Hsla::from(rgba(0x00000047)))
+                                };
+                                layer = layer.shadow([
+                                    BoxShadow {
+                                        offset_x: px(0.0),
+                                        offset_y: px(0.0),
+                                        blur: px(0.0),
+                                        spread: px(1.0),
+                                        color: ring.into(),
+                                        inset: false,
+                                    },
+                                    BoxShadow {
+                                        offset_x: px(0.0),
+                                        offset_y: px(0.0),
+                                        blur: px(28.0),
+                                        spread: px(0.0),
+                                        color: soft.into(),
+                                        inset: false,
+                                    },
+                                ]);
+                            }
                             if furniture {
                                 layer = layer
                                     .child(
@@ -1239,6 +1433,21 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                         stack.into_element()
                     }
                 })),
-        )
+        );
+    root = root.child(measure.measure_layer());
+    // On iOS the left edge belongs to the stack's swipe-back gesture; leave
+    // it out of the page pan so the swipe still pops the reader.
+    if os() == Os::Ios {
+        root = root.child(
+            view()
+                .absolute()
+                .left(px(0.0))
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .w(px(20.0))
+                .z_index(10),
+        );
+    }
+    root
 }
 

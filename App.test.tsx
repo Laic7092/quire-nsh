@@ -598,7 +598,7 @@ test("scroll mode keeps enough chapters loaded to scroll from the first screen",
   await app.wait(400);
   expect(app.layout("id:chapter-row-0")).not.toBeNull();
   expect(app.layout("id:chapter-row-2")).not.toBeNull();
-  await app.scroll("id:reader-scroll", 500);
+  await app.scroll("id:reader-scroll", 900);
   await app.wait(500);
   const progress = JSON.parse(app.storage()["quire.progress.seed1"] ?? "{}") as {
     chapter?: number;

@@ -2,6 +2,7 @@
 //! each chapter is laid out once and only the visible primitive range is
 //! mounted, so a huge chapter stays virtual without any TSX in the loop.
 
+use crate::measure::{MeasureCoordinator, PendingLayout};
 use crate::paged::{chapter_html, chapter_title, layout_options};
 use crate::render::{anchor_y, block_y, layout_page_ranges, num, render_page_content, PageHandlers, Palette};
 use nsh_core::prelude::*;
@@ -74,8 +75,10 @@ struct ScrollChapter {
     height: f64,
 }
 
+
 struct ScrollState {
     layouts: HashMap<u32, ScrollChapter>,
+    pending: HashMap<u32, PendingLayout>,
     image_sizes: HashMap<String, (f64, f64)>,
     size_loading: HashSet<String>,
     chapter: u32,
@@ -110,6 +113,65 @@ fn now_ms() -> f64 {
     nsh_core::time::unix_ms() as f64
 }
 
+fn install_layout(
+    st: &Rc<RefCell<ScrollState>>,
+    image_rev: Signal<u64>,
+    ch: u32,
+    raw: String,
+    html: &str,
+    raw_layout: String,
+) {
+    let parsed: Value = serde_json::from_str(&raw_layout).unwrap_or(Value::Null);
+    if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
+        return;
+    }
+    let height = num(&parsed, "height", 1.0).max(1.0);
+    let sources_raw = quire_layout::api::image_sources(html);
+    let sources: Vec<String> = serde_json::from_str(&sources_raw).unwrap_or_default();
+    let mut missing = Vec::new();
+    {
+        let mut s = st.borrow_mut();
+        for src in sources {
+            if !s.image_sizes.contains_key(&src) && s.size_loading.insert(src.clone()) {
+                missing.push(src);
+            }
+        }
+    }
+    if !missing.is_empty() {
+        let st2 = st.clone();
+        set_timeout(std::time::Duration::from_millis(0), move || {
+            for src in &missing {
+                let st3 = st2.clone();
+                let src = src.clone();
+                spawn(async move {
+                    let answer = nsh_core::element::image_size(src.clone());
+                    let size = answer.await.ok();
+                    let mut s = st3.borrow_mut();
+                    s.size_loading.remove(&src);
+                    s.image_sizes.insert(
+                        src,
+                        size.map(|z| (z.width.0 as f64, z.height.0 as f64))
+                            .unwrap_or((0.0, 0.0)),
+                    );
+                    let settled = s.size_loading.is_empty();
+                    drop(s);
+                    if settled {
+                        image_rev.set(image_rev.get_untracked() + 1);
+                    }
+                });
+            }
+        });
+    }
+    st.borrow_mut().layouts.insert(
+        ch,
+        ScrollChapter {
+            raw,
+            layout: Rc::new(parsed),
+            height,
+        },
+    );
+}
+
 /// Native seamless scrolling reading surface.
 #[component]
 pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl IntoElement {
@@ -119,9 +181,11 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
     let viewport_sig = signal::<f64>(0.0);
     let rebuild_tick = signal::<u64>(0);
     let image_rev = signal::<u64>(0);
+    let measure = MeasureCoordinator::new();
     let scroller = element_ref();
     let state = Rc::new(RefCell::new(ScrollState {
         layouts: HashMap::new(),
+        pending: HashMap::new(),
         image_sizes: HashMap::new(),
         size_loading: HashSet::new(),
         chapter: 0,
@@ -170,6 +234,7 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         let list_width = list_width;
         let image_rev = image_rev;
         let rebuild_tick = rebuild_tick;
+        let measure = measure.clone();
         let cx = cx;
         let scroller = scroller;
         let scroll_y = scroll_y;
@@ -202,16 +267,17 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                 if h > 1.0 { h.round() } else { DEFAULT_LAYOUT_HEIGHT }
             };
             let metrics = format!("{settings_json}|{palette_json}|{content_width}|{layout_height}");
-            {
+            let reset_layouts = {
                 let mut s = st.borrow_mut();
-                if s.last_metrics != metrics
+                let changed = s.last_metrics != metrics
                     || s.last_annotations != annotations_json
                     || s.last_annotation_revision != annotation_revision
                     || s.last_font_revision != font_revision
-                    || s.last_image_rev != img_rev
-                {
+                    || s.last_image_rev != img_rev;
+                if changed {
                     let focus = s.chapter;
                     s.layouts.clear();
+                    s.pending.clear();
                     s.window_lo = focus;
                     s.window_hi = focus;
                     s.want_next = false;
@@ -227,6 +293,10 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                     s.last_font_revision = font_revision;
                     s.last_image_rev = img_rev;
                 }
+                changed
+            };
+            if reset_layouts {
+                measure.cancel_all();
             }
             let texts: Value =
                 serde_json::from_str(&props.chapters_text_json.get_untracked())
@@ -278,6 +348,23 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                 if !need {
                     continue;
                 }
+                let pending = st.borrow().pending.get(&ch).cloned();
+                if let Some(pending) = pending {
+                    if pending.raw != raw {
+                        st.borrow_mut().pending.remove(&ch);
+                    } else if let Some(measurements) = measure.take_ready(pending.job_id) {
+                        let raw_layout = quire_layout::api::layout_html_measured(
+                            &pending.html,
+                            &pending.options,
+                            &measurements,
+                        );
+                        install_layout(&st, image_rev, ch, raw, &pending.html, raw_layout);
+                        st.borrow_mut().pending.remove(&ch);
+                        continue;
+                    } else {
+                        continue;
+                    }
+                }
                 let (html, sheets) = chapter_html(&format, &chapter_title(&chapters, ch), &raw);
                 let sizes = st.borrow().image_sizes.clone();
                 let options = layout_options(
@@ -291,57 +378,40 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                     &sizes,
                     false,
                 );
-                let raw_layout = quire_layout::api::layout_html(&html, &options);
-                let parsed: Value = serde_json::from_str(&raw_layout).unwrap_or(Value::Null);
-                let height = num(&parsed, "height", 1.0).max(1.0);
-                // Native image size lookups are asynchronous.
-                let sources_raw = quire_layout::api::image_sources(&html);
-                let sources: Vec<String> = serde_json::from_str(&sources_raw).unwrap_or_default();
-                let mut missing = Vec::new();
-                {
-                    let mut s = st.borrow_mut();
-                    for src in sources {
-                        if !s.image_sizes.contains_key(&src) && s.size_loading.insert(src.clone())
-                        {
-                            missing.push(src);
-                        }
+                let request_raw = quire_layout::api::measure_html(&html, &options);
+                let request: Value = serde_json::from_str(&request_raw).unwrap_or(Value::Null);
+                if request.get("ok").and_then(Value::as_bool) == Some(true) {
+                    let has_requests = request
+                        .get("requests")
+                        .and_then(Value::as_array)
+                        .map(|items| !items.is_empty())
+                        .unwrap_or(false);
+                    if has_requests {
+                        let job_id = measure.enqueue(request);
+                        st.borrow_mut().pending.insert(
+                            ch,
+                            PendingLayout {
+                                raw,
+                                html,
+                                options,
+                                job_id,
+                            },
+                        );
+                    } else {
+                        let raw_layout = quire_layout::api::layout_html_measured(
+                            &html,
+                            &options,
+                            "{}",
+                        );
+                        install_layout(&st, image_rev, ch, raw, &html, raw_layout);
                     }
+                } else {
+                    let raw_layout =
+                        quire_layout::api::layout_html_measured(&html, &options, "{}");
+                    install_layout(&st, image_rev, ch, raw, &html, raw_layout);
                 }
-                if !missing.is_empty() {
-                    let st2 = st.clone();
-                    let image_rev = image_rev;
-                    set_timeout(std::time::Duration::from_millis(0), move || {
-                        for src in &missing {
-                            let st3 = st2.clone();
-                            let src = src.clone();
-                            spawn(async move {
-                                let answer = nsh_core::element::image_size(src.clone());
-                                let size = answer.await.ok();
-                                let mut s = st3.borrow_mut();
-                                s.size_loading.remove(&src);
-                                s.image_sizes.insert(
-                                    src,
-                                    size.map(|z| (z.width.0 as f64, z.height.0 as f64))
-                                        .unwrap_or((0.0, 0.0)),
-                                );
-                                let settled = s.size_loading.is_empty();
-                                drop(s);
-                                if settled {
-                                    image_rev.set(image_rev.get_untracked() + 1);
-                                }
-                            });
-                        }
-                    });
-                }
-                st.borrow_mut().layouts.insert(
-                    ch,
-                    ScrollChapter {
-                        raw,
-                        layout: Rc::new(parsed),
-                        height,
-                    },
-                );
             }
+            measure.poll();
             let focus = st.borrow().chapter.min(chapter_count - 1);
             // Focus's layout must exist before rows can be placed.
             if !st.borrow().layouts.contains_key(&focus) {
@@ -462,9 +532,10 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                     .unwrap_or(false);
                 if !ready {
                     cx.emit(ScrollViewEvent::NeedChapter { chapter: next });
-                } else {
+                } else if !st.borrow().pending.contains_key(&next) {
                     // The raw chapter just became available after the load
                     // pass above: rebuild once more to lay it out and extend.
+                    // A pending native measurement wakes us through `tick`.
                     schedule_more = true;
                 }
             }
@@ -604,6 +675,16 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             let _ = (&annotations, &layout_page_ranges);
         }
     });
+
+    // Native measurement progress wakes layout again.
+    {
+        let rebuild = rebuild.clone();
+        let measure = measure.clone();
+        effect(move || {
+            let _ = measure.tick.get();
+            rebuild();
+        });
+    }
 
     // Continue filling the viewport after a layout pass extended the window.
     {
@@ -796,7 +877,7 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         }
     };
 
-    scroll()
+    let scroll_view = scroll()
         .flex_1()
         .test_id("reader-scroll")
         .content_inset(scroll_inset)
@@ -967,5 +1048,10 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                         view().flex_col().children(out).into_element()
                     }
                 })),
-        )
+        );
+    view()
+        .flex_1()
+        .relative()
+        .child(scroll_view)
+        .child(measure.measure_layer())
 }

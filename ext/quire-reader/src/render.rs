@@ -2,6 +2,7 @@
 //! Pages are clipped views of the chapter's continuous flow; inline spans
 //! keep their computed styles, links, images, ruby and highlights.
 
+use nsh_core::EllipsizeMode;
 use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 use serde_json::Value;
@@ -35,6 +36,16 @@ pub struct PageHandlers {
     pub link: Rc<dyn Fn(u32, String)>,
     pub link_long: Rc<dyn Fn(u32, String)>,
     pub image: Rc<dyn Fn(String, String)>,
+}
+
+impl PageHandlers {
+    pub fn noop() -> Self {
+        Self {
+            link: Rc::new(|_, _| {}),
+            link_long: Rc::new(|_, _| {}),
+            image: Rc::new(|_, _| {}),
+        }
+    }
 }
 
 pub fn num(v: &Value, key: &str, fallback: f64) -> f64 {
@@ -273,6 +284,44 @@ fn href_of(node: &Value) -> Option<&str> {
     node.get("href").and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
+fn block_indent(style: &Value, width: f64) -> f64 {
+    let Some(indent) = style.get("textIndent") else {
+        return 0.0;
+    };
+    let px_value = num(indent, "px", 0.0);
+    let pct = num(indent, "pct", 0.0);
+    (px_value + pct * width).max(0.0)
+}
+
+/// Builds one block of text exactly as it will be drawn. Measurement passes
+/// and pages use this same builder, so native line boxes always match.
+pub(crate) fn build_text_block(
+    style: &Value,
+    styles: &[Value],
+    nodes: Option<&[Value]>,
+    plain: &str,
+    width: f64,
+    handlers: &PageHandlers,
+    chapter: u32,
+) -> Text {
+    let params = inline_style(style);
+    let indent = block_indent(style, width);
+    let mut el = match nodes {
+        Some(nodes) => {
+            let mut root = apply_style(text(""), &params, true);
+            for child in render_inline(nodes, styles, None, handlers, chapter) {
+                root = root.child(child);
+            }
+            root
+        }
+        None => apply_style(text(plain.to_string()), &params, true),
+    };
+    if indent > 0.0 {
+        el = el.text_indent(px(indent as f32));
+    }
+    el.w(px(width.max(1.0) as f32))
+}
+
 fn box_view(style: &Value, x: f64, y: f64, w: f64, h: f64) -> View {
     let mut el = view()
         .absolute()
@@ -378,22 +427,52 @@ pub fn render_page_content(
                 let si = block.get("style").and_then(Value::as_u64).unwrap_or(0) as usize;
                 let style = styles.get(si).unwrap_or(&Value::Null);
                 let width = num(block, "width", 0.0).max(1.0);
+                let hidden = block.get("hidden").and_then(Value::as_bool).unwrap_or(false);
                 let nodes = block
                     .get("nodes")
                     .and_then(Value::as_array)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
-                let params = inline_style(style);
-                let mut el = apply_style(text(""), &params, true)
-                    .absolute()
-                    .left(px(x as f32))
-                    .top(px((y - page_start) as f32))
-                    .w(px(width as f32));
-                for child in render_inline(nodes, styles, None, handlers, chapter) {
-                    el = el.child(child);
-                }
-                if block.get("hidden").and_then(Value::as_bool).unwrap_or(false) {
+                let mut el = build_text_block(
+                    style,
+                    styles,
+                    Some(nodes),
+                    "",
+                    width,
+                    handlers,
+                    chapter,
+                )
+                .absolute()
+                .left(px(x as f32))
+                .top(px((y - page_start) as f32));
+                if hidden {
                     el = el.opacity(0.0);
+                }
+                if let Some(marker) = block.get("marker").filter(|marker| !marker.is_null()) {
+                    let my = num(marker, "y", 0.0);
+                    let mi = marker.get("style").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    let marker_style = styles.get(mi).unwrap_or(&Value::Null);
+                    let marker_params = inline_style(marker_style);
+                    if my + marker_params.line as f64 > page_start && my < page_end {
+                        let marker_text = marker.get("text").and_then(Value::as_str).unwrap_or("");
+                        let mut marker_el = apply_style(
+                            text(marker_text.to_string()),
+                            &marker_params,
+                            false,
+                        )
+                        .allow_font_scaling(false)
+                        .text_right()
+                        .absolute()
+                        .left(px(num(marker, "x", 0.0) as f32))
+                        .top(px((my - page_start) as f32))
+                        .w(px(num(marker, "width", 1.0).max(1.0) as f32))
+                        .number_of_lines(1u32)
+                        .text_overflow(EllipsizeMode::Clip);
+                        if hidden {
+                            marker_el = marker_el.opacity(0.0);
+                        }
+                        out.push(marker_el.into_element());
+                    }
                 }
                 out.push(el.into_element());
             }
@@ -410,19 +489,25 @@ pub fn render_page_content(
                 let style_idx = tuple.get(1).and_then(Value::as_u64).unwrap_or(0) as usize;
                 let x = tuple.get(2).and_then(Value::as_f64).unwrap_or(0.0);
                 let y = tuple.get(3).and_then(Value::as_f64).unwrap_or(0.0);
-                let w = tuple.get(4).and_then(Value::as_f64).unwrap_or(1.0).max(1.0);
+                let width = tuple.get(4).and_then(Value::as_f64).unwrap_or(1.0).max(1.0);
                 let h = tuple.get(5).and_then(Value::as_f64).unwrap_or(0.0);
                 if y + h <= page_start || y >= page_end {
                     continue;
                 }
                 let style = styles.get(style_idx).unwrap_or(&Value::Null);
                 let plain = tuple.get(7).and_then(Value::as_str).unwrap_or("");
-                let params = inline_style(style);
-                let el = apply_style(text(plain.to_string()), &params, true)
-                    .absolute()
-                    .left(px(x as f32))
-                    .top(px((y - page_start) as f32))
-                    .w(px(w as f32));
+                let el = build_text_block(
+                    style,
+                    styles,
+                    None,
+                    plain,
+                    width,
+                    handlers,
+                    chapter,
+                )
+                .absolute()
+                .left(px(x as f32))
+                .top(px((y - page_start) as f32));
                 out.push(el.into_element());
             }
         }

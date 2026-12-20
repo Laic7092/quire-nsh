@@ -2,6 +2,7 @@
 
 use nsh_core::prelude::*;
 
+mod measure;
 mod paged;
 mod render;
 mod scroll;

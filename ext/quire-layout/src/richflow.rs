@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use super::flatflow::{platform_uniform_advance, platform_width};
+use super::measure;
 use super::split::{parse_html, Arena, ArenaNode};
 
 #[derive(Clone, Copy, Default)]
@@ -204,7 +204,7 @@ fn base_style(settings: &Settings) -> Style {
         background_color: None,
         opacity: 1.0,
         font_size: settings.font_size,
-        line_height: settings.font_size * settings.line_height,
+        line_height: (settings.font_size * settings.line_height).round().max(1.0),
         font_weight: 400,
         font_style: "normal".to_string(),
         font_family: String::new(),
@@ -2071,7 +2071,7 @@ fn collect_matched(arena: &Arena, node_id: usize, rules: &[Rule], pseudo: Option
 
 fn finish_style(style: &mut Style, node: &ArenaNode, parent: &Style, settings: &Settings, is_pseudo: bool) {
     if !is_pseudo {
-        style.line_height = (style.font_size * settings.line_height).max(1.0);
+        style.line_height = (style.font_size * settings.line_height).round().max(1.0);
         if settings.font_family != "book"
             && !matches!(node.tag.as_str(), "code" | "pre" | "kbd" | "samp" | "tt")
             && !settings.font_family.is_empty()
@@ -2174,7 +2174,7 @@ fn compute_styles(arena: &Arena, rules: &[Rule], settings: &Settings) -> NodeSty
                     let value = resolve_vars(&decl.value, &vars, 0);
                     apply_decl(&mut ps, &decl.name, &value, &s, settings);
                 }
-                ps.line_height = (ps.font_size * settings.line_height).max(1.0);
+                ps.line_height = (ps.font_size * settings.line_height).round().max(1.0);
                 let pseudo_content = ps.content.clone();
                 if let Some(content) = pseudo_content {
                     if !content.is_empty() {
@@ -2863,6 +2863,20 @@ struct Unit {
     avoid_group: Option<usize>,
 }
 
+#[derive(Clone)]
+struct RequestOut {
+    id: String,
+    width: f64,
+    style: usize,
+    plain: String,
+    nodes: Vec<InlineOut>,
+}
+
+enum MeasureMode {
+    Collect,
+    Measured(HashMap<String, measure::MeasuredBlock>),
+}
+
 struct Builder {
     styles: Vec<String>,
     style_map: HashMap<String, usize>,
@@ -2873,10 +2887,12 @@ struct Builder {
     units: Vec<Unit>,
     max_bottom: f64,
     current_width: f64,
+    measure_mode: MeasureMode,
+    requests: Vec<RequestOut>,
 }
 
 impl Builder {
-    fn new(width: f64) -> Self {
+    fn new(width: f64, measure_mode: MeasureMode) -> Self {
         Builder {
             styles: Vec::new(),
             style_map: HashMap::new(),
@@ -2887,6 +2903,90 @@ impl Builder {
             units: Vec::new(),
             max_bottom: 1.0,
             current_width: width,
+            measure_mode,
+            requests: Vec::new(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_lines(
+        &mut self,
+        id: &str,
+        plain: &str,
+        style: &Style,
+        style_idx: usize,
+        width: f64,
+        nodes: &[InlineOut],
+    ) -> Option<(Vec<LineOut>, f64)> {
+        match &mut self.measure_mode {
+            MeasureMode::Collect => {
+                let line_height = style.line_height.max(1.0);
+                self.requests.push(RequestOut {
+                    id: id.to_string(),
+                    width,
+                    style: style_idx,
+                    plain: plain.to_string(),
+                    nodes: nodes.to_vec(),
+                });
+                Some((
+                    vec![LineOut {
+                        y: 0.0,
+                        height: line_height,
+                        start: 0,
+                        end: utf16_len(plain),
+                        text: String::new(),
+                    }],
+                    line_height,
+                ))
+            }
+            MeasureMode::Measured(map) => {
+                let line_height = style.line_height.max(1.0);
+                let Some(measured) = map.get(id) else {
+                    return Some((
+                        vec![LineOut {
+                            y: 0.0,
+                            height: line_height,
+                            start: 0,
+                            end: utf16_len(plain),
+                            text: String::new(),
+                        }],
+                        line_height,
+                    ));
+                };
+                let mut lines: Vec<LineOut> = measured
+                    .lines
+                    .iter()
+                    .map(|line| LineOut {
+                        y: line.y,
+                        height: if line.height > 0.0 {
+                            line.height
+                        } else {
+                            line_height
+                        },
+                        start: line.start,
+                        end: line.end,
+                        text: line.text.clone(),
+                    })
+                    .collect();
+                if lines.is_empty() {
+                    lines.push(LineOut {
+                        y: 0.0,
+                        height: line_height,
+                        start: 0,
+                        end: utf16_len(plain),
+                        text: String::new(),
+                    });
+                }
+                let height = if measured.height > 0.0 {
+                    measured.height
+                } else {
+                    lines
+                        .iter()
+                        .map(|line| line.y + line.height)
+                        .fold(line_height, f64::max)
+                };
+                Some((lines, height))
+            }
         }
     }
 
@@ -3199,146 +3299,6 @@ fn inline_json(node: &InlineOut, out: &mut String) {
             out.push_str("]}");
         }
     }
-}
-
-// ---------------------------------------------------------------------------
-// Text measurement
-
-fn css_font(style: &Style) -> String {
-    let family = if style.font_family.is_empty() {
-        "system-ui"
-    } else {
-        style.font_family.as_str()
-    };
-    let weight = if style.font_weight >= 600 {
-        "bold"
-    } else if style.font_weight <= 300 {
-        "normal"
-    } else {
-        ""
-    };
-    let weight_text = if weight.is_empty() {
-        style.font_weight.to_string()
-    } else {
-        weight.to_string()
-    };
-    if style.font_style == "italic" {
-        format!("italic {} {}px {}", weight_text, style.font_size, family)
-    } else {
-        format!("{} {}px {}", weight_text, style.font_size, family)
-    }
-}
-
-fn measure_lines(plain: &str, style: &Style, width: f64, _settings: &Settings) -> Vec<LineOut> {
-    let line_height = style.line_height.max(1.0);
-    if plain.is_empty() {
-        return Vec::new();
-    }
-    let chars: Vec<(char, usize)> = {
-        let mut out = Vec::new();
-        let mut offset = 0usize;
-        for ch in plain.chars() {
-            out.push((ch, offset));
-            offset += ch.len_utf16();
-        }
-        out
-    };
-    let plain_units = utf16_len(plain);
-    let font = css_font(style);
-    let uniform = platform_uniform_advance();
-    let platform_chars = if uniform.is_none() {
-        platform_width(&font, "x").is_some()
-    } else {
-        false
-    };
-    let mut char_cache: HashMap<char, f32> = HashMap::new();
-    let mut char_width = |ch: char| -> f64 {
-        if let Some(advance) = uniform {
-            advance.max(0.0) as f64
-        } else if platform_chars {
-            if let Some(cached) = char_cache.get(&ch) {
-                return *cached as f64;
-            }
-            let mut text = String::new();
-            text.push(ch);
-            let measured = platform_width(&font, &text).unwrap_or(style.font_size as f32);
-            let width_value = measured.max(0.0) as f64;
-            char_cache.insert(ch, measured);
-            width_value
-        } else {
-            style.font_size.max(1.0)
-        }
-    };
-    let indent = style.text_indent.resolve(width).max(0.0);
-    let first_avail = (width - indent).max(1.0);
-    let full_avail = width.max(1.0);
-    let mut lines: Vec<LineOut> = Vec::new();
-    let mut line_no = 0usize;
-    let mut start_idx = 0usize;
-    let mut start_u16 = 0usize;
-    let mut avail = first_avail;
-    let mut current_width = 0.0f64;
-    let mut i = 0usize;
-    let push_line = |lines: &mut Vec<LineOut>, a: usize, b: usize, start_u16: usize, end_u16: usize, line_no: usize| {
-        let text: String = chars[a.min(chars.len())..b.min(chars.len())].iter().map(|(ch, _)| *ch).collect();
-        lines.push(LineOut {
-            y: line_no as f64 * line_height,
-            height: line_height,
-            start: start_u16,
-            end: end_u16,
-            text,
-        });
-    };
-    while i < chars.len() {
-        let (ch, u16_at) = chars[i];
-        if ch == '\n' {
-            push_line(&mut lines, start_idx, i, start_u16, u16_at, line_no);
-            i += 1;
-            start_idx = i;
-            start_u16 = if i < chars.len() { chars[i].1 } else { plain_units };
-            line_no += 1;
-            avail = full_avail;
-            current_width = 0.0;
-            continue;
-        }
-        let cw = char_width(ch);
-        if current_width + cw > avail + 0.01 && i > start_idx {
-            if ch == ' ' {
-                push_line(&mut lines, start_idx, i, start_u16, u16_at, line_no);
-                i += 1;
-                start_idx = i;
-                start_u16 = if i < chars.len() { chars[i].1 } else { plain_units };
-                line_no += 1;
-                avail = full_avail;
-                current_width = 0.0;
-                continue;
-            }
-            if let Some(space_idx) = (start_idx..i).rev().find(|idx| chars[*idx].0 == ' ') {
-                if space_idx > start_idx {
-                    push_line(&mut lines, start_idx, space_idx, start_u16, chars[space_idx].1, line_no);
-                    start_idx = space_idx + 1;
-                    start_u16 = if start_idx < chars.len() { chars[start_idx].1 } else { plain_units };
-                    line_no += 1;
-                    avail = full_avail;
-                    current_width = chars[start_idx..i].iter().map(|(c, _)| char_width(*c)).sum();
-                    continue;
-                }
-            }
-            push_line(&mut lines, start_idx, i, start_u16, u16_at, line_no);
-            start_idx = i;
-            start_u16 = u16_at;
-            line_no += 1;
-            avail = full_avail;
-            current_width = 0.0;
-            continue;
-        }
-        current_width += cw;
-        i += 1;
-    }
-    if start_idx < chars.len() || lines.is_empty() {
-        push_line(&mut lines, start_idx, chars.len(), start_u16, plain_units, line_no);
-    }
-    lines
 }
 
 // ---------------------------------------------------------------------------
@@ -3791,15 +3751,23 @@ fn flush_inline_marked(
         return;
     }
     let nodes = apply_highlights(nodes, &plain, &settings.highlights, &settings.highlight_color);
-    let lines = measure_lines(&plain, parent_style, width, settings);
+    let block_index = builder.blocks.len();
+    let id = format!("b{}", block_index + 1);
+    let Some((lines, height)) = builder.resolve_lines(
+        &id,
+        &plain,
+        parent_style,
+        parent_style_idx,
+        width,
+        &nodes,
+    ) else {
+        return;
+    };
     if lines.is_empty() {
         return;
     }
     let block_y = cursor.y;
     let line_height = parent_style.line_height.max(1.0);
-    let height = lines.len() as f64 * line_height;
-    let block_index = builder.blocks.len();
-    let id = format!("b{}", block_index + 1);
     let tag = arena.nodes[parent_id].tag.clone();
     let keep_with_next = matches!(tag.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
     let break_before = parent_style.break_before.clone();
@@ -4825,7 +4793,47 @@ fn find_body(arena: &Arena) -> Option<usize> {
     find(arena, 0)
 }
 
-pub(super) fn layout_html(html: &str, options_json: &str) -> String {
+fn serialize_requests(settings: &Settings, builder: &Builder, width: f64, height: f64) -> String {
+    let mut out = String::new();
+    out.push_str("{\"ok\":true,\"rich\":true,\"width\":");
+    push_num(&mut out, width);
+    out.push_str(",\"height\":");
+    push_num(&mut out, height);
+    out.push_str(",\"styles\":[");
+    for (index, style) in builder.styles.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str(style);
+    }
+    out.push_str("],\"requests\":[");
+    for (index, request) in builder.requests.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"id\":");
+        push_json_string(&mut out, &request.id);
+        out.push_str(",\"width\":");
+        push_num(&mut out, request.width);
+        out.push_str(",\"style\":");
+        push_i64(&mut out, request.style as i64);
+        out.push_str(",\"plain\":");
+        push_json_string(&mut out, &request.plain);
+        out.push_str(",\"nodes\":[");
+        for (node_index, node) in request.nodes.iter().enumerate() {
+            if node_index > 0 {
+                out.push(',');
+            }
+            inline_json(node, &mut out);
+        }
+        out.push_str("]}");
+    }
+    out.push_str("]}");
+    let _ = settings;
+    out
+}
+
+fn run_layout(html: &str, options_json: &str, measure_mode: MeasureMode) -> String {
     let result = (|| -> Option<String> {
         let options: Value = serde_json::from_str(options_json).ok()?;
         let settings = parse_settings(&options)?;
@@ -4841,7 +4849,7 @@ pub(super) fn layout_html(html: &str, options_json: &str) -> String {
             }
         }
         let node_styles = compute_styles(&arena, &rules, &settings);
-        let mut builder = Builder::new(settings.width);
+        let mut builder = Builder::new(settings.width, measure_mode);
         let body_id = find_body(&arena).unwrap_or(0);
         let mut cursor = Cursor { y: 0.0, prev_margin_bottom: 0.0 };
         if body_id != 0 {
@@ -4876,6 +4884,9 @@ pub(super) fn layout_html(html: &str, options_json: &str) -> String {
             let _ = base_idx;
         }
         let height = builder.max_bottom.max(1.0);
+        if matches!(builder.measure_mode, MeasureMode::Collect) {
+            return Some(serialize_requests(&settings, &builder, settings.width, height));
+        }
         let pages = if settings.paginate {
             paginate_units(&builder.units, &builder.blocks, settings.height)
         } else {
@@ -4884,6 +4895,22 @@ pub(super) fn layout_html(html: &str, options_json: &str) -> String {
         Some(serialize_output(&settings, &builder, settings.width, height, &pages))
     })();
     result.unwrap_or_else(|| "{\"ok\":false}".to_string())
+}
+
+pub(super) fn measure_requests(html: &str, options_json: &str) -> String {
+    run_layout(html, options_json, MeasureMode::Collect)
+}
+
+pub(super) fn layout_html_measured(
+    html: &str,
+    options_json: &str,
+    measurements_json: &str,
+) -> String {
+    run_layout(
+        html,
+        options_json,
+        MeasureMode::Measured(measure::parse_measurements(measurements_json)),
+    )
 }
 
 fn css_owned(css: &str) -> String {
