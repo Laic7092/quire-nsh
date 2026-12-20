@@ -82,42 +82,47 @@ const SHELF_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 2
 const DISCOVER_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>`;
 const STATS_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16"/><path d="M7 16V10M12 16V5M17 16v-7"/></svg>`;
 // iOS uses SF Symbols in the system tab bar; Android gets the app's SVGs.
-const TAB_ITEMS_IOS: TabBarItem[] = [
-  {
-    title: "书架",
-    icon: <TabBarIcon symbol="books.vertical" />,
-    selectedIcon: <TabBarIcon symbol="books.vertical.fill" />,
-  },
-  {
-    title: "发现",
-    icon: <TabBarIcon symbol="magnifyingglass" />,
-    selectedIcon: <TabBarIcon symbol="magnifyingglass" />,
-  },
-  {
-    title: "统计",
-    icon: <TabBarIcon symbol="chart.bar.doc.horizontal" />,
-    selectedIcon: <TabBarIcon symbol="chart.bar.doc.horizontal" />,
-  },
-];
-const TAB_ITEMS_SVG: TabBarItem[] = [
-  {
-    title: "书架",
-    icon: <TabBarIcon svg={SHELF_TAB_SVG} />,
-    selectedIcon: <TabBarIcon svg={SHELF_TAB_SVG} />,
-  },
-  {
-    title: "发现",
-    icon: <TabBarIcon svg={DISCOVER_TAB_SVG} />,
-    selectedIcon: <TabBarIcon svg={DISCOVER_TAB_SVG} />,
-  },
-  {
-    title: "统计",
-    icon: <TabBarIcon svg={STATS_TAB_SVG} />,
-    selectedIcon: <TabBarIcon svg={STATS_TAB_SVG} />,
-  },
-];
+// Built lazily: `nsh/mobile`'s `Icon` only exists on mobile platforms.
+function tabItemsIos(): TabBarItem[] {
+  return [
+    {
+      title: "书架",
+      icon: <TabBarIcon symbol="books.vertical" />,
+      selectedIcon: <TabBarIcon symbol="books.vertical.fill" />,
+    },
+    {
+      title: "发现",
+      icon: <TabBarIcon symbol="magnifyingglass" />,
+      selectedIcon: <TabBarIcon symbol="magnifyingglass" />,
+    },
+    {
+      title: "统计",
+      icon: <TabBarIcon symbol="chart.bar.doc.horizontal" />,
+      selectedIcon: <TabBarIcon symbol="chart.bar.doc.horizontal" />,
+    },
+  ];
+}
+function tabItemsSvg(): TabBarItem[] {
+  return [
+    {
+      title: "书架",
+      icon: <TabBarIcon svg={SHELF_TAB_SVG} />,
+      selectedIcon: <TabBarIcon svg={SHELF_TAB_SVG} />,
+    },
+    {
+      title: "发现",
+      icon: <TabBarIcon svg={DISCOVER_TAB_SVG} />,
+      selectedIcon: <TabBarIcon svg={DISCOVER_TAB_SVG} />,
+    },
+    {
+      title: "统计",
+      icon: <TabBarIcon svg={STATS_TAB_SVG} />,
+      selectedIcon: <TabBarIcon svg={STATS_TAB_SVG} />,
+    },
+  ];
+}
 function tabItems(): TabBarItem[] {
-  return platform.os === "ios" ? TAB_ITEMS_IOS : TAB_ITEMS_SVG;
+  return platform.os === "ios" ? tabItemsIos() : tabItemsSvg();
 }
 
 const DESKTOP_TABS = [

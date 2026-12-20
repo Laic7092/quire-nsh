@@ -396,6 +396,7 @@ impl MeasureCoordinator {
                 let height_coord = coordinator.clone();
                 let job_id = item.job_id;
                 let lines_id = item.id.clone();
+                let key = item.id.clone();
                 let height_id = item.id;
                 el = el
                     .on_text_layout(move |geometry| {
@@ -421,7 +422,7 @@ impl MeasureCoordinator {
                             bounds.size.height.0 as f64,
                         );
                     });
-                layer = layer.child(el);
+                layer = layer.child(el.key(key));
             }
             layer.into_element()
         })

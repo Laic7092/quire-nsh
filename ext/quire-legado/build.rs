@@ -131,8 +131,10 @@ fn find_or_fetch(artifact: &str, out: &Path) -> PathBuf {
 }
 
 /// The release library carries its own QuickJS C symbols, which collide with
-/// nsh's quickjs-jit. Rename only the QuickJS symbols in a cached copy so both
-/// engines can live in one binary; internal references are renamed together.
+/// nsh's quickjs-jit, and its own Rust standard library, whose weak
+/// `rust_eh_personality` collides with the app's. Rename only the QuickJS
+/// symbols and weaken the personality symbol in a cached copy so both engines
+/// can live in one binary; internal references are renamed together.
 fn localize_quickjs(raw: &Path, artifact: &str, out: &Path) -> PathBuf {
     let cache = cache_dir(artifact);
     let renamed = cache.join("liblegado_engine.a");
@@ -148,7 +150,7 @@ fn localize_quickjs(raw: &Path, artifact: &str, out: &Path) -> PathBuf {
         .into_iter()
         .find(|tool| Command::new(tool).arg("--version").output().is_ok());
     if let Some(tool) = tool {
-        let marker = cache.join("quickjs-symbols-v2");
+        let marker = cache.join("quickjs-symbols-v3");
         if renamed.is_file() && marker.is_file() {
             if let (Ok(raw_meta), Ok(renamed_meta)) = (fs::metadata(raw), fs::metadata(&renamed)) {
                 if let (Ok(raw_time), Ok(renamed_time)) = (raw_meta.modified(), renamed_meta.modified()) {
@@ -194,13 +196,24 @@ fn localize_quickjs(raw: &Path, artifact: &str, out: &Path) -> PathBuf {
                 }
             }
             let map_path = out.join("qjs-symbols.txt");
-            if !map.is_empty() && fs::write(&map_path, map).is_ok() {
-                let done = Command::new(tool)
-                    .arg(format!("--redefine-syms={}", map_path.display()))
+            let renamed_ok = if !map.is_empty() && fs::write(&map_path, &map).is_ok() {
+                matches!(
+                    Command::new(tool)
+                        .arg(format!("--redefine-syms={}", map_path.display()))
+                        .arg(&work)
+                        .status(),
+                    Ok(s) if s.success()
+                )
+            } else {
+                map.is_empty()
+            };
+            if renamed_ok {
+                let weakened = Command::new(tool)
+                    .arg("--weaken-symbol=rust_eh_personality")
                     .arg(&work)
                     .status();
-                if matches!(done, Ok(s) if s.success()) && fs::copy(&work, &renamed).is_ok() {
-                    let _ = fs::write(&marker, "rename\n");
+                if matches!(weakened, Ok(s) if s.success()) && fs::copy(&work, &renamed).is_ok() {
+                    let _ = fs::write(&marker, "rename+weak\n");
                     return cache;
                 }
             }
