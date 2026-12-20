@@ -36,6 +36,8 @@ import { runFullSync } from "./src/syncRun";
 import { davTest } from "./src/webdav";
 import {
   importBook,
+  importBookFile,
+  importBookPath,
   loadBook,
   loadChapter,
   loadLibrary,
@@ -200,7 +202,7 @@ function App() {
     { initialValue: false },
   );
 
-  async function addBooks(entries: { name: string; bytes: Uint8Array }[]) {
+  async function addBooks(entries: { name: string; bytes?: Uint8Array; path?: string; file?: File }[]) {
     if (entries.length === 0 || busy() !== null) return;
     busy.set("正在导入…");
     const added: BookMeta[] = [];
@@ -209,7 +211,12 @@ function App() {
     const existing = [...books()];
     for (const entry of entries) {
       try {
-        const book = await importBook(entry.name, entry.bytes, existing);
+        const book =
+          entry.path && entry.bytes === undefined
+            ? await importBookPath(entry.name, entry.path, existing)
+            : entry.file
+              ? await importBookFile(entry.name, entry.file, existing)
+              : await importBook(entry.name, entry.bytes ?? new Uint8Array(), existing);
         added.push(book);
         existing.unshift(book);
       } catch (e) {

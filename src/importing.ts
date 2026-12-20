@@ -2,12 +2,13 @@
 // the same list of file entries and failure messages.
 
 import { Picker } from "nsh";
-import { readFile } from "fs/promises";
 import { messageOf } from "./theme";
 
 export interface ImportEntry {
   name: string;
-  bytes: Uint8Array;
+  bytes?: Uint8Array;
+  path?: string;
+  file?: File;
 }
 
 export interface ImportBatch {
@@ -39,7 +40,7 @@ export async function pickImportBatch(): Promise<ImportBatch> {
     picked = await Picker.pickFiles({
       multiple: true,
       filters: [{ name: "电子书", extensions: ["epub", "txt"] }],
-      maxSize: 256 * 1024 * 1024,
+      maxSize: 512 * 1024 * 1024,
     });
   } catch (error) {
     return { entries: [], failures: [messageOf(error)] };
@@ -51,11 +52,7 @@ export async function pickImportBatch(): Promise<ImportBatch> {
       failures.push(`${file.name}：文件太大，读不进来`);
       continue;
     }
-    try {
-      entries.push({ name: file.name, bytes: new Uint8Array(await file.file.arrayBuffer()) });
-    } catch (error) {
-      failures.push(`${file.name}：${messageOf(error)}`);
-    }
+    entries.push({ name: file.name, file: file.file });
   }
   return { entries, failures };
 }
@@ -66,11 +63,7 @@ export async function readOpenedPaths(paths: string[]): Promise<ImportBatch> {
   const failures: string[] = [];
   for (const path of paths) {
     const name = path.split("/").pop() || path;
-    try {
-      entries.push({ name, bytes: await readFile(path) });
-    } catch (error) {
-      failures.push(`${name}：${messageOf(error)}`);
-    }
+    entries.push({ name, path });
   }
   return { entries, failures };
 }
@@ -81,12 +74,13 @@ export async function readDroppedItems(items: DroppedItem[]): Promise<ImportBatc
   const failures: string[] = [];
   for (const item of items) {
     try {
-      if (item.file) {
-        entries.push({ name: item.name, bytes: new Uint8Array(await item.file.arrayBuffer()) });
+      const path = item.uri ? pathOfFileUri(item.uri) : null;
+      if (path) {
+        entries.push({ name: item.name, path });
+      } else if (item.file) {
+        entries.push({ name: item.name, file: item.file });
       } else if (item.uri) {
-        const path = pathOfFileUri(item.uri);
-        if (!path) throw new Error("只支持本地文件");
-        entries.push({ name: item.name, bytes: await readFile(path) });
+        throw new Error("只支持本地文件");
       }
     } catch (error) {
       failures.push(`${item.name}：${messageOf(error)}`);

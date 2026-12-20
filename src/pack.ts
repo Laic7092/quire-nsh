@@ -10,8 +10,8 @@ interface PackedBook {
   author: string;
   format: BookFormat;
   toc: BookText["toc"];
-  chapters: { title: string; src?: string; html: string }[];
-  images: { key: string; mime: string; data: string }[];
+  chapters: { title: string; src?: string; html: string; css?: string }[];
+  images: { key: string; mime: string; width?: number; height?: number; data: string }[];
   fonts?: { key: string; mime: string; family: string; weight: string; style: string; data: string }[];
   cover?: { key: string; mime: string };
 }
@@ -21,6 +21,8 @@ export function packBook(content: BookContent): Uint8Array {
   const images = (content.images ?? []).map((image) => ({
     key: image.key,
     mime: image.mime,
+    ...(image.width ? { width: image.width } : {}),
+    ...(image.height ? { height: image.height } : {}),
     data: toBase64(image.data),
   }));
   // An old single-JSON book may carry its cover outside `images`; keep it in
@@ -29,6 +31,8 @@ export function packBook(content: BookContent): Uint8Array {
     images.push({
       key: content.cover.key,
       mime: content.cover.mime,
+      ...(content.cover.width ? { width: content.cover.width } : {}),
+      ...(content.cover.height ? { height: content.cover.height } : {}),
       data: toBase64(content.cover.data),
     });
   }
@@ -41,7 +45,7 @@ export function packBook(content: BookContent): Uint8Array {
     data: toBase64(font.data),
   }));
   const packed: PackedBook = {
-    version: 1,
+    version: 2,
     title: content.title,
     author: content.author,
     format: content.format,
@@ -50,6 +54,7 @@ export function packBook(content: BookContent): Uint8Array {
       title: chapter.title,
       ...(chapter.src ? { src: chapter.src } : {}),
       html: chapter.html,
+      ...(chapter.css ? { css: chapter.css } : {}),
     })),
     images,
     ...(fonts.length > 0 ? { fonts } : {}),
@@ -65,6 +70,8 @@ export function unpackBook(bytes: Uint8Array): BookContent | null {
     const images: BookImage[] = (packed.images ?? []).map((image) => ({
       key: String(image.key),
       mime: String(image.mime ?? "image/jpeg"),
+      ...(typeof image.width === "number" && image.width > 0 ? { width: image.width } : {}),
+      ...(typeof image.height === "number" && image.height > 0 ? { height: image.height } : {}),
       data: fromBase64(String(image.data ?? "")),
     }));
     const fonts: BookFont[] = (packed.fonts ?? []).map((font) => ({
@@ -79,7 +86,15 @@ export function unpackBook(bytes: Uint8Array): BookContent | null {
     if (packed.cover && typeof packed.cover.key === "string") {
       const found = images.find((image) => image.key === packed.cover!.key);
       const mime = typeof packed.cover.mime === "string" ? packed.cover.mime : found?.mime ?? "image/jpeg";
-      if (found) cover = { key: found.key, mime, data: found.data };
+      if (found) {
+        cover = {
+          key: found.key,
+          mime,
+          ...(found.width ? { width: found.width } : {}),
+          ...(found.height ? { height: found.height } : {}),
+          data: found.data,
+        };
+      }
     }
     return {
       title: String(packed.title ?? ""),
@@ -89,6 +104,7 @@ export function unpackBook(bytes: Uint8Array): BookContent | null {
         title: String(chapter.title ?? ""),
         ...(chapter.src ? { src: String(chapter.src) } : {}),
         html: String(chapter.html ?? ""),
+        ...(typeof chapter.css === "string" && chapter.css ? { css: chapter.css } : {}),
       })),
       toc: Array.isArray(packed.toc) ? packed.toc : [],
       images,

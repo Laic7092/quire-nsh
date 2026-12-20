@@ -1,3 +1,4 @@
+import { bookStorage } from "./src/testStorage";
 import { expect, open, test } from "nsh/test";
 import { SAMPLE_EPUB_BASE64 } from "./src/fixtures/sample-epub";
 
@@ -142,7 +143,7 @@ function seededStorage(): Record<string, string> {
   const progress = { chapter: 2, fraction: 0.5, percent: 50, updatedAt: 3000 };
   return {
     "quire.index": JSON.stringify([meta]),
-    "quire.book.seed1": JSON.stringify(content),
+    ...bookStorage("seed1", content),
     "quire.progress.seed1": JSON.stringify(progress),
     "quire.settings": JSON.stringify({ fontSize: 19, lineHeight: 1.75, theme: "sepia" }),
   };
@@ -195,7 +196,10 @@ test("opens where it was left, saves progress and settings", async () => {
 function longChapters(
   count: number,
   repeat = 60,
-): { chapters: unknown[]; toc: unknown[] } {
+): {
+  chapters: { title: string; html: string }[];
+  toc: { title: string; chapter: number }[];
+} {
   const chapters = Array.from({ length: count }, (_, index) => ({
     title: `第 ${index + 1} 章`,
     html:
@@ -232,7 +236,7 @@ function seedBook(options: {
         percent: 10,
       },
     ]),
-    "quire.book.seed1": JSON.stringify({
+    ...bookStorage("seed1", {
       title: options.title,
       author: "",
       format: "txt",
@@ -706,7 +710,7 @@ test("swipes across a paged chapter edge without waiting", async () => {
           percent: 0,
         },
       ]),
-      "quire.book.seed1": JSON.stringify({
+      ...bookStorage("seed1", {
         title: "连续之书",
         author: "",
         format: "txt",
@@ -802,7 +806,7 @@ test("swipes through many one-page chapters without looping", async () => {
           percent: 0,
         },
       ]),
-      "quire.book.seed1": JSON.stringify({
+      ...bookStorage("seed1", {
         title: "短章之书",
         author: "",
         format: "txt",

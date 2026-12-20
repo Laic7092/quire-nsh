@@ -2,9 +2,11 @@
 
 export type BookFormat = "epub" | "txt";
 
-/** One chapter of a book, as HTML the reader shows. */
+/** One chapter of a book as stored raw source markup and extracted CSS. */
 export interface Chapter extends ChapterInfo {
   html: string;
+  /** Resolved stylesheet source kept beside the raw chapter markup. */
+  css?: string;
 }
 
 /** A chapter without its text: the store loads the text when it is needed. */
@@ -18,7 +20,19 @@ export interface ChapterInfo {
 export interface BookImage {
   key: string;
   mime: string;
+  /** Intrinsic pixel dimensions, measured once at import. */
+  width?: number;
+  height?: number;
   data: Uint8Array;
+}
+
+/** Extracted image metadata available to the chapter pipeline. */
+export interface BookImageInfo {
+  mime: string;
+  width?: number;
+  height?: number;
+  /** Entry path in the original EPUB, for lazy native extraction. */
+  path?: string;
 }
 
 /** An embedded font declared by the book's CSS @font-face. */
@@ -46,14 +60,14 @@ export interface BookCover {
   mime: string;
 }
 
-/** A parsed book, with every chapter's HTML, before the store splits it. */
+/** A parsed book, with raw chapter source, before the store splits it. */
 export interface BookContent {
   title: string;
   author: string;
   format: BookFormat;
   chapters: Chapter[];
   toc: TocEntry[];
-  /** Images the chapters refer to as `quire-img:<key>`, only at import. */
+  /** Extracted images with their intrinsic dimensions. */
   images?: BookImage[];
   /** The cover, also one of `images`. */
   cover?: BookImage;
@@ -77,8 +91,8 @@ export interface BookText {
   format: BookFormat;
   chapters: ChapterInfo[];
   toc: TocEntry[];
-  /** The MIME type of each image key, for the data URLs the store builds. */
-  imageTypes: Record<string, string>;
+  /** Extracted image metadata by key, for pipeline and data URLs. */
+  images: Record<string, BookImageInfo>;
   /** Embedded fonts the reader registers before laying out a chapter. */
   fonts?: BookFont[];
   /** The cover, when the book has one. */

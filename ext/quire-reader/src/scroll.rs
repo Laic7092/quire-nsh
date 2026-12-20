@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 const ROW_PADDING_TOP: f64 = 24.0;
 const ROW_PADDING_BOTTOM: f64 = 40.0;
-const LAYOUT_VIEWPORT_HEIGHT: f64 = 800.0;
+const DEFAULT_LAYOUT_HEIGHT: f64 = 800.0;
 
 #[derive(Clone, PartialEq, Props)]
 pub struct ScrollViewProps {
@@ -100,6 +100,10 @@ struct ScrollState {
     last_chapter: u32,
     last_fraction: f64,
     suppress_until: f64,
+    /// Invalidates pending programmatic scroll retries.
+    scroll_seq: u64,
+    /// The target a programmatic scroll is still trying to reach.
+    scroll_target: Option<f64>,
 }
 
 fn now_ms() -> f64 {
@@ -142,6 +146,8 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         last_chapter: u32::MAX,
         last_fraction: -1.0,
         suppress_until: 0.0,
+        scroll_seq: 0,
+        scroll_target: None,
     }));
     {
         let start: Value =
@@ -191,7 +197,11 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                 serde_json::from_str(&annotations_json).unwrap_or(Value::Null);
             let margin = num(&settings, "pageMargin", 20.0).clamp(8.0, 48.0);
             let content_width = (w - margin * 2.0).max(1.0);
-            let metrics = format!("{settings_json}|{palette_json}|{content_width}");
+            let layout_height = {
+                let h = st.borrow().viewport_h;
+                if h > 1.0 { h.round() } else { DEFAULT_LAYOUT_HEIGHT }
+            };
+            let metrics = format!("{settings_json}|{palette_json}|{content_width}|{layout_height}");
             {
                 let mut s = st.borrow_mut();
                 if s.last_metrics != metrics
@@ -209,6 +219,8 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                     s.pending_scroll = Some(s.fraction);
                     s.pending_anchor = None;
                     s.pending_target = None;
+                    s.scroll_seq = s.scroll_seq.wrapping_add(1);
+                    s.scroll_target = None;
                     s.last_metrics = metrics;
                     s.last_annotations = annotations_json.clone();
                     s.last_annotation_revision = annotation_revision;
@@ -274,7 +286,7 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                     &annotations,
                     ch,
                     content_width,
-                    LAYOUT_VIEWPORT_HEIGHT,
+                    layout_height,
                     &sheets,
                     &sizes,
                     false,
@@ -373,7 +385,10 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                 // Extend ahead until there is at least a screen and some
                 // overscan below the current reading position, so a short
                 // chapter never ends at an unscrollable edge.
-                let mut planned_y = s.scroll_y;
+                let mut planned_y = match s.scroll_target {
+                    Some(target) => target.max(s.scroll_y),
+                    None => s.scroll_y,
+                };
                 if pending_now {
                     let focus_offset: f64 = (s.window_lo..focus)
                         .filter_map(|ch| s.layouts.get(&ch))
@@ -541,18 +556,47 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                     desired = Some(y);
                 }
                 if let Some(y) = desired {
-                    let y = y.max(0.0);
+                    let total = list
+                        .last()
+                        .map(|r| r.offset + r.height)
+                        .unwrap_or(0.0);
+                    let max_scroll = (total - viewport.max(1.0)).max(0.0);
+                    let raw = y.max(0.0);
+                    let at_end = list
+                        .last()
+                        .map_or(true, |r| r.chapter + 1 >= chapter_count);
+                    // Clamp when the whole tail is mounted; otherwise the
+                    // target may still need rows that are loading below, and
+                    // clamping to today's partial height would leave the
+                    // chapter start above the viewport (or below it).
+                    let y = if at_end || raw <= max_scroll {
+                        raw.min(max_scroll)
+                    } else {
+                        raw
+                    };
+                    let seq = {
+                        let mut s = st.borrow_mut();
+                        let already_there =
+                            (s.scroll_y - y).abs() < 0.5 && s.scroll_target.is_none();
+                        s.scroll_seq = s.scroll_seq.wrapping_add(1);
+                        s.scroll_target = if already_there { None } else { Some(y) };
+                        s.scroll_y = y;
+                        s.scroll_seq
+                    };
                     scroll_y.set(y);
-                    st.borrow_mut().scroll_y = y;
-                    set_timeout(std::time::Duration::from_millis(0), move || {
-                        scroller.scroll_to(Point::new(px(0.0), px(y as f32)), false);
-                    });
-                    // Rows might not have committed their height yet; retry
-                    // once the first layout pass has settled.
-                    set_timeout(std::time::Duration::from_millis(32), move || {
-                        scroller.scroll_to(Point::new(px(0.0), px(y as f32)), false);
-                    });
+                    // Send the target in the same commit that mounts the rows.
+                    // If the rows are not measured yet the scroll view reports
+                    // it through `on_scroll`, which chases `scroll_target`
+                    // until it lands (see below). A newer jump or layout bumps
+                    // `scroll_seq`, cancelling any older target.
+                    scroller.scroll_to(Point::new(px(0.0), px(y as f32)), false);
                 }
+            }
+            // If an earlier jump is still waiting for the rows that give the
+            // target its full height, re-send it after every layout pass until
+            // `on_scroll` reports it landed.
+            if let Some(target) = st.borrow().scroll_target {
+                scroller.scroll_to(Point::new(px(0.0), px(target as f32)), false);
             }
             if missing_any {
                 // Missing neighbours will trigger another revision pass.
@@ -618,6 +662,8 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                 s.pending_scroll = Some(fraction);
                 s.pending_anchor = jump.get("anchor").and_then(Value::as_str).map(str::to_string);
                 s.pending_target = jump.get("target").cloned();
+                s.scroll_seq = s.scroll_seq.wrapping_add(1);
+                s.scroll_target = None;
             }
             cx.emit(ScrollViewEvent::NeedChapter { chapter });
             rebuild();
@@ -630,26 +676,78 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
     // Scroll handler: update place and ask for the next chapter near the end.
     let on_scroll = {
         let st = state.clone();
+        let scroller = scroller;
         let rows = rows;
         let scroll_y = scroll_y;
         let rebuild = rebuild.clone();
         let cx = cx;
         move |event: &ScrollEvent| {
             let y = event.offset.y.0 as f64;
+            let content_h = event.content_size.height.0 as f64;
+            let viewport_event = event.size.height.0 as f64;
             scroll_y.set(y);
             let list = rows.get_untracked();
             if list.is_empty() {
                 return;
             }
             let total: f64 = list.last().map(|r| r.offset + r.height).unwrap_or(0.0);
-            let viewport = st.borrow().viewport_h.max(1.0);
+            let viewport = st.borrow().viewport_h.max(1.0).max(viewport_event);
+            // A programmatic scroll scheduled before the rows committed: once
+            // the scroll view reports enough content, keep chasing the target
+            // until it is actually reached.
+            let mut retry: Option<(u64, f64)> = None;
+            {
+                let mut s = st.borrow_mut();
+                if let Some(target) = s.scroll_target {
+                    let max_y = (content_h - viewport_event.max(1.0)).max(0.0);
+                    if max_y + 1.5 >= target && (y - target).abs() <= 1.5 {
+                        s.scroll_target = None;
+                        s.scroll_seq = s.scroll_seq.wrapping_add(1);
+                    } else if max_y > 0.5 {
+                        let effective = target.min(max_y).max(0.0);
+                        if (y - effective).abs() > 1.5 {
+                            retry = Some((s.scroll_seq, effective));
+                        }
+                    }
+                }
+            }
+            if let Some((seq, target)) = retry {
+                let active = {
+                    let s = st.borrow();
+                    s.scroll_seq == seq && s.scroll_target.is_some()
+                };
+                if active {
+                    scroller.scroll_to(Point::new(px(0.0), px(target as f32)), false);
+                }
+            }
+            if st.borrow().scroll_target.is_some() {
+                // A jump is still being chased as the rows around it mount.
+                // Keep the physical offset current for culling/layout, but do
+                // not report the half-way position as the reading place.
+                let mut s = st.borrow_mut();
+                s.last_scroll_y = y;
+                s.scroll_y = y;
+                return;
+            }
             let center = y + 1.0;
-            let row = list
-                .iter()
-                .find(|r| center < r.offset + r.height)
-                .unwrap_or(list.last().unwrap());
+            // A short final chapter can sit entirely in the last viewport
+            // without ever reaching the top edge. Reading progress at the
+            // bottom belongs to that chapter, and a chapter shorter than the
+            // viewport counts as finished once the bottom is reached.
+            let at_bottom = total > viewport + 0.5 && y + viewport + 0.5 >= total;
+            let row = if at_bottom {
+                list.last().unwrap()
+            } else {
+                list.iter()
+                    .find(|r| center < r.offset + r.height)
+                    .unwrap_or(list.last().unwrap())
+            };
             let scrollable = (row.height - viewport.max(1.0)).max(1.0);
-            let local = ((y - row.offset) / scrollable).clamp(0.0, 1.0);
+            let local = if at_bottom {
+                ((y + viewport - row.offset) / row.height.max(1.0)).clamp(0.0, 1.0)
+            } else {
+                ((y - row.offset) / scrollable).clamp(0.0, 1.0)
+            };
             let mut s = st.borrow_mut();
             let previous_y = s.last_scroll_y;
             s.last_scroll_y = y;
@@ -816,7 +914,8 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                                 }
                             });
                             let mut selectable = view()
-                                .flex_1()
+                                .flex_none()
+                                .w_full()
                                 .selectable(true)
                                 .test_id(&format!("chapter-select-{}", row.chapter))
                                 .on_text_selection_change({

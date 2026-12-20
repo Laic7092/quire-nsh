@@ -316,6 +316,16 @@ fn chapter_page_entry(state: &Rc<RefCell<State>>, chapter: u32, last: bool) -> O
     })
 }
 
+fn page_fraction(chapter: u32, chapter_count: u32, page_index: usize, page_count: usize) -> f64 {
+    if page_count <= 1 {
+        // A one-page chapter has no internal page range; only the final
+        // chapter is complete on its sole page.
+        if chapter + 1 >= chapter_count { 1.0 } else { 0.0 }
+    } else {
+        page_index as f64 / (page_count - 1) as f64
+    }
+}
+
 /// Native paged reading surface.
 #[component]
 pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoElement {
@@ -549,11 +559,7 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                 };
             }
             s.page = page;
-            s.fraction = if count <= 1 {
-                0.0
-            } else {
-                page as f64 / (count - 1) as f64
-            };
+            s.fraction = page_fraction(chapter, chapter_count, page, count);
             let list = (0..count)
                 .map(|p| PageEntry {
                     chapter,
@@ -603,13 +609,19 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
             let _ = image_rev.get();
             // A typography change keeps the currently visible page's place.
             if let Some(entry) = entries.get_untracked().get(index.get_untracked()).cloned() {
+                let chapter_count = serde_json::from_str::<Value>(&props.chapters_json.get_untracked())
+                    .ok()
+                    .and_then(|value| value.as_array().map(|items| items.len() as u32))
+                    .unwrap_or(1)
+                    .max(1);
                 let mut s = st.borrow_mut();
                 if s.fraction <= 0.0 || s.page == 0 {
-                    s.fraction = if entry.page_count <= 1 {
-                        0.0
-                    } else {
-                        entry.page_index as f64 / (entry.page_count - 1) as f64
-                    };
+                    s.fraction = page_fraction(
+                        entry.chapter,
+                        chapter_count,
+                        entry.page_index,
+                        entry.page_count,
+                    );
                 }
             }
             let _ = (&settings, &palette, &annotations);
@@ -680,11 +692,12 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                 index.set(target);
                 let mut s = st.borrow_mut();
                 s.page = e.page_index;
-                s.fraction = if e.page_count <= 1 {
-                    0.0
-                } else {
-                    e.page_index as f64 / (e.page_count - 1) as f64
-                };
+                let chapter_count = serde_json::from_str::<Value>(&props.chapters_json.get_untracked())
+                    .ok()
+                    .and_then(|value| value.as_array().map(|items| items.len() as u32))
+                    .unwrap_or(1)
+                    .max(1);
+                s.fraction = page_fraction(e.chapter, chapter_count, e.page_index, e.page_count);
                 let fraction = s.fraction;
                 drop(s);
                 cx.emit(PagedEvent::Position { chapter: e.chapter, fraction });
@@ -1117,13 +1130,9 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                             }
                             let page_percent = {
                                 let count = p.page_count.max(1);
-                                let fraction = if count <= 1 {
-                                    0.0
-                                } else {
-                                    p.page_index as f64 / (count - 1) as f64
-                                };
-                                let ch_count = chapters.as_array().map(|a| a.len()).unwrap_or(1).max(1) as f64;
-                                (((p.chapter as f64 + fraction) / ch_count) * 100.0)
+                                let ch_count_int = chapters.as_array().map(|a| a.len()).unwrap_or(1).max(1) as u32;
+                                let fraction = page_fraction(p.chapter, ch_count_int, p.page_index, count);
+                                (((p.chapter as f64 + fraction) / ch_count_int as f64) * 100.0)
                                     .clamp(0.0, 100.0)
                                     .round()
                             };

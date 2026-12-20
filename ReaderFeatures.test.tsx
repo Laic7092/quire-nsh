@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import type { BookAnnotation } from "./src/annotations";
+import { bookStorage } from "./src/testStorage";
 
 function seedStorage(extra: Record<string, string> = {}): Record<string, string> {
   const chapters = [
@@ -20,7 +21,7 @@ function seedStorage(extra: Record<string, string> = {}): Record<string, string>
         percent: 0,
       },
     ]),
-    "quire.book.seed1": JSON.stringify({
+    ...bookStorage("seed1", {
       title: "风之书",
       author: "某人",
       format: "txt",
@@ -162,7 +163,7 @@ test("virtualizes long scrolling chapters while keeping visible text mounted", a
         percent: 0,
       },
     ]),
-    "quire.book.long1": JSON.stringify({
+    ...bookStorage("long1", {
       title: "长书",
       author: "某人",
       format: "txt",
@@ -214,7 +215,7 @@ test("paged mode keeps chapter page numbers stable in a long chapter", async () 
         percent: 50,
       },
     ]),
-    "quire.book.split1": JSON.stringify({
+    ...bookStorage("split1", {
       title: "分页长书",
       author: "",
       format: "txt",
@@ -275,7 +276,7 @@ test("changing type settings keeps the visible place in a split scroll chapter",
         percent: 50,
       },
     ]),
-    "quire.book.scroll1": JSON.stringify({
+    ...bookStorage("scroll1", {
       title: "滚动长书",
       author: "",
       format: "txt",
@@ -334,7 +335,7 @@ test("keeps scrolling images in ratio when intrinsic lookup is unavailable", asy
         percent: 0,
       },
     ]),
-    "quire.book.img1": JSON.stringify({
+    ...bookStorage("img1", {
       title: "图书",
       author: "某人",
       format: "txt",
@@ -391,7 +392,7 @@ function linkStorage(mode: "scroll" | "paged"): Record<string, string> {
         percent: 0,
       },
     ]),
-    "quire.book.seed1": JSON.stringify({
+    ...bookStorage("seed1", {
       title: "链接之书",
       author: "",
       format: "epub",
@@ -453,7 +454,10 @@ test("long pressing a link works in paged mode too", async () => {
   expect(pageAfter).toBe(pageBefore);
 });
 
-function customStorage(chapters: { title: string; html: string }[], mode: "scroll" | "paged" = "scroll") {
+function customStorage(
+  chapters: { title: string; html: string; css?: string }[],
+  mode: "scroll" | "paged" = "scroll",
+) {
   const toc = chapters.map((chapter, index) => ({ title: chapter.title, chapter: index }));
   return {
     "quire.index": JSON.stringify([
@@ -468,7 +472,7 @@ function customStorage(chapters: { title: string; html: string }[], mode: "scrol
         percent: 0,
       },
     ]),
-    "quire.book.seed1": JSON.stringify({
+    ...bookStorage("seed1", {
       title: "链接之书",
       author: "",
       format: "epub",
@@ -488,11 +492,14 @@ test("image-only footnote links tap and long-press in paged mode", async () => {
   const tiny =
     "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
   const html =
-    `<style>.footnote{height:1.2em!important;width:auto;border:0}</style>` +
     `<p>前面。<a class="duokan-footnote" href="#note1"><sup><img alt="note" class="footnote" width="500" height="500" src="${tiny}"/></sup></a>后面。</p>` +
     `<p>${"中间内容。".repeat(300)}</p>` +
     `<aside id="note1"><ol class="duokan-footnote-content"><li class="duokan-footnote-item">注：纸张飘落的声音</li></ol></aside>`;
-  const app = await openReader(customStorage([{ title: "第一章", html }], "paged"), "链接之书");
+  const css = ".footnote{height:1.2em!important;width:auto;border:0}";
+  const app = await openReader(
+    customStorage([{ title: "第一章", html, css }], "paged"),
+    "链接之书",
+  );
   const pageBefore = app.texts().find((text) => /^\d+ \/ \d+$/.test(text));
   expect(app.count("label:note")).toBe(1);
 

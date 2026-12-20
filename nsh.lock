@@ -2,6 +2,12 @@
   "version": 2,
   "packages": [
     {
+      "name": "quire-epub",
+      "version": "0.1.0",
+      "path": "ext/quire-epub",
+      "module": "quire-epub"
+    },
+    {
       "name": "quire-layout",
       "version": "0.1.0",
       "path": "ext/quire-layout",

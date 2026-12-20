@@ -4,8 +4,11 @@
 // the chapters the reader shows, never all of it.
 
 import { colorScheme, Storage } from "nsh";
-import { mkdir, readFile, readdir, rmdir, unlink, writeFile } from "fs/promises";
+import { exists, mkdir, readFile, readdir, rmdir, unlink, writeFile } from "fs/promises";
+import { QuireEpub } from "quire-epub";
 import { parseEpub } from "./epub";
+import { prepareChapter } from "./chapterPipeline";
+import { extractEpubImages, importEpubFiles, nativeEpubAvailable } from "./nativeEpub";
 import { decodeBytes, fromBase64, toBase64 } from "./text";
 import { sha256Hex } from "./hash";
 import { packBook } from "./pack";
@@ -20,6 +23,7 @@ import {
   type BookFont,
   type BookFormat,
   type BookImage,
+  type BookImageInfo,
   type BookMeta,
   type BookText,
   type PageAnimation,
@@ -34,13 +38,15 @@ import {
 const INDEX_KEY = "quire.index";
 const SETTINGS_KEY = "quire.settings";
 const SHELF_VIEW_KEY = "quire.shelf.view";
-const BOOK_PREFIX = "quire.book.";
 const PROGRESS_PREFIX = "quire.progress.";
 const COVER_CACHE_PREFIX = "quire.cover.";
 
 interface StoredImage {
   key: string;
   mime: string;
+  width?: number;
+  height?: number;
+  path?: string;
 }
 
 interface StoredFont {
@@ -70,9 +76,8 @@ export interface StoredSearchChapter {
   blocks: { id: string; start: number; end: number }[];
 }
 
-/** The books opened this session, by id, and the old ones still in one JSON. */
+/** The books opened this session, by id. */
 const open = new Map<string, BookText>();
-const legacy = new Map<string, BookContent>();
 const images = new Map<string, string>();
 
 function bookDir(id: string): string | null {
@@ -80,13 +85,8 @@ function bookDir(id: string): string | null {
   return dir ? `${dir}/books/${id}` : null;
 }
 
-function legacyPath(id: string): string | null {
-  const dir = process.dataDir;
-  return dir ? `${dir}/books/${id}.json` : null;
-}
-
 function contentKey(id: string, part: string): string {
-  return `${BOOK_PREFIX}${id}.${part}`;
+  return `quire.book.${id}.${part}`;
 }
 
 async function tryReadFile(path: string): Promise<string | null> {
@@ -157,7 +157,12 @@ export async function saveBook(id: string, content: BookContent): Promise<void> 
     format: content.format,
     toc: content.toc,
     chapters: content.chapters.map((chapter) => ({ title: chapter.title, src: chapter.src })),
-    images: (content.images ?? []).map((image) => ({ key: image.key, mime: image.mime })),
+    images: (content.images ?? []).map((image) => ({
+      key: image.key,
+      mime: image.mime,
+      ...(image.width ? { width: image.width } : {}),
+      ...(image.height ? { height: image.height } : {}),
+    })),
     ...(content.fonts && content.fonts.length > 0
       ? {
           fonts: content.fonts.map((font) => ({
@@ -177,9 +182,10 @@ export async function saveBook(id: string, content: BookContent): Promise<void> 
   if (dir) {
     await mkdir(`${dir}/img`, { recursive: true });
     if (content.fonts && content.fonts.length > 0) await mkdir(`${dir}/font`, { recursive: true });
-    await writeInBatches(content.chapters, (chapter, index) =>
-      writeFile(`${dir}/${index}.html`, chapter.html),
-    );
+    await writeInBatches(content.chapters, async (chapter, index) => {
+      await writeFile(`${dir}/${index}.html`, chapter.html);
+      if (chapter.css) await writeFile(`${dir}/${index}.css`, chapter.css);
+    });
     await writeInBatches(content.images ?? [], (image) =>
       writeFile(`${dir}/img/${image.key}`, image.data),
     );
@@ -196,6 +202,11 @@ export async function saveBook(id: string, content: BookContent): Promise<void> 
       const key = contentKey(id, `ch.${index}`);
       await Storage.setItem(key, chapter.html);
       written.push(key);
+      if (chapter.css) {
+        const cssKey = contentKey(id, `css.${index}`);
+        await Storage.setItem(cssKey, chapter.css);
+        written.push(cssKey);
+      }
     });
     await writeInBatches(content.images ?? [], async (image) => {
       const key = contentKey(id, `img.${image.key}`);
@@ -214,7 +225,7 @@ export async function saveBook(id: string, content: BookContent): Promise<void> 
   }
 }
 
-/** A book's meta, and the old single-JSON layout read as one. */
+/** A book's meta: title, TOC, chapter headers, image metadata and fonts. */
 export async function loadBook(id: string): Promise<BookText | null> {
   const cached = open.get(id);
   if (cached) return cached;
@@ -223,32 +234,9 @@ export async function loadBook(id: string): Promise<BookText | null> {
   const dir = bookDir(id);
   if (dir) metaRaw = await tryReadFile(`${dir}/meta.json`);
   if (metaRaw === null) metaRaw = await Storage.getItem(contentKey(id, "meta"));
-  if (metaRaw !== null) {
-    const book = parseBookText(metaRaw);
-    if (book) {
-      open.set(id, book);
-      return book;
-    }
-  }
-
-  let legacyRaw: string | null = null;
-  const oldPath = legacyPath(id);
-  if (oldPath) legacyRaw = await tryReadFile(oldPath);
-  if (legacyRaw === null) legacyRaw = await Storage.getItem(BOOK_PREFIX + id);
-  if (legacyRaw === null) return null;
-  const content = parseContent(legacyRaw);
-  if (!content) return null;
-
-  legacy.set(id, content);
-  const book: BookText = {
-    title: content.title,
-    author: content.author,
-    format: content.format,
-    chapters: content.chapters.map(({ title, src }) => ({ title, src })),
-    toc: content.toc,
-    imageTypes: {},
-    ...(content.fonts && content.fonts.length > 0 ? { fonts: content.fonts } : {}),
-  };
+  if (metaRaw === null) return null;
+  const book = parseBookText(metaRaw);
+  if (!book) return null;
   open.set(id, book);
   return book;
 }
@@ -260,6 +248,7 @@ export async function loadCover(id: string): Promise<string | null> {
     const cacheKey = `${id}:${book.cover.key}`;
     let url = images.get(cacheKey);
     if (url === undefined) {
+      await ensureImages(id, [book.cover.key], book.images).catch(() => {});
       url = await readImage(id, book.cover.key, book.cover.mime);
       images.set(cacheKey, url);
     }
@@ -301,11 +290,17 @@ async function loadOnlineChapter(id: string, book: BookText, index: number): Pro
   }
 }
 
-/** One chapter's HTML, with its images as data URLs. */
-export async function loadChapter(id: string, index: number): Promise<string> {
-  const old = legacy.get(id);
-  if (old) return old.chapters[index]?.html ?? "";
+async function readChapterCss(id: string, index: number): Promise<string | null> {
+  const dir = bookDir(id);
+  if (dir) {
+    const css = await tryReadFile(`${dir}/${index}.css`);
+    if (css !== null) return css;
+  }
+  return Storage.getItem(contentKey(id, `css.${index}`));
+}
 
+/** One chapter's HTML: raw source prepared by the current pipeline, images resolved. */
+export async function loadChapter(id: string, index: number): Promise<string> {
   const book = open.get(id) ?? (await loadBook(id));
   const dir = bookDir(id);
   let html: string | null = null;
@@ -315,32 +310,32 @@ export async function loadChapter(id: string, index: number): Promise<string> {
     html = await loadOnlineChapter(id, book, index);
   }
   if (html === null) return "";
+  const imageInfo = book?.images ?? {};
+  if (book?.online) return resolveImages(id, html, imageInfo);
 
-  return resolveImages(id, html, book?.imageTypes ?? {});
+  const css = await readChapterCss(id, index);
+  const src = book?.chapters[index]?.src;
+  const prepared = prepareChapter(html, css, src, imageInfo);
+  return resolveImages(id, prepared, imageInfo);
 }
 
 async function removeContentFiles(id: string, book: BookText | undefined): Promise<void> {
   const dir = bookDir(id);
-  if (dir) {
-    await removeDir(dir);
-    const oldPath = legacyPath(id);
-    if (oldPath) await unlink(oldPath).catch(() => {});
-  }
+  if (dir) await removeDir(dir);
 
   for (let i = 0; i < (book?.chapters.length ?? 0); i++) {
     await Storage.removeItem(contentKey(id, `ch.${i}`));
+    await Storage.removeItem(contentKey(id, `css.${i}`));
   }
-  for (const key of Object.keys(book?.imageTypes ?? {})) {
+  for (const key of Object.keys(book?.images ?? {})) {
     await Storage.removeItem(contentKey(id, `img.${key}`));
   }
   for (const font of book?.fonts ?? []) {
     await Storage.removeItem(contentKey(id, `font.${font.key}`));
   }
   await Storage.removeItem(contentKey(id, "meta"));
-  await Storage.removeItem(BOOK_PREFIX + id);
 
   open.delete(id);
-  legacy.delete(id);
   for (const key of Array.from(images.keys())) {
     if (key.startsWith(`${id}:`)) images.delete(key);
   }
@@ -366,9 +361,15 @@ function parseBookText(raw: string): BookText | null {
   try {
     const parsed = JSON.parse(raw) as Partial<StoredMeta>;
     if (!parsed || !Array.isArray(parsed.chapters) || parsed.chapters.length === 0) return null;
-    const imageTypes: Record<string, string> = {};
+    const images: Record<string, BookImageInfo> = {};
     for (const image of parsed.images ?? []) {
-      if (image && typeof image.key === "string") imageTypes[image.key] = image.mime ?? "image/jpeg";
+      if (!image || typeof image.key !== "string") continue;
+      images[image.key] = {
+        mime: image.mime ?? "image/jpeg",
+        ...(typeof image.width === "number" && image.width > 0 ? { width: image.width } : {}),
+        ...(typeof image.height === "number" && image.height > 0 ? { height: image.height } : {}),
+        ...(typeof image.path === "string" && image.path ? { path: image.path } : {}),
+      };
     }
     const fonts: BookFont[] = [];
     for (const font of parsed.fonts ?? []) {
@@ -393,7 +394,7 @@ function parseBookText(raw: string): BookText | null {
         ...(chapter?.src ? { src: chapter.src } : {}),
       })),
       toc: Array.isArray(parsed.toc) ? parsed.toc : [],
-      imageTypes,
+      images,
       ...(fonts.length > 0 ? { fonts } : {}),
       ...(cover ? { cover } : {}),
       ...(parsed.online ? { online: parsed.online } : {}),
@@ -408,32 +409,21 @@ function coverOf(value: StoredImage | undefined): BookCover | null {
   return { key: value.key, mime: value.mime };
 }
 
-/** The old layout: one JSON with every chapter and every image inlined. */
-function parseContent(raw: string): BookContent | null {
-  try {
-    const parsed = JSON.parse(raw) as BookContent;
-    if (!parsed || !Array.isArray(parsed.chapters) || parsed.chapters.length === 0) return null;
-    if (!Array.isArray(parsed.toc)) parsed.toc = [];
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
 /** Replaces `quire-img:<key>` with the image's data URL, each image read once. */
 async function resolveImages(
   id: string,
   html: string,
-  types: Record<string, string>,
+  imageInfo: Record<string, BookImageInfo>,
 ): Promise<string> {
   if (!html.includes("quire-img:")) return html;
   const keys = new Set<string>();
   for (const match of html.matchAll(/quire-img:([^"'\s>]+)/g)) keys.add(match[1]);
+  await ensureImages(id, keys, imageInfo);
   for (const key of keys) {
     const cacheKey = `${id}:${key}`;
     let url = images.get(cacheKey);
     if (url === undefined) {
-      url = await readImage(id, key, types[key] ?? "image/jpeg");
+      url = await readImage(id, key, imageInfo[key]?.mime ?? "image/jpeg");
       images.set(cacheKey, url);
     }
     html = html.split(`quire-img:${key}`).join(url);
@@ -443,8 +433,6 @@ async function resolveImages(
 
 /** A chapter's original HTML, without resolving images or fetching online chapters. */
 export async function readRawChapter(id: string, index: number): Promise<string> {
-  const old = legacy.get(id);
-  if (old) return old.chapters[index]?.html ?? "";
   const dir = bookDir(id);
   if (dir) {
     const html = await tryReadFile(`${dir}/${index}.html`);
@@ -507,20 +495,39 @@ export async function saveSearchCache(
   }
 }
 
-async function readImageBytes(id: string, key: string, mime: string): Promise<Uint8Array | null> {
-  const old = legacy.get(id);
-  if (old) {
-    const image = old.images?.find((item) => item.key === key);
-    if (image) return image.data;
-    if (old.cover?.key === key) return old.cover.data;
-    return null;
+/** Extracts missing image files from the stored source EPUB on first use. */
+async function ensureImages(
+  id: string,
+  keys: Iterable<string>,
+  info: Record<string, BookImageInfo>,
+): Promise<void> {
+  const dir = bookDir(id);
+  if (!dir || !nativeEpubAvailable()) return;
+  const source = `${dir}/source.epub`;
+  if (!(await exists(source).catch(() => false))) return;
+  const missing: { key: string; path: string }[] = [];
+  for (const key of keys) {
+    const path = info[key]?.path;
+    if (!path) continue;
+    if (await exists(`${dir}/img/${key}`).catch(() => false)) continue;
+    missing.push({ key, path });
   }
+  if (missing.length === 0) return;
+  await extractEpubImages(source, `${dir}/img`, missing);
+}
+
+async function readImageBytes(id: string, key: string, _mime: string): Promise<Uint8Array | null> {
   const dir = bookDir(id);
   if (dir) {
     try {
       return await readFile(`${dir}/img/${key}`);
     } catch {
-      // fall back to the key-value copy
+      await ensureImages(id, [key], open.get(id)?.images ?? {}).catch(() => {});
+      try {
+        return await readFile(`${dir}/img/${key}`);
+      } catch {
+        // fall back to the key-value copy
+      }
     }
   }
   const stored = await Storage.getItem(contentKey(id, `img.${key}`));
@@ -538,24 +545,16 @@ async function readImageBytes(id: string, key: string, mime: string): Promise<Ui
 export async function exportBookContent(id: string): Promise<BookContent | null> {
   const book = await loadBook(id);
   if (!book) return null;
-  const old = legacy.get(id);
-  if (old) {
-    return {
-      ...old,
-      chapters: old.chapters.map((chapter) => ({ ...chapter })),
-      toc: [...(old.toc ?? [])],
-      ...(old.images ? { images: old.images.map((image) => ({ ...image })) } : {}),
-      ...(old.cover ? { cover: { ...old.cover } } : {}),
-    };
-  }
 
   const chapters: BookContent["chapters"] = [];
   for (let index = 0; index < book.chapters.length; index++) {
     const info = book.chapters[index];
+    const css = await readChapterCss(id, index);
     chapters.push({
       title: info.title,
       ...(info.src ? { src: info.src } : {}),
       html: await readRawChapter(id, index),
+      ...(css ? { css } : {}),
     });
   }
 
@@ -566,12 +565,20 @@ export async function exportBookContent(id: string): Promise<BookContent | null>
   }
   const images: BookImage[] = [];
   let cover: BookImage | undefined;
-  for (const [key, mime] of Object.entries(book.imageTypes)) {
-    const bytes = await readImageBytes(id, key, mime);
+  for (const [key, info] of Object.entries(book.images)) {
+    const bytes = await readImageBytes(id, key, info.mime);
     if (!bytes) continue;
-    const image: BookImage = { key, mime, data: bytes };
+    const image: BookImage = {
+      key,
+      mime: info.mime,
+      ...(info.width ? { width: info.width } : {}),
+      ...(info.height ? { height: info.height } : {}),
+      data: bytes,
+    };
     images.push(image);
-    if (book.cover?.key === key) cover = { key, mime: book.cover.mime, data: bytes };
+    if (book.cover?.key === key) {
+      cover = { ...image, mime: book.cover.mime };
+    }
   }
   if (book.cover && !cover) {
     const bytes = await readImageBytes(id, book.cover.key, book.cover.mime);
@@ -598,8 +605,6 @@ export async function readCoverBytes(
   id: string,
 ): Promise<{ mime: string; bytes: Uint8Array } | null> {
   await loadBook(id).catch(() => null);
-  const old = legacy.get(id);
-  if (old?.cover) return { mime: old.cover.mime, bytes: old.cover.data };
   const book = open.get(id);
   if (book?.cover) {
     const bytes = await readImageBytes(id, book.cover.key, book.cover.mime);
@@ -650,7 +655,6 @@ export async function updateBookMetadata(
 ): Promise<BookMetadataResult> {
   await loadBook(id).catch(() => null);
   const book = open.get(id);
-  const old = legacy.get(id);
   const dir = bookDir(id);
   const result: BookMetadataResult = { title: edit.title, author: edit.author };
 
@@ -658,7 +662,6 @@ export async function updateBookMetadata(
     result.cover = null;
     await Storage.removeItem(COVER_CACHE_PREFIX + id).catch(() => {});
     if (book) delete book.cover;
-    if (old) delete old.cover;
   } else if (edit.cover) {
     const key = `cover-${Date.now().toString(36)}`;
     const cover: BookCover = { key, mime: edit.cover.mime };
@@ -673,13 +676,8 @@ export async function updateBookMetadata(
       await Storage.setItem(contentKey(id, `img.${key}`), dataUrl);
     }
     if (book) {
-      book.imageTypes[key] = edit.cover.mime;
+      book.images[key] = { mime: edit.cover.mime };
       book.cover = cover;
-    }
-    if (old) {
-      old.images = old.images ?? [];
-      old.images.push({ key, mime: edit.cover.mime, data: edit.cover.bytes });
-      old.cover = { key, mime: edit.cover.mime, data: edit.cover.bytes };
     }
   }
 
@@ -700,7 +698,13 @@ export async function updateBookMetadata(
         title: chapter.title,
         ...(chapter.src ? { src: chapter.src } : {}),
       })),
-      images: Object.entries(book.imageTypes).map(([key, mime]) => ({ key, mime })),
+      images: Object.entries(book.images).map(([key, info]) => ({
+        key,
+        mime: info.mime,
+        ...(info.width ? { width: info.width } : {}),
+        ...(info.height ? { height: info.height } : {}),
+        ...(info.path ? { path: info.path } : {}),
+      })),
       ...(book.fonts && book.fonts.length > 0
         ? {
             fonts: book.fonts.map((font) => ({
@@ -724,15 +728,6 @@ export async function updateBookMetadata(
     }
   }
 
-  if (old) {
-    old.title = edit.title;
-    old.author = edit.author;
-    const legacyJson = JSON.stringify(old);
-    const oldPath = legacyPath(id);
-    if (oldPath) await writeFile(oldPath, legacyJson);
-    else await Storage.setItem(BOOK_PREFIX + id, legacyJson);
-  }
-
   return result;
 }
 
@@ -741,11 +736,6 @@ export async function loadFontBytes(id: string, key: string): Promise<Uint8Array
   const book = open.get(id) ?? (await loadBook(id));
   const font = book?.fonts?.find((item) => item.key === key);
   if (font && font.data.length > 0) return font.data;
-  const legacyBook = legacy.get(id);
-  if (legacyBook?.fonts) {
-    const found = legacyBook.fonts.find((item) => item.key === key);
-    if (found) return found.data;
-  }
   const dir = bookDir(id);
   if (dir) {
     try {
@@ -772,7 +762,13 @@ async function readImage(id: string, key: string, mime: string): Promise<string>
       const bytes = await readFile(`${dir}/img/${key}`);
       return `data:${mime};base64,${toBase64(bytes)}`;
     } catch {
-      return "";
+      await ensureImages(id, [key], open.get(id)?.images ?? {}).catch(() => {});
+      try {
+        const bytes = await readFile(`${dir}/img/${key}`);
+        return `data:${mime};base64,${toBase64(bytes)}`;
+      } catch {
+        return "";
+      }
     }
   }
   return (await Storage.getItem(contentKey(id, `img.${key}`))) ?? "";
@@ -988,4 +984,115 @@ export async function importBook(
     sourceHash,
     ...(content.cover ? { cover: { key: content.cover.key, mime: content.cover.mime } } : {}),
   };
+}
+
+/** Imports a book from a local path, streaming EPUBs through the native archive. */
+export async function importBookPath(
+  name: string,
+  path: string,
+  existingBooks: BookMeta[] = [],
+  options?: { title?: string; author?: string },
+): Promise<BookMeta> {
+  const format = formatOf(name);
+  if (!format) throw new Error("只支持 EPUB 和 TXT 文件");
+  const fallbackTitle = titleOf(name);
+
+  if (format === "epub" && process.dataDir && nativeEpubAvailable()) {
+    const id = newId();
+    const dir = bookDir(id);
+    if (!dir) throw new Error("没有可用的数据目录");
+    await mkdir(dir, { recursive: true });
+    try {
+      const prepared = await importEpubFiles(path, dir, fallbackTitle);
+      let title = prepared.title.trim() || fallbackTitle;
+      let author = prepared.author;
+      if (options?.title?.trim()) title = options.title.trim();
+      if (options?.author !== undefined) author = options.author.trim();
+      const contentHash = prepared.sourceHash;
+      const sourceHash = prepared.sourceHash;
+      const existing = findDuplicateBook(existingBooks, {
+        title,
+        author,
+        contentHash,
+        sourceHash,
+      });
+      if (existing) throw new DuplicateBookError(existing, contentHash);
+
+      const meta: StoredMeta = {
+        title,
+        author,
+        format: "epub",
+        toc: prepared.toc,
+        chapters: prepared.chapters.map((chapter) => ({
+          title: chapter.title,
+          ...(chapter.src ? { src: chapter.src } : {}),
+        })),
+        images: prepared.images.map((image) => ({
+          key: image.key,
+          mime: image.mime,
+          ...(image.width ? { width: image.width } : {}),
+          ...(image.height ? { height: image.height } : {}),
+          ...(image.path ? { path: image.path } : {}),
+        })),
+        ...(prepared.fonts.length > 0 ? { fonts: prepared.fonts } : {}),
+        ...(prepared.cover ? { cover: prepared.cover } : {}),
+      };
+      await writeFile(`${dir}/meta.json`, JSON.stringify(meta));
+      open.delete(id);
+      return {
+        id,
+        title,
+        author,
+        format: "epub",
+        chapters: prepared.chapters.length,
+        addedAt: Date.now(),
+        openedAt: 0,
+        percent: 0,
+        local: true,
+        cloud: false,
+        contentHash,
+        sourceHash,
+        ...(prepared.cover ? { cover: prepared.cover } : {}),
+      };
+    } catch (error) {
+      await removeDir(dir).catch(() => {});
+      throw error;
+    }
+  }
+
+  const bytes = await readFile(path);
+  return importBook(name, bytes, existingBooks, options);
+}
+
+/** Imports a picked/dropped File, streaming large EPUBs to disk in chunks first. */
+export async function importBookFile(
+  name: string,
+  file: File,
+  existingBooks: BookMeta[] = [],
+  options?: { title?: string; author?: string },
+): Promise<BookMeta> {
+  const format = formatOf(name);
+  if (format === "epub" && process.dataDir && nativeEpubAvailable()) {
+    const temp = `${process.dataDir}/.import-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.epub`;
+    try {
+      const chunkSize = 1024 * 1024;
+      let first = true;
+      for (let offset = 0; offset < file.size; offset += chunkSize) {
+        const slice = file.slice(offset, Math.min(offset + chunkSize, file.size));
+        const bytes = new Uint8Array(await slice.arrayBuffer());
+        if (first) {
+          QuireEpub.writeBytes(temp, bytes);
+          first = false;
+        } else {
+          QuireEpub.appendBytes(temp, bytes);
+        }
+      }
+      if (first) QuireEpub.writeBytes(temp, new Uint8Array(0));
+      return await importBookPath(name, temp, existingBooks, options);
+    } finally {
+      QuireEpub.removeFile(temp);
+    }
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  return importBook(name, bytes, existingBooks, options);
 }

@@ -98,6 +98,9 @@
     },
     "quire-reader": {
       "path": "ext/quire-reader"
+    },
+    "quire-epub": {
+      "path": "ext/quire-epub"
     }
   }
 }

@@ -2323,6 +2323,7 @@ fn resolve_image_size(
     attrs: &[(String, String)],
     style: &Style,
     available_width: f64,
+    available_height: f64,
 ) -> (f64, f64) {
     let numeric_attr = |value: Option<&str>| -> Option<f64> {
         let raw = value?.trim();
@@ -2330,13 +2331,14 @@ fn resolve_image_size(
         let cleaned = lower.strip_suffix("px").unwrap_or(&lower);
         cleaned.parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0)
     };
-    let attr_len = |value: Option<&str>| -> Option<f64> {
+    let attr_len = |value: Option<&str>, base: f64| -> Option<f64> {
         let raw = value?.trim().to_ascii_lowercase();
         if let Some(rest) = raw.strip_suffix('%') {
-            return rest.trim().parse::<f64>().ok().map(|n| n / 100.0 * available_width);
+            return rest.trim().parse::<f64>().ok().map(|n| n / 100.0 * base);
         }
         numeric_attr(Some(&raw))
     };
+    let resolve_height = |len: Len| -> f64 { len.px + len.pct * available_height };
     let attr_w = numeric_attr(get_attr(attrs, "width"));
     let attr_h = numeric_attr(get_attr(attrs, "height"));
     let fallback_intrinsic = match (attr_w, attr_h) {
@@ -2352,9 +2354,9 @@ fn resolve_image_size(
     let ih = intrinsic.1.max(1.0);
     let aspect = ih / iw;
     let style_w = style.width.map(|len| len.resolve(available_width).max(0.0));
-    let style_h = style.height.map(|len| len.resolve(available_width).max(0.0));
-    let mut box_w = style_w.or_else(|| attr_len(get_attr(attrs, "width")));
-    let mut box_h = style_h.or_else(|| attr_len(get_attr(attrs, "height")));
+    let style_h = style.height.map(|len| resolve_height(len).max(0.0));
+    let mut box_w = style_w.or_else(|| attr_len(get_attr(attrs, "width"), available_width));
+    let mut box_h = style_h.or_else(|| attr_len(get_attr(attrs, "height"), available_height));
     // CSS width:auto / height:auto are already None. If negative, clamp.
     if let Some(w) = box_w {
         box_w = Some(w.max(0.0));
@@ -2380,9 +2382,9 @@ fn resolve_image_size(
             limit_w = limit_w.min(css_max);
         }
     }
-    let mut limit_h = settings.height.max(1.0);
+    let mut limit_h = settings.height.max(1.0).min(available_height.max(1.0));
     if let Some(max_h) = style.max_height {
-        let css_max = max_h.resolve(available_width);
+        let css_max = resolve_height(max_h);
         if css_max > 0.0 {
             limit_h = limit_h.min(css_max);
         }
@@ -2425,7 +2427,14 @@ fn inline_images_fit(
     }
     if matches!(node.tag.as_str(), "img" | "svg" | "image") {
         if let Some(src) = get_attr(&node.attrs, "src") {
-            let (w, h) = resolve_image_size(settings, src, &node.attrs, style, available_width);
+            let (w, h) = resolve_image_size(
+                settings,
+                src,
+                &node.attrs,
+                style,
+                available_width,
+                settings.height,
+            );
             return h <= line_height + 0.5 && w <= line_height + 0.5;
         }
     }
@@ -2577,7 +2586,14 @@ fn visit_inline_node(
     }
     if tag == "img" || (tag == "svg" && get_attr(&node.attrs, "src").is_some()) {
         if let Some(src) = get_attr(&node.attrs, "src") {
-            let (width, height) = resolve_image_size(&ctx.settings, src, &node.attrs, style, builder.current_width);
+            let (width, height) = resolve_image_size(
+                &ctx.settings,
+                src,
+                &node.attrs,
+                style,
+                builder.current_width,
+                ctx.settings.height,
+            );
             let alt = get_attr(&node.attrs, "alt").unwrap_or("").to_string();
             if let Some(id) = get_attr(&node.attrs, "id").or_else(|| get_attr(&node.attrs, "name")) {
                 if !id.is_empty() {
@@ -4010,7 +4026,14 @@ fn layout_block_image(
     let attrs = node.attrs.clone();
     let metrics = box_metrics(&style, &attrs, parent_width, false);
     let size_width = (parent_width - metrics.margin_left - metrics.margin_right - metrics.padding_left - metrics.padding_right).max(1.0);
-    let (image_width, image_height) = resolve_image_size(settings, src, &attrs, &style, size_width);
+    let (image_width, image_height) = resolve_image_size(
+        settings,
+        src,
+        &attrs,
+        &style,
+        size_width,
+        settings.height,
+    );
     let top_margin = cursor.prev_margin_bottom.max(metrics.margin_top);
     let y = cursor.y + top_margin;
     let outer_width = image_width

@@ -178,15 +178,20 @@ test("parses an EPUB 3 book", async () => {
   expect(book.format).toBe("epub");
   expect(book.chapters).toHaveLength(2);
   expect(book.chapters[0].title).toBe("第一章 出发");
-  expect(book.chapters[0].html).toContain("风");
-  expect(book.chapters[0].html).toContain("quire-img:");
+  // Import keeps raw source markup and extraction metadata; presentation
+  // transformations happen later in the chapter pipeline.
+  expect(book.chapters[0].html).toContain("<script");
+  expect(book.chapters[0].html).toContain("<style");
+  expect(book.chapters[0].html).toContain('src="../images/dot.png"');
+  expect(book.chapters[0].html).not.toContain("quire-img:");
+  expect(book.chapters[0].css).toBe("p{color:red}");
+  expect(book.chapters[1].html).toContain("../images/missing.png");
   expect(book.images?.length).toBeGreaterThan(0);
+  expect(book.images?.every((image) => image.width === 1 && image.height === 1)).toBe(true);
   expect(book.cover?.mime).toBe("image/png");
+  expect(book.cover?.width).toBe(1);
+  expect(book.cover?.height).toBe(1);
   expect(book.images?.some((image) => image.key === book.cover?.key)).toBe(true);
-  expect(book.chapters[0].html).not.toContain("<script");
-  expect(book.chapters[0].html).not.toContain("<style");
-  expect(book.chapters[0].html).not.toContain("missing.png");
-  expect(book.chapters[1].html).not.toContain("<img");
   expect(book.chapters[0].src).toBe("OEBPS/text/ch1.xhtml");
   expect(book.toc).toEqual([
     { title: "第一章 出发", chapter: 0 },
