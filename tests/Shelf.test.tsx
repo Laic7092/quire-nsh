@@ -33,14 +33,12 @@ function yOf(app: Awaited<ReturnType<typeof open>>, id: string): number {
 }
 
 test("switches shelf layout, sorts books and remembers the choice", async () => {
-  const app = await open("./App.tsx", { platform: "linux", storage: shelfStorage() });
+  const app = await open("../App.tsx", { platform: "linux", storage: shelfStorage() });
   await app.waitFor("id:library-grid");
 
-  // Recent: Alpha (opened 2000), Charlie (1000), Bravo (0).
   expect(xOf(app, "a")).toBeLessThan(xOf(app, "c"));
   expect(xOf(app, "c")).toBeLessThan(xOf(app, "b"));
 
-  // The grid has no author line; the cloud state is an icon with its label.
   expect(app.texts()).not.toContain("Amy");
   expect(app.accessibility("id:book-state-a")?.label).toBe("仅本机");
 
@@ -78,14 +76,14 @@ test("opens with the saved list and sort", async () => {
     ...shelfStorage(),
     "quire.shelf.view": JSON.stringify({ layout: "list", sort: "author" }),
   };
-  const app = await open("./App.tsx", { platform: "linux", storage });
+  const app = await open("../App.tsx", { platform: "linux", storage });
   await app.waitFor("id:library-list");
   expect(yOf(app, "a")).toBeLessThan(yOf(app, "c"));
   expect(yOf(app, "c")).toBeLessThan(yOf(app, "b"));
 });
 
 test("switches between grid and list more than once", async () => {
-  const app = await open("./App.tsx", { platform: "linux", storage: shelfStorage() });
+  const app = await open("../App.tsx", { platform: "linux", storage: shelfStorage() });
   await app.waitFor("id:library-grid");
 
   await app.press("id:shelf-display");
@@ -116,7 +114,7 @@ test("edits a book's title, author and cover", async () => {
     }),
     "quire.book.a.ch.0": "<p>正文</p>",
   };
-  const app = await open("./App.tsx", { platform: "linux", storage });
+  const app = await open("../App.tsx", { platform: "linux", storage });
   await app.waitFor("id:library-grid");
 
   await app.rightClick("id:book-a");
@@ -159,7 +157,6 @@ test("edits a book's title, author and cover", async () => {
   expect(meta.author).toBe("新作者");
   expect(meta.cover?.key).toBe(row?.cover?.key);
 
-  // Reopen: the fields show the saved values, and removing the cover works.
   await app.rightClick("id:book-a");
   await app.press("text:编辑图书信息");
   await app.waitFor("id:book-edit-sheet");

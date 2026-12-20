@@ -1,112 +1,35 @@
-// What both reading modes share: chapter formatting, position messages and
-// link/position helpers.
+import { decodeComponent, resolvePath } from "./text";
+import type { ChapterInfo } from "./types";
 
-import { decodeComponent, escapeHtml, resolvePath } from "./text";
-import type { BookFormat, ChapterInfo, ReaderSettings } from "./types";
-
-/** One part of where the reader is: a chapter and how far into it. */
 export interface PositionReport {
   chapter?: number;
   fraction?: number;
 }
 
-/** Where in a chapter a search hit is, for the view to locate more exactly. */
 export interface SearchTarget {
-  /** Flow block id from the search extraction (matches the paged layout). */
   blockId: string;
-  /** Offset inside that block's plain text. */
   blockOffset: number;
-  /** Offset in the chapter's searchable plain text. */
   offset: number;
   length: number;
-  /** The matched text as it appears in the chapter. */
   text: string;
 }
 
-/** Asks the reading view to put this place at the top of its viewport. */
 export interface JumpRequest {
   chapter: number;
   fraction: number;
   seq: number;
-  /** Set by a search result: locate a block and line instead of only a fraction. */
   target?: SearchTarget;
-  /** An element id / fragment to land on inside the chapter. */
   anchor?: string;
 }
 
-/** A resolved reading position inside one chapter. */
-export interface ReaderPlace {
-  chapter: number;
-  fraction: number;
-  /** An element id / fragment to land on inside the chapter. */
-  anchor?: string;
-  /** Set by a search result: locate a block and line instead of only a fraction. */
-  target?: SearchTarget;
-}
-
-/** What the footer's arrows can ask a paged chapter. */
-export interface PagedApi {
-  /** Turns one page forward; false at the chapter's last page. */
-  next(): boolean;
-  /** Turns one page back; false at the chapter's first page. */
-  prev(): boolean;
-}
-
-/** Delivers chapters to the native reading view on demand. */
 export interface ChapterSource {
-  /** Asks for the text of a chapter the view is about to show. */
   ensure(index: number): void;
-}
-
-/** The line box height every block of the reading text is built on. */
-export function lineHeightOf(settings: ReaderSettings): number {
-  return Math.max(12, Math.round(settings.fontSize * settings.lineHeight));
-}
-
-const TXT_CSS =
-  "body{margin:0}p{margin:0;text-indent:2em;text-align:justify}h2{margin:0 0 1em 0;text-align:left}";
-
-/** A TXT chapter's title is not inside its HTML: a heading opens the text. */
-export function chapterHtml(format: BookFormat, title: string, html: string): string {
-  if (format !== "txt") return html;
-  return `<style>${TXT_CSS}</style><h2>${escapeHtml(title)}</h2>${html}`;
-}
-
-export function placeOf(
-  chapter: number,
-  fraction: number,
-  chapterCount: number,
-  extra: Pick<ReaderPlace, "anchor" | "target"> = {},
-): ReaderPlace {
-  return {
-    chapter: clamp(Math.round(chapter), 0, Math.max(0, chapterCount - 1)),
-    fraction: clamp(fraction, 0, 1),
-    ...(extra.anchor ? { anchor: extra.anchor } : {}),
-    ...(extra.target ? { target: extra.target } : {}),
-  };
-}
-
-export function placeFromJump(request: JumpRequest, chapterCount: number): ReaderPlace {
-  return placeOf(request.chapter, request.fraction, chapterCount, {
-    anchor: request.anchor,
-    target: request.target,
-  });
-}
-
-export function copyPlace(place: ReaderPlace): ReaderPlace {
-  return {
-    chapter: place.chapter,
-    fraction: clamp(place.fraction, 0, 1),
-    ...(place.anchor ? { anchor: place.anchor } : {}),
-    ...(place.target ? { target: place.target } : {}),
-  };
 }
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-/** The chapter a link in `chapter` points at, or -1. */
 export function linkTarget(
   chapters: ChapterInfo[],
   chapter: ChapterInfo | undefined,
@@ -119,7 +42,6 @@ export function linkTarget(
   return chapters.findIndex((item) => item.src === path);
 }
 
-/** The fragment part of a link (`#fn1` -> `fn1`). */
 export function linkAnchor(url: string): string | undefined {
   if (!url) return undefined;
   if (url.startsWith("#")) return decodeComponent(url.slice(1));
@@ -128,13 +50,10 @@ export function linkAnchor(url: string): string | undefined {
   return decodeComponent(url.slice(hash + 1));
 }
 
-/** True for a same-chapter fragment link. */
 export function isFragmentLink(url: string): boolean {
   return !!url && url.startsWith("#");
 }
 
-
-/** Resolves a chapter link to the chapter and anchor the reader should open. */
 export function linkDestination(
   chapters: ChapterInfo[],
   from: number,
@@ -146,8 +65,6 @@ export function linkDestination(
   return target >= 0 ? { chapter: target, ...(anchor ? { anchor } : {}) } : null;
 }
 
-/** The URL to hand to the system, or null for chapter links. Some EPUBs
-    write a web address without its scheme (`www.example.com`). */
 export function externalUrl(url: string): string | null {
   const value = url.trim();
   if (/^(https?:|mailto:|tel:)/i.test(value)) return value;
@@ -156,7 +73,6 @@ export function externalUrl(url: string): string | null {
   return null;
 }
 
-/** True for links meant to be handed to the system browser or another app. */
 export function isExternalLink(url: string): boolean {
   return externalUrl(url) !== null;
 }

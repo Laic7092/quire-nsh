@@ -1,21 +1,14 @@
-// Runtime registration of a book's embedded @font-face fonts. nsh's
-// `registerFont` registers under the font file's own family name; CSS lets a
-// book alias that family, so we keep an alias map from the CSS name to the
-// registered name and rewrite computed font-family lists through it.
-
 import { registerFont, signal } from "nsh";
 import type { BookFont } from "./types";
 
 const aliases = new Map<string, string>();
 const registered = new Map<string, string>();
-/** Bumps when a font is registered, so layouts re-run with the new family. */
 export const fontRevision = signal(0);
 
 export function fontAlias(family: string): string {
   return aliases.get(family.trim().toLowerCase()) ?? family;
 }
 
-/** Rewrites a CSS family list through the book's @font-face aliases. */
 export function resolveFontList(value: string | undefined): string | undefined {
   if (!value) return undefined;
   const parts = value
@@ -30,7 +23,6 @@ export function resolveFontList(value: string | undefined): string | undefined {
   return parts.length > 0 ? parts.join(", ") : undefined;
 }
 
-/** Registers all of a book's embedded fonts once. */
 export async function registerBookFonts(
   fonts: readonly BookFont[] | undefined,
   load?: (key: string) => Promise<Uint8Array | null>,
@@ -57,7 +49,6 @@ export async function registerBookFonts(
         changed = true;
       }
     } catch {
-      // A broken font file falls back to the next family in the list.
     }
   }
   if (changed) fontRevision.set(fontRevision() + 1);

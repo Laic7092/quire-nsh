@@ -1,13 +1,7 @@
-// EPUB to a book: the ZIP, its container, the OPF package (metadata, manifest,
-// spine), the table of contents in EPUB 3's navigation document or EPUB 2's
-// NCX, each chapter's raw XHTML, its extracted CSS, and image resources with
-// their intrinsic dimensions. Presentation policies run later in the pipeline.
-
 import { ZipFile, loadInflate } from "./zip";
 import {
   attr,
   decodeComponent,
-  escapeAttr,
   htmlToText,
   resolveHref,
   resolvePath,
@@ -29,7 +23,6 @@ export interface TocPair {
   href: string;
 }
 
-/** The text/byte access an EPUB import needs from a container. */
 export interface EpubArchive {
   names(): string[];
   has(name: string): boolean;
@@ -65,7 +58,6 @@ export interface ParsedEpubPackage {
   rawToc: TocPair[];
 }
 
-/** Reads only the package metadata: title, manifest, spine and TOC. */
 export async function readEpubPackage(
   archive: EpubArchive,
   fallbackTitle: string,
@@ -195,7 +187,6 @@ export async function parseEpub(bytes: Uint8Array, fallbackTitle: string): Promi
   };
 }
 
-/** Chooses the cover image the package declares or names like one. */
 export function coverItem(
   opf: string,
   manifest: Map<string, ManifestItem>,
@@ -212,7 +203,6 @@ export function coverItem(
   );
 }
 
-/** The cover the package names (EPUB 3's `cover-image`, EPUB 2's meta), or one named like one. */
 async function readCover(
   opf: string,
   manifest: Map<string, ManifestItem>,
@@ -511,7 +501,6 @@ export function fontKey(path: string): string {
   return `${(hash >>> 0).toString(36)}-${path.length}.${extension}`;
 }
 
-/** Collects <img> resources from a raw chapter without changing its markup. */
 async function collectImages(
   html: string,
   path: string,

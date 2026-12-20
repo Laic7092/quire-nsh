@@ -1,5 +1,3 @@
-// The app's standard card surface.
-
 import { View, type JSX, type ViewStyle } from "nsh";
 
 export const CARD_RADIUS = 16;

@@ -72,7 +72,8 @@
       "schemes": [
         "http",
         "https",
-        "mailto"
+        "mailto",
+        "tel"
       ]
     },
     "fs": {

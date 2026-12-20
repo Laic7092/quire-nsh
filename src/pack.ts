@@ -1,6 +1,3 @@
-// One book's chapters, images and cover as a stable byte pack, used by cloud
-// sync and by the content fingerprint that catches duplicate imports.
-
 import { fromBase64, toBase64 } from "./text";
 import type { BookContent, BookFont, BookFormat, BookImage, BookText } from "./types";
 
@@ -16,7 +13,6 @@ interface PackedBook {
   cover?: { key: string; mime: string };
 }
 
-/** One book as bytes ready to upload: chapters, images and cover together. */
 export function packBook(content: BookContent): Uint8Array {
   const images = (content.images ?? []).map((image) => ({
     key: image.key,
@@ -25,8 +21,6 @@ export function packBook(content: BookContent): Uint8Array {
     ...(image.height ? { height: image.height } : {}),
     data: toBase64(image.data),
   }));
-  // An old single-JSON book may carry its cover outside `images`; keep it in
-  // the pack so the cover survives a round trip.
   if (content.cover && !images.some((image) => image.key === content.cover!.key)) {
     images.push({
       key: content.cover.key,

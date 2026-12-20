@@ -1,7 +1,3 @@
-// A raw DEFLATE (RFC 1951) decompressor, enough for the entries of an EPUB's
-// ZIP container. No WebAssembly, no platform APIs: the bytes go in, the bytes
-// come out.
-
 const LEN_BASE = [
   3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67,
   83, 99, 115, 131, 163, 195, 227, 258,
@@ -48,7 +44,6 @@ const FIXED_DIST = buildHuffman(new Uint8Array(30).fill(5), 30);
 
 const CLEN_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
-/** Decompresses a raw DEFLATE stream (`deflate` without its zlib wrapper). */
 export function inflateRaw(data: Uint8Array): Uint8Array {
   let pos = 0;
   let bitBuf = 0;
@@ -122,7 +117,6 @@ export function inflateRaw(data: Uint8Array): Uint8Array {
     final = readBits(1);
     const type = readBits(2);
     if (type === 0) {
-      // Stored: drop to a byte boundary and copy the literal bytes.
       bitBuf = 0;
       bitCnt = 0;
       if (pos + 4 > data.length) throw new Error("inflate: truncated stored block");

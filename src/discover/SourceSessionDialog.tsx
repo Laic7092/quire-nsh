@@ -1,5 +1,3 @@
-// Editing a book source's stored variable (as key/value pairs) and cookie jar.
-
 import { effect, Scroll, signal, Text, token, View, type Accessor } from "nsh";
 import { Input } from "nsh/base";
 import checkIcon from "../icons/check.svg";
@@ -52,7 +50,6 @@ function parseVariable(raw: string): {
       return { mode: "pairs", rows, raw: text };
     }
   } catch {
-    // not JSON; edit as raw text
   }
   return { mode: "raw", rows: [], raw: text };
 }

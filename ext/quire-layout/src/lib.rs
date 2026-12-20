@@ -1,8 +1,3 @@
-//! Native HTML/CSS layout for Quire.
-//!
-//! Parses one chapter into a compact arena, cascades the book's CSS subset and
-//! drives the measured flow layout used by the pure-Rust reading views.
-
 use nsh_core::prelude::*;
 
 #[native_module("quire-layout")]
@@ -10,16 +5,13 @@ fn native(registry: &mut Registry) {
     registry.module::<QuireLayout>();
 }
 
-/// Public Rust API for the reader UI crate: parse/split/layout/query one chapter.
 pub mod api {
     use super::richflow;
 
-    /// Builds the native text measurement requests for one chapter.
     pub fn measure_html(html: &str, options_json: &str) -> String {
         richflow::measure_requests(html, options_json)
     }
 
-    /// Completes layout with the native line boxes returned for the requests.
     pub fn layout_html_measured(
         html: &str,
         options_json: &str,
@@ -28,24 +20,16 @@ pub mod api {
         richflow::layout_html_measured(html, options_json, measurements_json)
     }
 
-    /// Image sources referenced by chapter HTML.
     pub fn image_sources(html: &str) -> String {
         richflow::image_sources(html)
     }
-
-    /// Plain text / search blocks extracted from chapter HTML.
-    pub fn search_text(html: &str, format: &str, title: &str) -> String {
-        richflow::extract_search_text(html, format, title)
-    }
 }
 
-/// Native chapter splitting entry point.
 #[module]
 pub struct QuireLayout;
 
 #[module]
 impl QuireLayout {
-    /// Extracts searchable plain text and paragraph block spans natively.
     pub fn extract_search_text(html: String, format: String, title: String) -> String {
         richflow::extract_search_text(&html, &format, &title)
     }
@@ -482,8 +466,6 @@ mod split {
         out
     }
 
-    /// Mirrors `mediaMatches(media)` with the default empty environment used by
-    /// chapter parsing: only `print` / `speech` selectors can reject a sheet.
     fn media_matches_default(media: Option<&str>) -> bool {
         let text = media.unwrap_or("").trim().to_ascii_lowercase();
         if text.is_empty() {

@@ -1,7 +1,3 @@
-// One book: the text itself (seamless, chapter after chapter, or a page at a
-// time), the table of contents, the reading settings, and the place the
-// reader left off.
-
 import {
   cleanup,
   Clipboard,
@@ -20,8 +16,6 @@ import {
   untracked,
   View,
   type Accessor,
-  type ImageAsset,
-  type ViewStyle,
 } from "nsh";
 import { Input } from "nsh/base";
 import bookmarkIcon from "./icons/bookmark.svg";
@@ -65,7 +59,6 @@ import type {
   BookMeta,
   BookText,
   ReaderSettings,
-  ReaderTheme,
   ReadingProgress,
 } from "./types";
 
@@ -89,13 +82,11 @@ export interface ReaderProps {
   meta: BookMeta;
   content: BookText;
   initial: ReadingProgress;
-  /** The chapter the reader opens on, already read from the store. */
   initialHtml?: string;
   settings: Accessor<ReaderSettings>;
   onSettings: (settings: ReaderSettings) => void;
   onProgress: (progress: ReadingProgress) => void;
   onBack: () => void;
-  /** The system popped the page (a swipe back or the back key), already handled by the stack. */
   onDismiss: () => void;
 }
 
@@ -139,15 +130,10 @@ export function Reader(props: ReaderProps) {
     destination: { chapter: number; anchor?: string } | null;
   } | null>(null);
   const linkNotice = signal<string | null>(null);
-  // Immersive reading: one tap on the text brings the chrome back.
   const chrome = signal(true);
   const surfaceWidth = signal(0);
-  // A press on a link must not also turn the page or toggle the chrome.
   let tapSuppressedUntil = 0;
 
-  // Chapter text arrives on demand: the native view asks for a chapter and
-  // the shell pushes only that one chapter (`{ seq, chapter, html }`), instead
-  // of re-serializing every loaded chapter on each load.
   const chapterTexts = new Map<number, string>();
   if (props.initialHtml !== undefined) chapterTexts.set(startChapter, props.initialHtml);
   const chapterPending = new Set<number>();
@@ -180,8 +166,6 @@ export function Reader(props: ReaderProps) {
     },
   };
 
-  // Register the book's embedded @font-face fonts once. `fontRevision` drives
-  // layout invalidation when a font becomes available.
   effect(() => {
     const fonts = props.content.fonts;
     if (!fonts || fonts.length === 0) return;
@@ -235,8 +219,6 @@ export function Reader(props: ReaderProps) {
   const visibleSearchResults = computed(() =>
     searchResults().slice(0, searchDisplayLimit()),
   );
-  // Search marks decorate the text like highlights, but never reach storage
-  // or the bookmarks/notes list.
   const displayAnnotations = computed(() => {
     const mark = searchMark();
     return mark ? [...annotations(), mark] : annotations();
@@ -312,8 +294,6 @@ export function Reader(props: ReaderProps) {
     searchTimer = undefined;
   });
 
-  // Reading statistics: count active seconds while the reader is open, page
-  // turns and chapter changes, flushing every ten seconds and on leaving.
   let statLastAt = Date.now();
   let statSeconds = 0;
   let statPages = 0;
@@ -360,8 +340,6 @@ export function Reader(props: ReaderProps) {
     };
   });
 
-  // iOS and Android draw their controls, alerts and status bar for the
-  // appearance in place: follow the reading theme, not just the palette.
   const mobile = isMobile();
   effect(() => {
     if (mobile) setColorScheme(props.settings().theme === "dark" ? "dark" : "light");
@@ -370,8 +348,6 @@ export function Reader(props: ReaderProps) {
     if (mobile) setColorScheme("system");
   });
 
-  // A phone can end the app while it sits in the background: keep the last
-  // place before it may never come back.
   effect(() => {
     if (lifecycle() === "background") {
       untracked(() => {
@@ -382,7 +358,6 @@ export function Reader(props: ReaderProps) {
     }
   });
 
-  /** A reading view moved the reader (scrolling, a page turn). */
   function reportPosition(update: PositionReport) {
     if (update.chapter !== undefined && update.chapter !== chapter()) {
       statChapters += 1;
@@ -424,17 +399,7 @@ export function Reader(props: ReaderProps) {
     props.onBack();
   }
 
-  function stepNext() {
-    if (chapter() < chapterCount - 1) jumpTo(chapter() + 1, 0);
-  }
-
-  function stepPrev() {
-    if (chapter() > 0) jumpTo(chapter() - 1, 1);
-  }
-
-  /** Follow a resolved in-text link, or hand an external URL to the system. */
   function followLink(
-    fromChapter: number,
     url: string,
     destination: { chapter: number; anchor?: string } | null,
   ) {
@@ -456,17 +421,14 @@ export function Reader(props: ReaderProps) {
     }
   }
 
-  /** An in-text link tap: follow it, and swallow the surface tap. */
   function handleLink(fromChapter: number, url: string) {
     tapSuppressedUntil = Date.now() + 350;
     followLink(
-      fromChapter,
       url,
       linkDestination(props.content.chapters, fromChapter, url),
     );
   }
 
-  /** A long press or secondary click on a link: offer its actions. */
   function handleLinkLongPress(fromChapter: number, url: string) {
     tapSuppressedUntil = Date.now() + 350;
     linkMenu.set({
@@ -480,7 +442,7 @@ export function Reader(props: ReaderProps) {
     const link = linkMenu();
     if (!link) return;
     linkMenu.set(null);
-    followLink(link.chapter, link.url, link.destination);
+    followLink(link.url, link.destination);
   }
 
   function copyMenuLink() {
@@ -494,16 +456,6 @@ export function Reader(props: ReaderProps) {
       .catch(() => linkNotice.set("复制链接失败"));
   }
 
-  function turn(delta: 1 | -1) {
-    if (delta > 0) stepNext();
-    else stepPrev();
-    chrome.set(false);
-  }
-
-  /**
-   * A tap on the text: the outer quarters turn the page (paged mode), the
-   * middle hides or shows the chrome; scroll mode toggles it anywhere.
-   */
   function handleTap(x: number) {
     if (Date.now() < tapSuppressedUntil) return;
     if (mode() === "paged") {
@@ -725,9 +677,6 @@ export function Reader(props: ReaderProps) {
   }
 
   function changeSettings(patch: Partial<ReaderSettings>) {
-    // A mode switch mounts the other native surface. Seed it with the
-    // current place through a jump request, so no continuously changing
-    // start-place prop has to cross the TSX/native boundary while scrolling.
     if (patch.mode && patch.mode !== mode()) {
       jump.set({ chapter: chapter(), fraction: fraction(), seq: jump().seq + 1 });
     }
@@ -933,7 +882,7 @@ export function Reader(props: ReaderProps) {
           <List
             keyboardDismissMode="interactive"
             each={props.content.toc}
-            keyExtractor={(item, index) => `${index}`}
+            keyExtractor={(_, index) => `${index}`}
             initialScrollIndex={Math.max(
               0,
               props.content.toc.findIndex((entry) => entry.chapter === chapter()),
@@ -1515,4 +1464,3 @@ export function Reader(props: ReaderProps) {
     </Page>
   );
 }
-

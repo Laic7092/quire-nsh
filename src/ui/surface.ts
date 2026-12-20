@@ -1,14 +1,8 @@
-// Shared platform checks and the single source of truth for glass surfaces.
-
 import { platform, type ColorValue, type ViewStyle } from "nsh";
 import type { Palette } from "../theme";
 
 export function isIOS(): boolean {
   return platform.os === "ios";
-}
-
-export function isAndroid(): boolean {
-  return platform.os === "android";
 }
 
 export function isMobile(): boolean {
@@ -19,13 +13,6 @@ export function isApple(): boolean {
   return platform.os === "ios" || platform.os === "macos";
 }
 
-/**
- * Apple platforms use the system Liquid Glass material (`glassEffect`), with
- * `backdropFilter` as the native blur fallback on systems before iOS 26.
- * Other platforms get the app's own translucent blur. Note: nsh 0.9 only
- * forwards `interactive` glass on macOS 27+, so iOS press scale/bounce is
- * provided by the controls' `active:scale-*` + spring transition classes.
- */
 export function glassTintSurface(
   tint: ColorValue,
   interactive = true,

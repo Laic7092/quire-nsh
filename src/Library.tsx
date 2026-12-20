@@ -1,6 +1,3 @@
-// The shelf: a grid of covers or a list of books, with what is known of
-// each one, and a way to bring more in.
-
 import { computed, effect, Image, List, signal, Text, token, View, windowSize, type Accessor, type HeaderItem } from "nsh";
 import { ContextMenu, Menu, MenuButton, MenuItem, type MenuButtonItem } from "nsh/base";
 import type { MenuItem as SystemMenuItem } from "nsh/desktop";
@@ -14,7 +11,7 @@ import { sortShelfBooks } from "./shelf";
 import { loadCover } from "./store";
 import { hasCloudCopy } from "./sync";
 import { formatPercent } from "./theme";
-import type { BookMeta, ShelfLayout, ShelfView } from "./types";
+import type { BookMeta, ShelfView } from "./types";
 import { BookCover } from "./ui/BookCover";
 import { EmptyState } from "./ui/EmptyState";
 import { IconButton } from "./ui/IconButton";
@@ -32,7 +29,6 @@ export interface LibraryProps {
   onEdit: (book: BookMeta) => void;
   onBackup: (book: BookMeta) => void;
   onRelease: (book: BookMeta) => void;
-  /** Files dropped on the shelf (a desktop drag, an iPad drag from Files). */
   onDrop: (items: { name: string; file?: File; uri?: string }[]) => void;
 }
 
@@ -201,8 +197,6 @@ function DisplayMenu(props: { view: Accessor<ShelfView>; onChange: (view: ShelfV
     if (patch) choose(patch);
   };
 
-  // iOS / Android use the system menu (UIMenu / popup menu). The web has
-  // no native menu for an arbitrary view, so it keeps the drawn popup.
   if (isMobile()) {
     return (
       <MenuButton
@@ -435,8 +429,6 @@ function BookRow(props: BookCellProps) {
 
 export function Library(props: LibraryProps) {
   const covers = signal<Record<string, string>>({});
-  // The cover key each id was last loaded for, so an edited or removed cover
-  // reloads instead of keeping the old image.
   const loadedKeys = new Map<string, string>();
 
   function coverKey(book: BookMeta): string {
@@ -469,9 +461,6 @@ export function Library(props: LibraryProps) {
       .catch(() => {});
   }
 
-  // The first screenful is what a reader sees: warm those covers now, the
-  // rest as their cells come into view. A changed cover key refreshes even
-  // outside the first screenful.
   effect(() => {
     const all = props.books();
     for (const book of all) {
@@ -501,9 +490,6 @@ export function Library(props: LibraryProps) {
   const tilePad = computed(() => Math.max(3, Math.min(12, tileCoverWidth() * 0.07)));
 
   const ordered = computed(() => sortShelfBooks(props.books(), props.view().sort));
-  // One List for both layouts: switching a mounted List's columns breaks on
-  // iOS, and replacing it loses the safe-area inset. Grid rows are grouped
-  // here instead, so the list keeps one column and just swaps its row body.
   const rows = computed(() => {
     const list = ordered();
     if (props.view().layout === "list") return list.map((book) => [book]);
@@ -526,8 +512,6 @@ export function Library(props: LibraryProps) {
     onRelease: props.onRelease,
   });
   const choose = (patch: Partial<ShelfView>) => props.onChangeView({ ...props.view(), ...patch });
-  // iOS draws real UIBarButtonItems (Liquid Glass on iOS 26): an ellipsis
-  // menu for display and sorting, then the sync and import actions.
   const iosHeaderItems = (): HeaderItem[] => [
     {
       key: "shelf-display",

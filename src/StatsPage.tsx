@@ -1,7 +1,3 @@
-// Reading statistics: a local report with a daily goal ring, activity and
-// time-of-day charts, a library mix, a heatmap, achievements and per-book
-// records. Everything comes from src/stats.ts and the shelf.
-
 import {
   computed,
   effect,
@@ -534,7 +530,6 @@ export function StatsPage(props: StatsPageProps) {
               gap: 16,
             }}
           >
-            {/* Hero report card */}
             <Card style={{ overflow: "hidden", padding: 20, gap: 16 }}>
               <View class="flex-row items-start" style={{ gap: 12 }}>
                 <View class="flex-1" style={{ gap: 5 }}>
@@ -668,7 +663,6 @@ export function StatsPage(props: StatsPageProps) {
               </View>
             </Card>
 
-            {/* Key numbers */}
             <View
               style={{
                 display: "grid",
@@ -681,7 +675,6 @@ export function StatsPage(props: StatsPageProps) {
               </Each>
             </View>
 
-            {/* Activity chart */}
             <Card style={{ padding: 16, gap: 12 }}>
               <CardHeader
                 title="阅读时长"
@@ -785,7 +778,6 @@ export function StatsPage(props: StatsPageProps) {
               </If>
             </Card>
 
-            {/* Trend, format and hour cards */}
             <View
               style={{
                 display: "grid",
@@ -987,7 +979,6 @@ export function StatsPage(props: StatsPageProps) {
               </If>
             </Card>
 
-            {/* Heatmap */}
             <Card style={{ padding: 16, gap: 12 }}>
               <CardHeader title="阅读热力图" note="最近 12 周 · 每一格是一天">
                 <View class="flex-row items-center" style={{ gap: 3 }}>
@@ -1035,7 +1026,6 @@ export function StatsPage(props: StatsPageProps) {
               </View>
             </Card>
 
-            {/* Achievements */}
             <Card style={{ padding: 16, gap: 12 }}>
               <CardHeader
                 title="成就徽章"
@@ -1105,7 +1095,6 @@ export function StatsPage(props: StatsPageProps) {
               </View>
             </Card>
 
-            {/* Per-book records */}
             <Card style={{ padding: 16, gap: 12 }}>
               <CardHeader title="阅读排行" note="按累计阅读时长排序" />
               <If

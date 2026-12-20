@@ -1,5 +1,3 @@
-// One labelled form field, shared by every settings-like page.
-
 import { Text, View } from "nsh";
 import { Input } from "nsh/base";
 

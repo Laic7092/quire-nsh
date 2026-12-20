@@ -1,8 +1,3 @@
-//! Shared chapter pipeline for both reading views: chapter HTML preparation,
-//! measurement scheduling, layout installation, exact invalidation and the
-//! y-indexed render cache. `PagedView` and `ScrollView` only keep the state
-//! that differs between paging and scrolling.
-
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -132,8 +127,6 @@ pub(super) fn chapter_html(format: &str, title: &str, raw: &str) -> (String, Vec
     (body, sheets)
 }
 
-/// Reads the incremental chapter payload the TSX shell pushes when a chapter
-/// finishes loading: `{ seq, chapter, html }`.
 pub(super) fn parse_chapter_update(raw: &str) -> Option<(i64, u32, String)> {
     let value: Value = serde_json::from_str(raw).ok()?;
     let chapter = value.get("chapter").and_then(Value::as_u64)? as u32;
@@ -177,9 +170,6 @@ pub(super) fn layout_options(
     .to_string()
 }
 
-/// Everything in the reader's typography that changes geometry. Theme,
-/// page-turn animation and annotations are deliberately absent: they repaint
-/// the existing layout instead of invalidating it.
 pub(super) fn typography_key(
     settings: &Value,
     width: f64,
@@ -249,8 +239,6 @@ impl ChapterStore {
         }
     }
 
-    /// Applies one incrementally delivered chapter. Only the chapter whose
-    /// HTML actually changed loses its layout; the others stay cached.
     pub fn apply_update(&mut self, seq: i64, chapter: u32, html: String) -> bool {
         if seq != 0 && seq <= self.last_chapter_seq {
             return false;
@@ -339,11 +327,8 @@ impl ChapterStore {
 }
 
 pub(super) enum EnsureOutcome {
-    /// The chapter HTML has not arrived from the TSX shell yet.
     NeedText,
-    /// A measurement batch is still in flight; a later tick will install it.
     Waiting,
-    /// The layout is installed and usable.
     Ready,
 }
 

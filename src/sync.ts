@@ -1,13 +1,3 @@
-// Two-way sync over WebDAV. The server holds one flat folder:
-//
-//   catalog.json       shelf, reading places, settings, removal tombstones
-//   blob-<sha256>      each book as one content pack, never rewritten
-//   cover-<bookId>     each cover image, so a cloud shelf still looks right
-//
-// Merging is what makes it two-way: reading places and settings take the
-// newer write, the shelf is a union, and books taken off the shelf are
-// remembered by id so another device does not bring them back.
-
 import { Storage } from "nsh";
 import {
   exportBookContent,
@@ -20,9 +10,7 @@ import {
   DEFAULT_SETTINGS,
   type BookContent,
   type BookFormat,
-  type BookImage,
   type BookMeta,
-  type BookText,
   type ReaderSettings,
   type ReadingProgress,
 } from "./types";
@@ -229,7 +217,6 @@ function normalizeSettings(value: unknown): ReaderSettings {
   };
 }
 
-/** Whether a book's content pack is on the WebDAV server. */
 export function hasCloudCopy(book: BookMeta): boolean {
   return book.cloud === true || (book.cloud === undefined && !!book.hash);
 }
@@ -313,7 +300,6 @@ export interface MergeResult {
   places: number;
 }
 
-/** Merges the catalog this device has with the one on the server. */
 export function mergeCatalogs(local: SyncCatalog, remote: SyncCatalog | null): MergeResult {
   const removed: Record<string, number> = { ...local.removed };
   if (remote) {
@@ -515,7 +501,6 @@ export async function performSync(input: SyncInput): Promise<SyncOutcome> {
   report.added = merged.added;
   report.places = merged.places;
 
-  // The catalog is the manifest: no directory listing is needed.
   const serverCovers = new Set<string>();
   if (remote) {
     for (const row of remote.shelf) {
@@ -539,7 +524,6 @@ export async function performSync(input: SyncInput): Promise<SyncOutcome> {
         if (cover) uploadCovers.push({ book, bytes: cover.bytes });
       }
     } else if (serverCovers.has(book.id)) {
-      // A cloud book: fetch its cover now so the shelf looks right.
       const cached = await loadCover(book.id).catch(() => null);
       if (!cached) downloadCovers.push(book);
     }
@@ -625,7 +609,6 @@ export async function performSync(input: SyncInput): Promise<SyncOutcome> {
   };
 }
 
-/** Downloads one cloud book's content pack into the local store. */
 export async function downloadBookContent(book: BookMeta, config: SyncConfig): Promise<BookContent> {
   if (!book.hash || !hasCloudCopy(book)) {
     throw new Error(`《${book.title}》的正文还没备份到云端`);
@@ -637,14 +620,12 @@ export async function downloadBookContent(book: BookMeta, config: SyncConfig): P
   if (hash !== book.hash) throw new Error("云端文件不完整，请稍后再试");
   const content = unpackBook(bytes);
   if (!content) throw new Error("云端文件读不出来");
-  // Keep metadata edited on the shelf after the content arrives.
   if (book.title.trim()) content.title = book.title;
   content.author = book.author;
   await saveBook(book.id, content);
   return content;
 }
 
-/** Uploads one local book's content pack now, for a manual backup. */
 export async function backupBookContent(book: BookMeta, config: SyncConfig): Promise<BookMeta> {
   if (!syncConfigured(config)) throw new Error("先在「同步」里填好云端账号和密码");
   if (book.local === false) throw new Error(`《${book.title}》不在本机，无法备份`);

@@ -1,10 +1,3 @@
-//! Native file and ZIP access for large EPUBs.
-//!
-//! The JavaScript runtime only offers whole-file reads and writes with small
-//! caps. This module lets the native build open an EPUB in place, read its ZIP
-//! entries lazily, stream entries to disk and hash large source files without
-//! loading them into memory.
-
 use nsh_core::prelude::*;
 
 #[native_module("quire-epub")]
@@ -12,83 +5,67 @@ fn native(registry: &mut Registry) {
     registry.module::<QuireEpub>();
 }
 
-/// Native file and archive operations used by the EPUB import pipeline.
 #[module]
 pub struct QuireEpub;
 
 #[module]
 impl QuireEpub {
-    /// Whether random file and ZIP access is available on this platform.
     pub fn available() -> bool {
         imp::available()
     }
 
-    /// Opens a ZIP archive at a local path and returns a temporary handle.
     pub fn open_archive(path: String) -> Result<i32, String> {
         imp::open_archive(path)
     }
 
-    /// Closes an archive handle opened by `open_archive`.
     pub fn close_archive(handle: i32) {
         imp::close_archive(handle);
     }
 
-    /// Returns the archive's entry names as a JSON string array.
     pub fn archive_names(handle: i32) -> Result<String, String> {
         imp::archive_names(handle)
     }
 
-    /// Reads one UTF-8 text entry from an open archive.
     pub fn read_text(handle: i32, name: String) -> Result<String, String> {
         imp::read_text(handle, name)
     }
 
-    /// Streams one archive entry to a local file.
     pub fn extract_entry(handle: i32, name: String, dest: String) -> Result<(), String> {
         imp::extract_entry(handle, name, dest)
     }
 
-    /// Reads an image entry's intrinsic dimensions, as JSON `{width,height}` or `null`.
     pub fn image_size(handle: i32, name: String, mime: String) -> Result<String, String> {
         imp::image_size(handle, name, mime)
     }
 
-    /// Writes a complete UTF-8 file without the key-value layer's size cap.
     pub fn write_text(path: String, text: String) -> Result<(), String> {
         imp::write_text(path, text)
     }
 
-    /// Copies a local file in bounded chunks.
     pub fn copy_file(src: String, dest: String) -> Result<(), String> {
         imp::copy_file(src, dest)
     }
 
-    /// Streams a file through SHA-256 and returns its lowercase hex digest.
     pub fn sha256_file(path: String) -> Result<String, String> {
         imp::sha256_file(path)
     }
 
-    /// Writes a complete byte array to a local file.
     pub fn write_bytes(path: String, data: Vec<u8>) -> Result<(), String> {
         imp::write_bytes(path, data)
     }
 
-    /// Appends a byte array to a local file.
     pub fn append_bytes(path: String, data: Vec<u8>) -> Result<(), String> {
         imp::append_bytes(path, data)
     }
 
-    /// Reads a complete local UTF-8 text file.
     pub fn read_text_file(path: String) -> Result<String, String> {
         imp::read_text_file(path)
     }
 
-    /// Removes a directory tree, ignoring a missing path.
     pub fn remove_dir(path: String) {
         imp::remove_dir(path);
     }
 
-    /// Removes one file, ignoring a missing path.
     pub fn remove_file(path: String) {
         imp::remove_file(path);
     }

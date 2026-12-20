@@ -34,13 +34,11 @@ test("native archive reads metadata by path, writes chapters and extracts images
     expect(result.cover).toEqual({ key: result.images[0].key, mime: "image/png" });
     expect(result.sourceHash).toHaveLength(64);
 
-    // Stored chapter source stays raw; CSS is extracted separately.
     expect(QuireEpub.readTextFile(`${bookDir}/0.html`)).toContain("<script>");
     expect(QuireEpub.readTextFile(`${bookDir}/0.html`)).toContain("../images/dot.png");
     expect(QuireEpub.readTextFile(`${bookDir}/0.css`)).toContain("color:red");
     expect(QuireEpub.sha256File(`${bookDir}/source.epub`)).toBe(result.sourceHash);
 
-    // The cover is written eagerly, and extraction can fetch any entry later.
     const coverDest = `${bookDir}/img/${result.cover!.key}`;
     const coverHash = QuireEpub.sha256File(coverDest);
     const lazyDest = `${bookDir}/img/lazy-dot.png`;

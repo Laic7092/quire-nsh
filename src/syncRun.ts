@@ -1,6 +1,3 @@
-// Runs one full WebDAV sync and writes its outcome to local storage, returning
-// the state the app should put into its signals.
-
 import {
   deleteContent,
   loadProgress,
@@ -21,7 +18,6 @@ export interface FullSyncOptions {
   books: BookMeta[];
   settings: ReaderSettings;
   store: SyncStore;
-  /** The current store after async work, so newer local changes are kept. */
   latestStore: () => SyncStore;
   onProgress?: (done: number, total: number) => void;
   shouldStop?: () => boolean;

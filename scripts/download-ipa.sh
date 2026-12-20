@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Downloads the unsigned iOS IPA artifact from GitHub Actions and copies it to
-# a local folder (defaults to the Windows Downloads folder on WSL).
-#
-# The artifact is fetched through a GitHub mirror with parallel range requests
-# by default, falling back to a single stream and then to the direct signed URL.
 
 set -euo pipefail
 
@@ -84,7 +79,6 @@ fi
 
 REPO="$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true)"
 if [[ -z "$REPO" ]]; then
-  # Fall back to the origin remote when there is no gh repo context.
   REMOTE_URL="$(git config --get remote.origin.url 2>/dev/null || true)"
   REPO="$(printf '%s' "$REMOTE_URL" | sed -E 's#(git@github.com:|https://github.com/)##; s#\.git$##')"
 fi
@@ -145,7 +139,7 @@ curl -sS -D "$HEADERS" -o "$BODY" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/vnd.github+json" \
   "https://api.github.com/repos/$REPO/actions/artifacts/$ARTIFACT_ID/zip"
-URL="$(awk 'BEGIN { IGNORECASE=1 } /^location:/ { sub(/^location:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }' "$HEADERS")"
+URL="$(awk 'tolower($0) ~ /^location:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }' "$HEADERS")"
 if [[ -z "$URL" ]]; then
   echo "GitHub API 没有返回下载地址：" >&2
   head -c 500 "$BODY" >&2 || true
@@ -187,7 +181,7 @@ download_parallel() {
 
   echo "通过镜像并行下载（${actual_parts} 个分片）…"
   export URL PREFIX="$prefix" SIZE_BYTES CHUNK="$chunk" PARTS_DIR="$parts_dir"
-  if ! seq 0 $((actual_parts - 1)) | xargs -P "$actual_parts" -I{} bash -c '
+  if ! for ((i = 0; i < actual_parts; i++)); do printf '%s\n' "$i"; done | xargs -P "$actual_parts" -I{} bash -c '
     i={}
     start=$((i * CHUNK))
     end=$((start + CHUNK - 1))

@@ -1,5 +1,3 @@
-//! Quire's pure-Rust reading views.
-
 use nsh_core::prelude::*;
 
 mod chapter;

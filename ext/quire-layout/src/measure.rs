@@ -1,9 +1,3 @@
-//! Native text measurements handed back by the reader surface.
-//!
-//! `quire-layout` no longer guesses platform line breaks: the reader mounts
-//! each block as a native `Text`, collects its real laid-out lines through
-//! `on_text_layout`/`on_layout`, and passes the result to the final layout pass.
-
 use std::collections::HashMap;
 
 use serde_json::Value;

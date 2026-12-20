@@ -1,6 +1,3 @@
-// The reading-settings sheet content: mode, page turn, paper color and the
-// four reading measurements, all drawn with the active reading palette.
-
 import { Text, View, type Accessor } from "nsh";
 import minusIcon from "../icons/minus.svg";
 import plusIcon from "../icons/plus.svg";

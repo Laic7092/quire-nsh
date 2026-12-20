@@ -1,235 +1,191 @@
 # Quire · 阅读器
 
-一个用 [nsh](https://nsh.dev) 写的原生阅读器，支持 **EPUB** 与 **TXT**。
-界面、文本排版、翻章、目录、设置全部是原生视图（`View` / `Scroll` / `List` / `Text` / `Image`），
-没有 WebView，也没有 HTML 运行时。正文的 DOM 解析、CSS 层叠、流式布局和分页由项目自己的
-Rust 原生模块 `quire-layout` 完成；文本的实际断行和行盒测量交给平台的 `Text` 引擎
-（CoreText / StaticLayout / Pango / Web），通过 `on_text_layout` 和 `on_layout` 把原生测量结果
-回传给 Rust 排版，保证测量与绘制只有一套断行规则。阅读正文的分页、滚动、裁剪和原生视图渲染
-全部在纯 Rust 组件 `quire-reader` 里完成。TSX 只保留阅读器的外壳、悬浮按钮、目录/设置/搜索/笔记
-浮层，以及书架、导入、同步等周边页面。
+Quire 是一个用 [nsh](https://nsh.dev)（当前 0.10.1）编写的原生 **EPUB / TXT** 阅读器：TSX 负责界面外壳与周边页面，`ext/` 下的四个 Rust crate 提供阅读视图、排版引擎、流式 EPUB 导入和 Legado 书源引擎。
 
-## 阅读方式
-
-- **无缝滚动**：整本书是一条连续的滚动列表，一章接着一章（章节之间只有一点空白），
-  没有“读完一章再点下一章”的停顿。原生 `Scroll` 里只保留阅读位置附近的章节行，每章
-  一次性由 Rust 排成一条流；滚动事件由 Rust 直接算出当前章与章内比例，并只挂载视口
-  附近的图元，长章节不会把整章文字都建成视图。接近底部时预取并追加下一章，接近顶部时
-  预取并前插上一章并补偿滚动偏移，滚动不会重新排版或回弹。
-- **分页**：一屏一页，左右滑动或点屏幕两侧翻页；连续快速点击时，每次点击都会立即
-  翻页，不会排队等待上一次动画结束；当前章和前后相邻章都在 Rust 里排版并缓存页计划，
-  章末继续往后就进入下一章，章首往回就落到上一章的最后一页，不用重新排版等待。
-  页尾显示“第 n / 共 m 页”。翻页动画在「Aa → 翻页动画」里选：
-  **滑动**是页面跟手滑动/退场，**淡入淡出**是页面原地淡出/进；切换动画不会重新分页。
-
-两种模式随时在「Aa → 翻页方式」里切换，切换时保留当前的章和阅读位置。
-阅读界面的 chrome 没有横贯的顶栏和底栏：返回、目录、阅读设置都是 44pt 的 SVG 图标悬浮
-玻璃按钮（iOS 26 用系统 Liquid Glass，其他平台用半透明模糊），底部进度胶囊也只在需要时
-浮在文字上（翻页靠滑动和点击屏幕两侧）。分页模式的每一页都铺满整个屏幕（包括安全区），
-页头的书名和页尾的章节、页码、百分比真实地属于该页，翻页时跟着页面一起滑动（不是浮层）；
-正文排在页头页尾之间的固定版心内，不遮挡正文。无缝滚动模式正文也占满整屏，通过列表
-content inset 避开刘海，滚动时文字可以进入状态栏和 Home 指示条后面的区域，控件浮在文字上。
-显示/隐藏只控制那几个悬浮按钮，不改变正文区域尺寸（分页的页头页尾空间始终保留），所以不会
-触发重新排版或重新分页。
-
-滚动和分页共用同一份原生排版结果：一章先按盒模型排成一条连续的纵向流（块盒、行盒、图片、
-表格、锚点都有精确坐标），滚动模式直接渲染整条流，分页模式只按行/表格行边界算出每页
-的纵向窗口，再用裁剪窗口显示同一条流。阅读视图本身（`ext/quire-reader`）是纯 Rust 组件：
-章节 HTML 拆包、样式收集、调用原生排版、页计划/章内进度、可见图元裁剪、文字/图片/链接/高亮/
-选区与手势响应都在 Rust 里完成，不经过 JS hydration 或逐图元跨语言调用。
-没有 JavaScript 排版回退引擎：平铺块级章节和富章节（行内标记、链接、图片、列表、表格、ruby、
-批注高亮、复杂 CSS）都由同一个 Rust 模块解析、层叠、排版和分页；文本块由隐藏的原生 `Text`
-批量测量真实行盒后，再完成块高度与页计划。JS 只负责按需读取章节与图片尺寸、注册书内字体，
-以及绘制阅读器外壳与浮层。切页不会重新断行、重新两端对齐，也不会把含 `<br>`、行内图片或
-脚注引用的段落退化成原子块。页面规则保留孤行寡行、标题跟随、`break-before/after/inside`，
-表格按行跨页；段与段之间只按用户设置的段间距留白，不为了页底齐平拉伸段后空隙。排版安装时
-一次性建立按 y 排序的 `RenderIndex`（boxes / images / blocks 以及分页页桶），翻页和滚动只查询
-当前窗口的图元，不再扫描整章。滚动模式按 512pt 对齐的渲染窗口工作：同一窗口内滚动不重建任何
-文本，只有跨越窗口边界才更新可见图元。每页只挂载可见窗口内的图元，选中、链接和旁白都只读到
-当前页。
+阅读正文（分页、滚动、裁剪、文字、图片、链接、高亮与选区渲染）是纯 Rust 原生视图 `PagedView` / `ScrollView`，不经过 WebView 或 HTML 运行时；WebView 只用于书源登录/验证/网页抓取和“在网页中打开”。书的解析、CSS 层叠、流式排版和分页由项目自己的 `quire-layout` 完成，文本断行与行盒测量交给平台原生 `Text` 引擎（CoreText / StaticLayout / Pango / Web），让测量与绘制共用同一套断行规则。
 
 ## 功能
 
-- **书架**：原生大标题 + 原生侧滑返回；右上角「显示与排序」切换网格 / 列表，
-  按最近阅读 / 书名 / 作者名 / 手动排序，并记住选择。网格只有封面、进度和云状态图标；
-  没有封面时按书名生成书脊颜色和居中书名，列表显示小封面、书名、作者与进度。
-  可多选导入；长按封面（桌面右键）出系统菜单删除，确认框是系统原生的；也可以把 EPUB / TXT
-  从文件 App、桌面或浏览器拖到书架上。
-- **EPUB**：解析 ZIP / OPF / spine，读取 EPUB 3 的导航文档或 EPUB 2 的 NCX 目录；
-  导入时保留章节 XHTML，并把 `<style>`、`<link rel="stylesheet">`、`@import`
-  合并后的 CSS 随章节保存；同时收集 `@font-face` 字体文件和图片（不再有全书/单图大小上限，
-  支持 SVG）。原生排版按 CSS 子集计算样式：盒模型（margin/padding/border/背景/宽高）、
-  字体与 `@font-face`、`text-indent`、`letter-spacing`、`text-transform`、对齐、列表符号、
-  表格列宽与边框、伪元素、选择器（含 `nth-child`、`:is`/`:where`、`:not`）、
-  `@media`（宽度、横竖屏）和 CSS 变量；阅读主题的前景/链接/背景色由绘制层映射，不触发重新排版；
-  标题按 `h1`–`h6` 与 CSS 字号分级；小尺寸行内图片保留在行内流里，高于行高的图片
-  作为独立原子块参与流式排版（避免原生 Text 忽略行内图片高度），上下标、ruby、脚注引用
-  仍留在行内流里；
-  `#id` 锚点、目录锚点、脚注回跳和搜索命中都能定位到具体行/页。
-  取 EPUB 3 的 `cover-image` / EPUB 2 的 `meta name="cover"` 作书架封面；
-  同一张图片按路径只存一份，显示某章时再解析成 data URL；文内链接可在章之间跳转，
-  点击外部链接交给系统打开，长按（桌面右键）链接可以打开或复制链接地址。
-- **TXT**：自动识别 UTF-8（含 BOM）、UTF-16、GBK/GB18030 编码；
-  按「第…章 / 序章 / 番外 / Chapter N」等标题分章，没有标题时按长度分节；
-  自动丢掉书站留下的横幅和广告行。
-- **阅读**：字号、行距、左右页边距、段间距、字体（原书 / 衬线 / 无衬线）、
-  纸白 / 米黄 / 夜间三种配色；
-  分页翻页动画（层叠滑动 / 淡入淡出）；
-  图标式悬浮控件；章节目录；
-  阅读位置（章 + 章内进度）自动保存并恢复；长按正文可选中、复制；正文外链在系统浏览器打开。
-- **全文搜索**：按章抽取纯文本并缓存，输入时防抖增量搜索、可随时停止或改词重搜；
-  忽略大小写与全角/半角差异，空格分隔多关键词（AND），片段高亮命中；
-  结果按章节渐进显示、可继续加载更多，并报告未收录或读取失败的章节。
-  点结果跳转后临时高亮命中；分页模式按块和行定位到具体页；
-  派生搜索索引只缓存在本机书目录，不参与 WebDAV 同步。
-- **原生细节**：书架和阅读器是 `NavStack` / `NavPage`，iOS 侧滑返回、Android 返回键、
-  桌面 Esc / 浏览器后退都能退出阅读；iOS / Android 的状态栏、弹窗、选择菜单和表单控件
-  跟随阅读主题；翻页、换章、选择、导入和删除有系统触感；书架用虚拟化 `List`，
-  封面菜单是 `UIContextMenu` / Android 系统菜单（桌面和 Web 退回原生弹出菜单）。
-- **持久化**：书架、设置和书架显示方式存在 App 的键值存储里；一本书拆成很小的 meta、每章一个文件、
-  每张图片一个文件，打开时只读 meta 和当前章。桌面 / 手机写入 App 数据目录，
-  没有数据目录时（Web、headless 测试）退回键值存储。
-- **WebDAV 同步**：书架右上角的云图标进「同步」。默认坚果云（`dav.jianguoyun.com/dav/`），
-  文件夹 `quire-nsh`，也可以换成自己的 WebDAV 服务器；默认只同步书架、阅读进度、
-  排版设置、删除墓碑和封面，**不上传书的正文**。云端在 `quire-nsh` 里平铺存放
-  `catalog.json`、`blob-<sha256>`、`cover-<id>`，同一本书只传一次。
-  书架上每本书的进度行右侧有云状态图标（云 / 云斜线，读屏标签为 `仅本机` / `本机·云` / `云端` / `无正文`）；
-  长按菜单里可以手动「备份到云端」或「释放本机内容」（保留云端备份、阅读进度和封面），
-  换设备后书架先出现云端的书，点开时才下载正文。同步只用标准 `GET` / `PUT` / `DELETE`，
-  所以需要先在 WebDAV 里新建好 `quire-nsh` 文件夹（默认设置，首次建一次即可）。
-  同步页有连接测试、进度、停止、逐本书的失败原因和启动时自动同步。
-- 适配安全区；阅读正文是跨平台的纯 Rust 组件，外壳与周边页面使用 TSX。
+### 书架与导入
 
-## 视图驱动，不是 O(全书)
+- 原生大标题书架；网格 / 列表切换，按最近阅读、书名、作者或手动排序（手动保留书架顺序），选择会记住。没有封面时按书名生成书脊颜色和居中书名。
+- 导入入口：系统文件选择器多选（EPUB / TXT，单文件上限 512 MiB）、拖放到书架（桌面与 iPad）、系统“用 Quire 打开”（`Application.on("openFiles")`）。
+- 重复检测：内容/源文件 SHA-256、书源 URL、归一化后的书名+作者；重复时提示已在书架里。
+- 长按封面或桌面右键打开菜单（iOS/Android 为系统菜单）：编辑图书信息、备份到云端 / 释放本机内容、删除。删除使用系统确认框，同时清除正文、进度、封面缓存和标注并记录同步墓碑。
+- 编辑图书信息：改书名、作者，选择（压缩到 1200px / 0.85）、移除或恢复封面；只改书架元数据与封面，不动正文。
+- 每本书显示阅读进度与云状态（仅本机 / 本机·云 / 云端 / 无正文）；空书架给出导入提示。
 
-排版和测量只发生在真正显示的视图上，并且按输入分层缓存、精确失效：
+### 阅读
 
-- **章节内容**：TSX 只按需读取当前章，并以 `{ seq, chapter, html }` 增量推给 Rust；
-  Rust 自己保存已加载章节，不再把全部章节反复序列化成一个大 JSON。
-- **排版准备**：HTML 解析、CSS 规则解析和级联结果按章节与排版参数缓存；
-  `measure_html` 与 `layout_html_measured` 两遍共享同一份准备结果，CSS 规则按右侧复合选择器
-  的 tag / id / class 建索引，不再逐节点遍历全部规则。
-- **测量与布局**：文本块由隐藏的原生 `Text` 分批测量；批次完成自动推进下一批，
-  只有整章测量完成才唤醒阅读器 rebuild。分页与滚动共用同一份章节缓存和布局管线。
-- **精确失效**：换字号/行距/字体/尺寸才清空章节布局；主题切换、翻页动画、高亮和搜索标记
-  都是绘制期属性，不触发重新测量或重新排版；图片尺寸到达时只失效引用该图片的章节。
-- **渲染窗口**：滚动模式只保留阅读位置附近的章节行，并以 512pt chunk 对齐可见窗口——
-  同一 chunk 内的滚动帧不重建文本；分页模式用 `RenderIndex` 的页桶只取当前页图元，
-  跨章翻页直接取相邻章首/尾页。
-- 分页结果按“章 + 排版参数 + 尺寸”缓存，来回翻章不会重复测量。
-- 阅读进度保存的是“第几章 + 章内比例”，与窗口大小、字号无关。
+- 两种模式随时切换并保留章与章内位置：**无缝滚动**（章节连续、预取前后章、前插时补偿滚动偏移、长章节只挂载视口附近图元）和**分页**（一屏一页、左右滑动或点击屏幕两侧翻页、跨章连续、快速连点每次只翻一页、当前章与前后章预排）。分页翻页动画可选**滑动**或**淡入淡出**，切换动画不重新分页。
+- 阅读设置：字号 13–28、行距 1.5 / 1.75 / 2.0 / 2.3、页边距 8–48、段间距 0–2 行、字体（原书 / 衬线 / 无衬线）、纸白 / 米黄 / 夜间三种配色；首次启动主题跟随系统深浅色。
+- 悬浮 chrome：返回、全文搜索、书签与笔记、目录、阅读设置；点正文（分页点中间区域）显示/隐藏，分页点左右 1/4 翻页，滚动模式点任意处切换。显示/隐藏不改变正文版心，不触发重排。
+- 分页每页铺满屏幕（含安全区），页头书名、页尾章节 / 页码 / 百分比属于该页并随页面一起滑动；滚动模式底部显示章节名与全书百分比胶囊。
+- 目录：章节目录与锚点定位；当前章高亮。
+- 书签、高亮与笔记：书签记录当前章与章内位置（同章内比例差小于 1% 视为同一位置，不重复添加）；选中文字后系统选区菜单附带“高亮”“笔记”，笔记可输入文字；在“书签与笔记”面板中查看、跳转、删除。高亮按选中文本在章节各文本块中匹配绘制。
+- 图片：正文图片点击进入全屏、可缩放（最大 4×）预览；宽高都不超过行高的小图留在行内，其余图片作为原子块参与排版。
+- 链接：章内/跨章链接、锚点与脚注回跳；外链交给系统打开；长按或右键链接可“打开/跳转”或“复制链接”。
+- 阅读进度按“章 + 章内比例”保存（400ms 防抖，切后台与退出时立即保存），打开时恢复并预读当前章；移动端状态栏与系统控件跟随阅读主题，状态栏在隐藏 chrome 时一并隐藏。
 
-`ReaderPerformance.test.tsx` 用 `app.workCounts()` 做确定性回归断言：切换主题时正文
-`textMeasures` 增量为 0；同一渲染块内滚动时 `ops / commits / mountItems / layouts /
-textMeasures` 增量为 0；翻页和搜索跳转不会重测整章。
+### EPUB 与 TXT
 
-打开书也只读 meta 和当前章（以及滚动时进入视口的章），不会把全书读进内存；
-导入时仍然要把整本书解析成章节（TXT 分章、EPUB 解压），这是一次性的工作。
+- **EPUB**：解析 ZIP / container / OPF / spine，读取 EPUB 3 导航文档或 EPUB 2 NCX 目录（保留锚点）；合并章节内 `<style>`、`<link rel="stylesheet">` 与 `@import`（最多 8 层）为章节样式包；提取 `@font-face` 字体并运行时注册；支持 SVG 与内联 SVG；封面取 EPUB 3 `cover-image`、EPUB 2 `meta name="cover"` 或命名规则。
+- 原生平台（有 `process.dataDir`）走 **Rust 流式导入**：整本 EPUB 复制为 `source.epub`，先读元数据，再逐章/逐字体写盘；图片尺寸只读 ZIP 条目开头最多 64 KiB 取得，封面在导入时解压，其余图片字节在首次用到时按需解压，不把整本 EPUB 读进内存。
+- Web 或无数据目录时退回 JS 解析：`src/zip.ts` 读 ZIP，解压优先用平台 `zlib` / 浏览器 `DecompressionStream`，最后回退纯 TS 的 `src/inflate.ts`。
+- **TXT**：识别 UTF-8（含 BOM）、UTF-16 LE/BE、GB18030，以及无平台解码器时的内置 GBK 码表；按“第…章/回/节/卷/篇/集/部/话/幕/折”、序章、楔子、番外、Chapter N 等标题分章，无标题时每约 9000 字分节，过滤书站广告与分隔线，保留较长前言。
 
-## 书的存储布局
+### 全文搜索
+
+- 原生 `QuireLayout.extractSearchText` 抽取纯文本与段落块区间（失败时退回简单去标签）；搜索前对文本做 NFKC、小写与空白归一，忽略零宽字符；空格分隔多关键词按 AND 匹配。
+- 按 4 章一批扫描，300ms 防抖，可随时停止或改词重搜；结果按章渐进显示，每章索引缓存到 `books/<id>/search/<n>.json`（版本 3），内存最多缓存 80 章；最多保留 500 条命中，列表每次显示 80 条可“显示更多”。
+- 片段高亮所有关键词，报告未收录（在线书尚未缓存）与读取失败章节数；点击结果跳转后临时高亮命中，分页与滚动模式都按 `blockId + blockOffset` 定位到具体行/页（无精确目标时退回章内比例）。
+
+### 书源、发现与订阅
+
+- 通过 `quire-legado` 接入 Legado（阅读 3.0）书源引擎：链接预编译的 `legado-engine` v0.6.1 静态库（`build.rs` 首次构建时下载到 `~/.cache/quire-legado`，也可用 `LEGADO_ENGINE_LIB` 或同级仓库产物），引擎支持的目标上自动启用；Web 等无引擎目标会禁用搜索并提示。
+- 导入书源 / 订阅源：粘贴 JSON、数组、带 `src=` 的分享链接或 Base64；引擎不可用时退回 JS 解析。管理面板可启用/停用、删除；需要变量或 Cookie 的书源可编辑变量键值/原文、编辑或清除 Cookie、打开内置 WebView 完成网页登录并回传登录状态。
+- **发现**页三模式：
+  - 搜索：并发 4 个启用书源（单次引擎调用 20s 超时），按 `bookUrl` 去重，书名/作者精确命中排在前面，可选“精确”过滤；渐进显示各源结果、进度与失败数，可停止。
+  - 发现：读取书源 `exploreUrl` 分类（JSON 或 `标题::URL` 行列表），分页加载更多。
+  - 订阅：启用 RSS 源，读取 `sortUrl` 分类、文章列表分页、正文（`TextView` 渲染，或“在网页中打开”）。
+- 书籍详情页：拉取详情与目录，标记 VIP/付费章节；下载型书源（`bookSourceType: 3`）显示下载项，下载 TXT 后自动分章导入书架；可将在线书加入书架（保存书源引用、目录、封面 URL，不保存正文）。
+- 在线阅读：打开在线书时按需抓取当前章并缓存到本机；需要登录、验证或网页渲染时，引擎返回浏览器请求，应用弹出内置 `WebView`（`SourceWebView`）完成操作并把页面/Cookie 回传引擎后重试（最多 4 轮）。失败时可在详情页或文章页用 WebView 打开原网页。
+
+### 阅读统计
+
+- 本地 `quire.stats` 记录前台活跃时长（10s 采样，忽略长间隔）、分页模式翻页数、章节切换数；每日目标可选 15 / 30 / 45 / 60 分钟。
+- 统计页：目标进度环、累计/连续/翻页章节/藏书卡片、7 或 30 天阅读时长柱状图、14 天专注趋势、书架构成（EPUB / TXT / 在线）、24 小时阅读时段、12 周热力图、成就徽章、Top 6 排行、重置统计（保留目标）；数据只存本机，不参与 WebDAV 同步。
+
+### WebDAV 同步与云书
+
+- 仅桌面与 iOS 开放（`platform.os` 为 web / android 时禁用，同步页显示不支持）；默认坚果云 `https://dav.jianguoyun.com/dav/`、文件夹 `quire-nsh`，可改服务器、账号、应用密码和文件夹。
+- 只用标准 `GET` / `PUT` / `DELETE`，不列目录也不建文件夹：需先在 WebDAV 端建好文件夹。云端平铺存放 `catalog.json`（书架、进度、设置、删除墓碑）、`blob-<sha256>`（整书内容包）、`cover-<bookId>`（封面）。
+- 自动同步只合并目录与封面：书架取并集，进度与设置取更新时间较新者，删除墓碑按 id + 时间防止旧设备把书带回来，旧书清理云端 blob 与封面。正文默认不上传，需在书架菜单手动“备份到云端”；“释放本机内容”只删本机正文，保留进度、标注与封面缓存。
+- 云状态与云书：书架显示 仅本机 / 本机·云 / 云端 / 无正文；打开无正文的云书时按 hash 下载整书内容包、校验 SHA-256 并写回本地，之后可离线阅读；未备份正文的云端行打开时提示先备份。
+- 同步页：连接测试、进度条、停止、逐本失败原因、上次同步时间、启动时自动同步开关；配置与凭据存本机 KV `quire.sync`（当前 nsh 没有钥匙串 API）。
+
+### 原生平台与持久化
+
+- 移动端底部系统 TabBar（iOS 用 SF Symbols，Android 用项目 SVG），桌面顶部 Tabs；书架/发现/统计各自持有 `NavStack`，阅读页从来源标签页压栈，返回回到原标签页。
+- iOS / macOS 按钮用 `glassEffect`（iOS 26 为系统 Liquid Glass），其他平台用半透明模糊；iOS 原生大标题与右上角 `UIBarButtonItem` 菜单，Android 使用系统菜单/弹窗；系统 `AlertDialog`、`ContextMenu`、`MenuButton`、选择菜单；安全区适配。
+- 统计页交互使用 `Haptics`（仅移动端）。
+- 持久化：书架、设置、书架视图、阅读进度、标注、统计、同步配置、书源与订阅源、云书封面缓存存键值存储；书的内容优先写入 `process.dataDir`，Web 与 headless 测试等没有数据目录时退回键值存储（`quire.book.<id>.*`）。
+
+## 架构
+
+- **TSX 外壳**：`App.tsx` 管理路由、标签页、书架状态、导入、同步、删除与元数据编辑；`Reader.tsx` 负责阅读器外壳与浮层，向 Rust 视图传 `chaptersJson`、增量章节 `chapterUpdateJson`（`{seq, chapter, html}`）、`settingsJson`、`paletteJson`、`annotationsJson`、`jumpJson` 与 `fontRevision`，并接收位置、需要章节、链接、图片、选区、高亮/笔记、翻页等事件。TSX 按需 `loadChapter`：本地章节去脚本/样式、内联 SVG 转图片、图片重写为 `quire-img:<key>`、样式包打包并把图片解析为 data URL；在线章节直接返回引擎产出的 HTML。图片尺寸由 Rust 向原生 `Image` 查询。
+- **`quire-layout`**：HTML → arena → CSS 级联（UA 默认样式、按最右复合选择器建规则索引、CSS 变量、`@media` 宽高/print/speech）→ richflow 流式布局（块盒、行盒、图片、列表、表格、ruby、锚点、文本块）→ 生成原生 `Text` 测量请求；测量结果回传后完成最终布局与分页（`break-before/after/inside`、标题跟随、表格行跨页、孤行寡行）。HTML 解析与级联结果按 html + 排版参数缓存（16 项），供测量与布局两遍复用。`extractSearchText` 是唯一暴露给 JS 的模块函数，其余通过 Rust API 供 `quire-reader` 调用。
+- **`quire-reader`**：纯 Rust 阅读视图。`chapter.rs` 的 `ChapterStore` 缓存每章原始 HTML、布局结果、页计划与 `RenderIndex`，按排版键（字号、行距、段间距、字体、宽高、字体修订、是否分页）整体失效；主题、翻页动画、标注和高亮不参与排版键；图片尺寸到达时只失效引用该图的章节。`measure.rs` 用隐藏的原生 `Text` 层分批（每批 24 个）测量真实行盒，批间自动推进，整章完成后才唤醒视图重建。`RenderIndex` 按 y 建立 boxes / images / blocks 索引与分页页桶，翻页和滚动只取可见图元；滚动模式以 512pt 对齐渲染窗口并带 500pt 预渲染。分页与滚动各自持有 `ChapterStore`，切换模式会挂载另一视图并按当前章位置重排。
+- **性能回归**：`tests/ReaderPerformance.test.tsx` 用 `app.workCounts()` 断言：切换主题 `textMeasures` 增量为 0；同一渲染块内滚动 `ops / commits / mountItems / layouts / textMeasures` 增量均为 0；翻页与搜索跳转 `textMeasures` 增量不超过 8。
+
+## 存储布局
 
 ```
-books/<id>/meta.json      标题、作者、目录、章节标题、图片的 MIME、封面 key（很小）
-books/<id>/0.html         每章原始 HTML
-books/<id>/1.html
-books/<id>/img/<key>      每张图片只存一份（封面也在这里）；HTML 里是 <img src="quire-img:<key>">
+<dataDir>/books/<id>/meta.json       标题、作者、格式、目录、章节标题、图片/字体元数据、封面、在线书引用
+<dataDir>/books/<id>/<n>.html        每章原始 HTML
+<dataDir>/books/<id>/<n>.css         每章合并后的样式包
+<dataDir>/books/<id>/img/<key>       每张图片一份（含封面）
+<dataDir>/books/<id>/font/<key>      书内 @font-face 字体
+<dataDir>/books/<id>/source.epub     原生流式导入保留的源文件，用于按需解压图片
+<dataDir>/books/<id>/search/<n>.json 每章派生搜索索引
+<dataDir>/source-download/<...>.txt  下载型书源临时文件（导入后删除）
 ```
 
-打开时 `loadBook` 只读 `meta.json`；`loadChapter` 读当前章，并把 `quire-img:` 换成
-data URL。旧的“整本一个 JSON”布局仍然能读，新导入走新布局。Web / headless 没有数据目录，
-同样的结构落在键值存储的 `quire.book.<id>.meta`、`.ch.<n>`、`.img.<key>` 上。
+键值存储（Web / headless 或没有数据目录时内容也落在这里）：
 
-## 运行
+| 键 | 内容 |
+|---|---|
+| `quire.index` / `quire.shelf.view` | 书架行 / 网格-列表与排序 |
+| `quire.settings` | 阅读设置 |
+| `quire.progress.<id>` / `quire.annotations.<id>` | 阅读进度 / 书签、高亮、笔记 |
+| `quire.stats` / `quire.sync` | 阅读统计 / WebDAV 配置、墓碑、同步状态 |
+| `quire.sources` / `quire.rssSources` | 书源 / 订阅源 |
+| `quire.cover.<id>` | 云书或已编辑封面的缓存 |
+| `quire.book.<id>.meta` `.ch.<n>` `.css.<n>` `.img.<key>` `.font.<key>` | 无数据目录时的书内容回退 |
+
+## 运行、测试与打包
 
 ```sh
-nsh run              # 本机原生窗口（Linux 上是 GTK）
-nsh run --target web # 浏览器
-nsh test             # headless 测试
-nsh check            # 类型检查
-nsh package          # 打包安装包
+nsh run                         # 本机原生窗口（Linux 为 GTK）
+nsh run --target web            # 浏览器
+nsh check                       # 类型检查 + Rust crate 检查
+nsh test                        # 全部测试：tests/ 界面测试 + src/ 单元测试 + Rust crate 测试
+nsh test tests                  # 只跑界面/端到端测试
+nsh package --target web        # 静态站点；android / macos / windows / linux 等同理
+nsh package --target ios --out <dir>   # 不加 --sign 得到未签名 .app
 ```
 
-`nsh.json` 里声明了 `picker`（选文件）、`statusBar`（状态栏跟随主题）、
-`openUrl`（打开正文外链）、`clipboard`（复制链接）、`fs`（读写 `${dataDir}`）和
-`network`（WebDAV 同步）几项能力，分别用于导入书籍、夜间模式的状态栏、外链、复制链接、
-把书的内容写到 App 数据目录和同步。删除这些项仍可运行，但导入按钮会报权限错误、外链打不开、
-复制链接失败、状态栏不跟随主题、同步请求会被拒绝，内容只能存进键值存储。
-`fileTypes` 让系统把 EPUB / TXT 交给 Quire 打开（文件 App、Safari、AirDrop、桌面双击），
-应用会监听 `Application.on("openFiles")` 并直接导入。
+- `scripts/worktree.sh <branch> [name]`：在仓库同级创建 worktree，复制 `.nsh/` 并改写绝对路径、硬链接克隆 `target/` 以复用编译缓存；用完后 `git worktree remove` 并删除分支。
+- `scripts/download-ipa.sh`：用 `gh` 从 GitHub Actions 下载 `quire-nsh-unsigned-ipa` 产物（默认 `main` 最近一次成功运行，可用 `--run`、`--out`、`--mirror`、`--direct`），默认保存到 WSL 的 Windows 下载目录或 `~/Downloads`。
+- CI：`.github/workflows/ios-unsigned.yml` 在 `macos-26` 上由 `workflow_dispatch` 或 `v*` 标签触发；缓存 Cargo registry、`~/.cache/quire-legado` 与 Rust 构建产物，安装 nsh 与 `aarch64-apple-ios` 目标，执行 `nsh package --target ios` 生成未签名 `.app`，校验 `DTSDKName` 为 iOS 26+（Liquid Glass），封装成 `quire-nsh-unsigned.ipa` 并上传产物（需自行签名安装）。
+
+## nsh.json
+
+`nsh.json` 声明应用元数据、`fileTypes`、桌面窗口/启动屏与 `capabilities`。`id` 目前是占位的 `com.example.quirensh`，正式打包前需替换；`dependencies` 以本地 `path` 引用四个 Rust crate，`nsh.lock`（version 2）锁定它们。
+
+| 配置 | 当前值 | 运行时作用 |
+|---|---|---|
+| `capabilities.network.hosts` | `["*"]` | WebDAV `fetch`、远程封面与在线章节图片；书源引擎自身的 HTTP 由原生库发起 |
+| `capabilities.webview.hosts` | `["*"]` | 书源登录/验证/网页抓取 WebView 与“在网页中打开” |
+| `capabilities.fs.read/write` | `["${dataDir}"]` | 读写书文件、搜索缓存与下载临时文件；系统打开/拖入的 TXT 路径若在授权外会读取失败，应用内选择器不受限 |
+| `capabilities.picker` | `true` | 导入书籍（`Picker.pickFiles`）与选择封面（`Picker.pickImages`） |
+| `capabilities.clipboard` | `true` | 复制链接地址；系统选区菜单的复制不需要该权限 |
+| `capabilities.statusBar` | `true` | 阅读页按主题切换状态栏前景色并在隐藏 chrome 时隐藏状态栏；顶层 `statusBar.foreground: "auto"` 是默认样式 |
+| `capabilities.openUrl.schemes` | `http` `https` `mailto` `tel` | 系统打开正文外链；`www.` 与 `//` 链接会补全为 `https:` |
+| `fileTypes` | EPUB（`epub` / `application/epub+zip` / `org.idpf.epub-container`）、Text（`txt` / `text/plain` / `public.plain-text`），均为 `viewer` | 打包后在原生平台声明“用 Quire 打开”（Web 不声明），文件经 `Application.on("openFiles")` 导入 |
+| `window` / `ios` / `android` | 窗口 800×600；`ITSAppUsesNonExemptEncryption: false`；启动屏背景浅 `#ffffff` / 深 `#131316` | 桌面默认窗口、iOS Info.plist 与 iOS/Android 启动屏 |
+
+`capabilities` 存在时未列出的能力一律拒绝：去掉 `network` 后同步与远程图片失败；去掉 `picker` 后导入/选封面报权限错误；去掉 `fs` 后原生平台导入与写盘会报权限错误（没有数据目录的 Web/headless 仍走键值存储）；去掉 `webview` 后书源登录与网页抓取失败；去掉 `openUrl` 后外链打不开；去掉 `statusBar` 后状态栏不再跟随主题。
 
 ## 代码结构
 
 ```
-App.tsx               应用入口：NavStack 路由、状态与页面组合
-src/Library.tsx       书架界面
-src/ui/               统一 UI 层：Page 页面骨架、Sheet/CenterDialog/FullscreenDialog 弹窗、
-                      IconButton/TextButton/Card/Field/EmptyState、玻璃材质与表单控件
-src/importing.ts      导入：选文件、系统打开、拖放的统一读取入口
-src/syncRun.ts        完整同步：执行 WebDAV 同步并把结果写回本地存储
-src/Reader.tsx        阅读界面的 TSX 外壳：悬浮 chrome、目录/设置/搜索/笔记浮层与进度保存
-src/reader/ReaderSettings.tsx  阅读设置面板：翻页方式、背景主题与字号/行距/边距控制
-src/chapterPipeline.ts 章节展示管线：原始 XHTML 与样式包整理为阅读器输入的 HTML
-src/chaptercss.ts     章节样式包（随章节保存的 CSS）
-src/fonts.ts          书内 @font-face 的运行时注册与字体族别名
-src/reading.ts        两种模式共用的章标题格式化、位置/跳转与链接解析
-src/search.ts         全文搜索：原生纯文本抽取、归一化与位置映射、分批扫描、片段高亮
-ext/quire-layout/     原生 Rust 排版模块：单一 richflow 引擎、CSS 级联缓存与规则索引、流式布局、分页与搜索抽取
-ext/quire-reader/     纯 Rust 阅读视图：chapter.rs 共享章节缓存/测量/精确失效；PagedView / ScrollView；
-                      render.rs 绘制期主题与高亮解析、RenderIndex 可见图元索引
-src/store.ts          持久化：书架索引、拆分后的书内容、派生搜索缓存、设置、阅读进度
-src/sync.ts           同步：catalog/内容包、合并规则、墓碑、进度/封面同步
-src/webdav.ts         WebDAV 客户端：仅用标准 HTTP 的 GET/PUT/DELETE（不依赖 PROPFIND/MKCOL）
-src/SyncPage.tsx      同步页：状态、连接设置、测试连接、立即同步/停止、问题列表
-src/types.ts          共享类型
-src/theme.ts          阅读配色、封面配色与共用颜色常量、错误文案
-src/epub.ts           EPUB 解析（container / OPF / spine / nav / NCX / 图片引用 / 样式表加载）
-src/txt.ts            TXT 分章与段落
-src/text.ts           编码识别（UTF-8 / UTF-16 / GBK）、HTML 工具、路径解析
-src/gbk-table.ts      GBK 码表（生成的字符串，供没有 GBK 解码器的平台使用）
-src/zip.ts            ZIP 目录与条目读取；解压走平台 zlib
-src/inflate.ts        纯 TypeScript 的 DEFLATE 解压（Web 上没有 zlib 时的回退）
-src/reading.test.ts   位置换算与章节链接解析的单元测试
-src/import.test.ts    解析层单元测试
-src/store.test.ts     拆分存储与旧格式兼容的单元测试
-App.test.tsx          界面的端到端测试（导入、阅读、目录、删除、两种模式、进度恢复）
-ReaderFeatures.test.tsx       阅读交互、搜索、高亮、图片与长章虚拟化测试
-ReaderScrollStability.test.tsx 滚动位置、章节高度与跨章稳定性测试
-ReaderPerformance.test.tsx    用 workCounts 固化主题/翻页/高亮/滚动热路径的零重测断言
+App.tsx                       入口：NavStack 路由、Tabs/TabBar、书架状态、导入/同步/删除/元数据
+src/Library.tsx               书架（网格/列表、排序、封面、菜单）
+src/BookEditSheet.tsx         编辑书名、作者、封面
+src/Reader.tsx                阅读器外壳：悬浮 chrome、目录/设置/搜索/书签/笔记/链接/图片浮层、进度与统计
+src/reader/ReaderSettings.tsx 阅读设置面板
+src/reading.ts                位置/跳转/链接解析、TXT 章节标题
+src/search.ts                 全文搜索：抽取、归一化、分批扫描、片段高亮
+src/annotations.ts            书签、高亮、笔记的本地存储
+src/stats.ts                  阅读统计模型、聚合与格式化
+src/StatsPage.tsx             统计页（nsh/base/plot 图表、成就、排行）
+src/DiscoverPage.tsx          发现页：书源搜索、发现分类、RSS 订阅
+src/discover/                 书源导入/管理/变量与 Cookie 会话、书籍详情页、内置 WebView
+src/legado/                   Legado 引擎适配、书源/订阅源存储、搜索/发现/RSS、浏览器桥
+src/SyncPage.tsx / src/sync.ts / src/syncRun.ts / src/webdav.ts  同步页、合并与内容包、执行、WebDAV 客户端
+src/store.ts                  持久化：书架索引、拆分书内容、搜索缓存、导入、元数据、封面
+src/importing.ts              选择器/系统打开/拖放的统一导入入口
+src/epub.ts / src/nativeEpub.ts / src/txt.ts / src/text.ts / src/zip.ts / src/inflate.ts
+                              EPUB 解析与原生流式导入、TXT 分章、编码与 HTML 工具、ZIP/DEFLATE
+src/chapterPipeline.ts / src/chaptercss.ts / src/fonts.ts / src/imageSize.ts
+                              章节展示管线、样式包、字体注册、图片尺寸
+src/pack.ts / src/dedupe.ts / src/hash.ts  内容包、重复检测、SHA-256
+src/types.ts / src/theme.ts / src/gbk-table.ts / src/shelf.ts
+src/ui/                       Page、Sheet、CenterDialog、FullscreenDialog、IconButton、Card、Field、BookCover、EmptyState 等
+src/icons/*.svg               界面图标
+ext/quire-layout/             原生排版引擎：lib.rs（模块导出 + Rust API）、richflow.rs（解析/CSS/布局/分页/搜索抽取）、measure.rs（测量结果解析）
+ext/quire-reader/             纯 Rust 阅读视图：lib.rs、chapter.rs（章节缓存/失效）、measure.rs（批量测量层）、paged.rs、scroll.rs、render.rs（绘制与 RenderIndex）
+ext/quire-epub/               原生文件与 ZIP 访问：流式导入、按需解压、图片尺寸、SHA-256
+ext/quire-legado/             Legado 引擎 FFI：lib.rs（模块接口）、build.rs（下载/链接预编译库）
+tests/                        界面/端到端测试：App、ReaderFeatures、ReaderScrollStability、ReaderPerformance、Shelf、Stats、Sync 与 testStorage.ts
+src/**/*.test.ts              src 下的单元测试（导入、存储、搜索、同步、WebDAV、书源规则等）
+src/fixtures/sample-epub.ts   测试用 EPUB 夹具
 ```
+
+`nsh test` 会运行 `tests/` 下的界面测试（每个测试用 `nsh/test` 打开 `App.tsx` 的 headless 实例）、`src/` 下的单元测试，以及各 Rust crate 的 `cargo test`；`nsh test tests` 只跑界面测试。
 
 ## 已知限制
 
-- ZIP64、加密 ZIP 不支持（普通 EPUB 不会用到）。
-- 书中 CSS 仍是一个子集：浮动绕排、`shape-outside`、完整 `border-collapse`、
-  `colspan/rowspan` 自动列宽、竖排/多栏、CSS grid/flex 和绝对定位尚未完整实现，
-  复杂页面会退化为块级或简化的近似排版。
-- 阅读主题采用绘制期映射，不参与排版；书中 `@media (prefers-color-scheme: dark)`
-  的颜色规则暂不会随主题切换重新求值。
-- 表格式阅读器仍以基础网格为主；超高的单行、单个大图或不可拆块可能被页底裁切。
-- 还没有随包内置中文字体，也还没做缺字诊断；目前使用系统字体族和书内 `@font-face`。
-- 跨页选择、脚注弹窗式预览、批注面板中的行内锚点编辑等交互尚未补齐。
-- Windows 真机帧统计看 `nsh::fps` 日志的 `frame`（avg/p50/p95/max，单位 ms）与 `over`（超过刷新间隔的帧占比）；按移动端约为桌面 10 倍的保守估计，`frame` 的 avg/p95 × 10 需不超过 7ms，`over` 应为 0%。
-- 系统“用 Quire 打开”的文件需要在 `fs.read` 授权范围内；授权外会提示读取失败，
-  仍可从应用内文件选择器导入。
-- 系统分享面板（`nsh-extra` 的 `Share`）尚未接入。
-- 分页已经是连续流的行级裁剪，但还不是完整浏览器级分页：页面 DP 优化、
-  自动 hyphenation 词典、中文标点悬挂和所有 CSS 分页断点的长尾规则还没做全。
-- 原生排版在首次打开章节、换字号或改尺寸时先批量测量该章文本块的真实行盒，再完成排版与分页；
-  一章很长或字号刚改时，会短暂显示“正在排版…”。
-- 搜索命中在分页模式定位到块所在的具体页，在无缝滚动模式仍用章内字符比例估算滚动位置，
-  并用命中文本的临时高亮帮助确认；在线书只搜索本机已有（已下载）的章节，未下载章节会提示未收录。
-- 键值存储上限约 5 MB；在 Web 上导入图很多的大书仍可能存不下（图片在 KV 里是 base64，
-  会比原文件大约三分之一），桌面和手机写入文件，没有这个问题。
-- WebDAV 同步目前只在桌面和 iOS 上开放：Web 端受浏览器跨域限制，Android 版尚未开放。
-  同步只用标准 `GET` / `PUT` / `DELETE`，因为 nsh 0.9.0 的 `fetch` 会拒绝 WebDAV 的
-  `PROPFIND` / `MKCOL` 方法；因此文件夹（默认 `quire-nsh`）需要先在服务器上建好，
-  同步不会再建子文件夹。同步凭据存在本机键值存储里（nsh 0.9.0 没有钥匙串接口），
-  不要在多人的设备上保存。默认不上传正文，只在书架上手动备份；云端书在打开时
-  下载整本内容包，下载后会写入本地存储，之后离线可读；释放本机内容只删正文，
-  保留进度和封面缓存。只同步了书架还没备份正文的书在其它设备上显示为 `无正文`，
-  打开时会提示先备份。
-- 导入时整本书在 JS 线程解析；1～2 MB 的 TXT 在测试机上约 0.1～0.3 秒。实测解析本身只占几十毫秒，
-  目前的耗时主要在分章落盘和原生排版测量上：导入按小批量并行写章节/图片，打开书籍时并行读取
-  meta 与进度、预先读好当前章再进入阅读页，所以不需要为了解析把整条链路搬到 Rust。
-- EPUB 解压走平台的 `zlib`（约 0.5 GB/s），Web 用浏览器的 `DecompressionStream`，
-  两者都没有时才回退到纯 TypeScript 解压（约 1～3 MB/s）。
+- 书中 CSS 是子集：不支持浮动绕排（`float: right` 只用于块图片右对齐）、`shape-outside`、`border-collapse`、`rowspan`、表格自动列宽（`colspan` 仅按列宽相加）、竖排与多栏、`display: flex/grid`（按块处理）、绝对/固定定位、`background-image` 与渐变；复杂页面会退化为块级或近似排版。
+- `@media` 只判断宽高与 print/speech；`prefers-color-scheme: dark` 恒为不匹配，因为阅读主题在绘制期映射、不重新排版，书中暗色配色规则不会随主题切换重新求值。
+- 分页还不是完整浏览器级分页：没有页面 DP 优化、自动断词、中文标点悬挂和全部断页长尾规则；超高的单行、超大图片或不可拆块可能被页底裁切。
+- 选区与标注：选区局限于当前页或当前挂载的章节片段，不能跨页/跨章保留；高亮/笔记按选中文本在章节各文本块中查找匹配（同一文本多次出现时可能标到靠前一处），不是按字符偏移精确锚定；批注面板只能查看、跳转、删除，不能编辑或补写。Web 端只显示浏览器自带选区菜单，无法从选区新建高亮/笔记（书签仍可用，已有标注正常绘制）。
+- 未内置中文字体，也没有缺字诊断；使用系统字体族与书内 `@font-face`。未接入系统分享面板。
+- WebDAV 同步仅在桌面与 iOS 开放（代码中 Web 与 Android 被禁用）；文件夹需预先在服务器建好；只支持 GET/PUT/DELETE；凭据明文存本机键值存储，不要在共用设备上保存。自动同步不上传正文；在线书（书源）的引用不进入同步目录，手动备份也只打包本机已抓取的章节，因此在线书不宜依赖云端同步跨设备阅读。
+- 书源引擎依赖预编译 `legado-engine`：Web 及未发布对应静态库的目标不可用；需要登录/验证的书源依赖平台 WebView，平台不支持时这类请求会失败；站点改版会导致书源失效；搜索每个书源只取第一页，单次引擎调用 20s 超时、4 路并发；下载型书源只支持 TXT 导入；漫画类书源没有专门的图片阅读模式。
+- 在线书按需抓章节，搜索只覆盖已缓存到本机的章节，未缓存章节计为“未收录”。
+- 导入与存储：TXT 和 Web 端 EPUB 在 JS 线程整本解析（TXT 按路径读取受 `fs/promises` 64 MiB 上限约束）；原生 EPUB 走 Rust 流式导入。加密 ZIP/EPUB 不支持（无密码输入）；ZIP64 仅在原生 Rust 路径可用，Web 的 `src/zip.ts` 不支持。Web/headless 的键值存储上限约 5 MB，图片以 base64 存入（约大 1/3），图多的大书可能存不下；原生平台的 JS 写入路径单文件上限 8 MiB（JS 解析导入、云端内容包下载写盘等），原生流式 EPUB 导入不受此限。
+- 首次打开或跳转到尚未排版的章节时，分页模式显示“正在排版…”，滚动模式在章节就绪前显示空白；改字号/尺寸要等原生文本测量批次完成后才换上新排版。
+- 统计中翻页数只统计分页模式翻页，滚动模式只累计时长与章节切换；统计仅存本机、不参与同步。
+- 应用 `id` 仍为占位值 `com.example.quirensh`；仓库只有未签名 iOS IPA 的 CI 流程，签名发布与其他平台打包需手动完成。

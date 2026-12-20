@@ -1,13 +1,7 @@
-// Full-text search over a book's chapters: extracts searchable text once per
-// chapter (with paragraph blocks that match the paged layout), folds case and
-// full-width forms while keeping a map back to the original text, and scans
-// the book in small batches so the UI stays responsive and cancellable.
-
 import { QuireLayout } from "quire-layout";
 import { loadSearchCache, readRawChapter, saveSearchCache } from "./store";
 import type { BookFormat, ChapterInfo } from "./types";
 
-/** Bump when the extraction or block-id scheme changes. */
 export const SEARCH_INDEX_VERSION = 3;
 
 export interface SearchRange {
@@ -18,26 +12,18 @@ export interface SearchRange {
 export interface SearchHit {
   chapter: number;
   title: string;
-  /** Match range in the chapter's searchable plain text (UTF-16 offsets). */
   offset: number;
   length: number;
-  /** The matched substring as it appears in the original text. */
   matchText: string;
-  /** Context around the match, with whitespace runs shown as spaces. */
   snippet: string;
-  /** Highlighted ranges within `snippet`. */
   ranges: SearchRange[];
-  /** Approximate place in the chapter, 0 to 1. */
   fraction: number;
-  /** Flow block containing the match, matching the paged layout's ids. */
   blockId: string;
-  /** Offset of the match inside that block's plain text. */
   blockOffset: number;
 }
 
 export interface SearchSnapshot {
   hits: SearchHit[];
-  /** Every occurrence found, including ones beyond the stored limit. */
   totalHits: number;
   searchedChapters: number;
   totalChapters: number;
@@ -53,7 +39,6 @@ export interface SearchBookOptions {
   format: BookFormat;
   chapters: readonly ChapterInfo[];
   query: string;
-  /** Most hits kept in the snapshot (default 500). */
   limit?: number;
   isCancelled?: () => boolean;
   onUpdate?: (snapshot: SearchSnapshot) => void;
@@ -89,7 +74,6 @@ function remember(key: string, data: ChapterSearchData): void {
   memory.set(key, data);
 }
 
-/** Extracts searchable plain text and its flow-block spans from chapter HTML. */
 export function extractSearchText(
   format: BookFormat,
   title: string,
@@ -156,9 +140,6 @@ function transformCodePoint(ch: string): string {
   return normalized.toLowerCase();
 }
 
-// Characters whose NFKC + lowercase forms keep a 1:1 UTF-16 mapping. Most
-// Chinese prose (CJK ideographs, punctuation, ASCII, full-width forms) takes
-// the whole-string native path; anything unusual takes the mapped slow path.
 const FOLD_FAST_SAFE =
   /^[\x00-\x7F\u2000-\u2029\u202F\u205F\u3000-\u303F\u3400-\u9FFF\uFF01-\uFF60\uFFE0-\uFFE6]*$/;
 const ZERO_WIDTH = /[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/;
@@ -269,7 +250,6 @@ function buildSnippet(
   const after = 48;
   let start = Math.max(0, match.start - before);
   let end = Math.min(plain.length, match.end + after);
-  // Never cut a surrogate pair in half.
   if (
     start > 0 &&
     plain.charCodeAt(start) >= 0xdc00 &&
@@ -307,7 +287,6 @@ function buildSnippet(
       at = folded.text.indexOf(term, at + 1);
     }
   }
-  // Always include the reported match, even if a term boundary crossed a fold.
   const own = {
     start: Math.max(start, match.start) - start + prefix.length,
     end: Math.min(end, match.end) - start + prefix.length,
@@ -369,7 +348,6 @@ function makeSnapshot(
   failedChapters: number,
   done: boolean,
   cancelled: boolean,
-  limit: number,
 ): SearchSnapshot {
   return {
     hits: hits.slice(),
@@ -384,7 +362,6 @@ function makeSnapshot(
   };
 }
 
-/** Searches a book chapter by chapter, reporting progress after each batch. */
 export async function searchBook(options: SearchBookOptions): Promise<SearchSnapshot> {
   const terms = normalizeTerms(options.query);
   const limit = Math.max(1, options.limit ?? 500);
@@ -405,7 +382,6 @@ export async function searchBook(options: SearchBookOptions): Promise<SearchSnap
     failedChapters,
     terms.length === 0,
     false,
-    limit,
   );
   if (terms.length === 0) return initial;
 
@@ -421,7 +397,6 @@ export async function searchBook(options: SearchBookOptions): Promise<SearchSnap
         failedChapters,
         false,
         true,
-        limit,
       );
       options.onUpdate?.(snapshot);
       return snapshot;
@@ -451,7 +426,6 @@ export async function searchBook(options: SearchBookOptions): Promise<SearchSnap
         failedChapters,
         false,
         true,
-        limit,
       );
       options.onUpdate?.(snapshot);
       return snapshot;
@@ -510,7 +484,6 @@ export async function searchBook(options: SearchBookOptions): Promise<SearchSnap
       failedChapters,
       false,
       false,
-      limit,
     );
     options.onUpdate?.(progress);
     await yieldToMain();
@@ -525,7 +498,6 @@ export async function searchBook(options: SearchBookOptions): Promise<SearchSnap
     failedChapters,
     true,
     false,
-    limit,
   );
   options.onUpdate?.(finished);
   return finished;

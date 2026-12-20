@@ -49,7 +49,6 @@ jobs:
         with:
           path: |
             target
-            .nsh/rust/target
           key: ios26-rust-v1-${{ runner.os }}-${{ env.NSH_VERSION }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('nsh.lock', 'ext/quire-legado/Cargo.lock') }}
           restore-keys: |
             ios26-rust-v1-${{ runner.os }}-${{ env.NSH_VERSION }}-${{ steps.toolchain.outputs.rustc }}-
@@ -73,7 +72,6 @@ jobs:
       - name: Package iOS app (unsigned)
         run: |
           set -euo pipefail
-          # Without --sign, nsh builds an unsigned .app.
           nsh package --target ios --out "$RUNNER_TEMP/ios"
 
       - name: Verify iOS 26 SDK
@@ -110,7 +108,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/Payload"
           ditto "$APP" "$RUNNER_TEMP/Payload/$(basename "$APP")"
 
-          # IPA = a zip whose root is Payload/<name>.app
           cd "$RUNNER_TEMP"
           ditto -c -k --sequesterRsrc --keepParent Payload "$GITHUB_WORKSPACE/quire-nsh-unsigned.ipa"
 

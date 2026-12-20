@@ -1,8 +1,3 @@
-// The small slice of WebDAV that sync needs: read, write and remove files
-// inside one folder. Only standard HTTP methods (GET / PUT / DELETE) are used,
-// so it also works through the app runtime's fetch bridge that rejects
-// WebDAV's own methods; the folder itself is created in the server's UI once.
-
 import { toBase64 } from "./text";
 
 export const NUTSTORE_SERVER = "https://dav.jianguoyun.com/dav/";
@@ -11,7 +6,6 @@ export interface DavConfig {
   server: string;
   account: string;
   password: string;
-  /** The folder under the server's root that Quire keeps its files in. */
   folder: string;
 }
 
@@ -38,7 +32,6 @@ function rootOf(config: DavConfig): string {
   return folder ? `${server}${folder}/` : server;
 }
 
-/** The URL of a file in the configured folder. */
 export function davURLFor(config: DavConfig, path: string): string {
   const base = rootOf(config);
   const trimmed = path.trim().replace(/^\/+/, "");
@@ -53,7 +46,6 @@ export function davURLFor(config: DavConfig, path: string): string {
   );
 }
 
-/** Flat file names inside the configured folder; no sub-folders are needed. */
 export function davBlobPath(hash: string): string {
   return `blob-${hash}`;
 }
@@ -100,7 +92,6 @@ function failStatus(method: string, path: string, status: number): never {
   throw new WebDAVError(`${method} ${path || "/"}：服务器回答 ${status}`);
 }
 
-/** Checks the account and whether the folder already holds a sync catalog. */
 export async function davTest(config: DavConfig): Promise<string> {
   const response = await send(config, "GET", "catalog.json");
   if (response.status === 401 || response.status === 403) {
@@ -113,7 +104,6 @@ export async function davTest(config: DavConfig): Promise<string> {
   return "连接成功 · 云端已有书库";
 }
 
-/** A file's text, or null when the server does not have it. */
 export async function davReadText(config: DavConfig, path: string): Promise<string | null> {
   const response = await send(config, "GET", path);
   if (response.status === 404) return null;
@@ -121,7 +111,6 @@ export async function davReadText(config: DavConfig, path: string): Promise<stri
   return response.text();
 }
 
-/** A file's bytes, or null when the server does not have it. */
 export async function davReadBytes(config: DavConfig, path: string): Promise<Uint8Array | null> {
   const response = await send(config, "GET", path);
   if (response.status === 404) return null;
@@ -129,7 +118,6 @@ export async function davReadBytes(config: DavConfig, path: string): Promise<Uin
   return new Uint8Array(await response.arrayBuffer());
 }
 
-/** Writes bytes to a path, replacing the file when it exists. */
 export async function davPut(config: DavConfig, path: string, body: Uint8Array | string): Promise<void> {
   const response = await send(config, "PUT", path, body as BodyInit);
   if (response.status === 404 || response.status === 409) {
@@ -144,7 +132,6 @@ export async function davPutText(config: DavConfig, path: string, text: string):
   await davPut(config, path, text);
 }
 
-/** Removes a file; a path that is already gone is not an error. */
 export async function davRemove(config: DavConfig, path: string): Promise<void> {
   const response = await send(config, "DELETE", path);
   if (response.status === 404 || response.ok) return;

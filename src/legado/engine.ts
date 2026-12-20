@@ -1,6 +1,3 @@
-// Thin FFI adapter over the prebuilt legado-engine native module.
-// Only JSON strings cross this boundary; no UI or storage here.
-
 import { Legado } from "quire-legado";
 import { requestSourceBrowser } from "./browser";
 import type {
@@ -62,7 +59,6 @@ function decodeLegadoError(error: unknown): LegadoCallError {
         : [];
       return new LegadoCallError(code, message, requests);
     } catch {
-      // fall through with the raw message
     }
   }
   return new LegadoCallError("", raw);
@@ -118,7 +114,6 @@ function sourceJsonInfo(sourceJson: string): { name: string; loginUrl: string | 
       }
     }
   } catch {
-    // keep defaults
   }
   return { name, loginUrl };
 }
@@ -131,7 +126,6 @@ export function parseDocumentCookies(url: string, cookieText: string): SourceCoo
     host = parsed.hostname;
     secure = parsed.protocol === "https:";
   } catch {
-    // host-only cookies cannot be scoped without a valid URL
   }
   const cookies: SourceCookie[] = [];
   for (const part of cookieText.split(";")) {
@@ -226,7 +220,6 @@ export async function openEngine(): Promise<void> {
   try {
     Legado.open(process.dataDir ?? "");
   } catch {
-    // An already-open engine is still usable.
   }
   opened = true;
 }
@@ -235,7 +228,6 @@ export function cancelEngine(): void {
   try {
     Legado.cancel();
   } catch {
-    // nothing to cancel
   }
 }
 
@@ -272,17 +264,6 @@ export async function searchSource(
       ),
     ) as unknown;
     return Array.isArray(parsed) ? (parsed as Record<string, unknown>[]) : [];
-  });
-}
-
-export async function exploreSource(
-  sourceJson: string,
-  url: string,
-): Promise<SourceBook[]> {
-  await openEngine();
-  return retryWithBrowser(sourceJson, async () => {
-    const parsed = JSON.parse(await invoke(Legado.explore(sourceJson, url))) as unknown;
-    return Array.isArray(parsed) ? (parsed as SourceBook[]) : [];
   });
 }
 
@@ -360,16 +341,6 @@ export async function setCookieHeader(
   await invoke(Legado.setCookie(sourceJson, url, cookie));
 }
 
-export async function sourceCookies(sourceJson: string): Promise<SourceCookie[]> {
-  await openEngine();
-  try {
-    const parsed = JSON.parse(await invoke(Legado.cookies(sourceJson))) as unknown;
-    return Array.isArray(parsed) ? (parsed as SourceCookie[]) : [];
-  } catch {
-    return [];
-  }
-}
-
 export async function clearSourceCookies(sourceJson: string): Promise<void> {
   await openEngine();
   await invoke(Legado.clearCookies(sourceJson));
@@ -433,7 +404,6 @@ export async function downloadSourceFile(
   };
 }
 
-/** Syncs cookies and (optionally) the captured page from the session WebView. */
 export async function importWebViewCapture(
   sourceJson: string,
   requestUrl: string,

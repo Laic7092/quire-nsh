@@ -1,7 +1,3 @@
-// Intrinsic image metadata read once at import and stable resource keys used
-// by chapters to refer to extracted images.
-
-/** A stable name for an image path, so the same picture is kept once. */
 export function imageKey(path: string): string {
   let hash = 2166136261;
   for (let i = 0; i < path.length; i++) hash = Math.imul(hash ^ path.charCodeAt(i), 16777619);

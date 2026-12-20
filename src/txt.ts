@@ -1,7 +1,3 @@
-// Plain text to a book: chapter headings found in the text (第…章 and its
-// cousins), paragraphs one per line, and a fixed-size split for texts that
-// name no chapters at all.
-
 import { escapeHtml } from "./text";
 import type { BookContent, Chapter } from "./types";
 
@@ -18,7 +14,6 @@ const HEADING = new RegExp(
 
 const FALLBACK_CHUNK = 9000;
 
-/** A line a book site left around the text: a rule of equals signs, an ad. */
 function isBannerLine(line: string): boolean {
   const text = line.trim();
   if (text.length === 0) return false;
@@ -40,7 +35,6 @@ function isHeading(line: string): boolean {
   return HEADING.test(line);
 }
 
-/** Splits the text into chapters by the headings it names. */
 function splitChapters(text: string): RawChapter[] {
   const lines = text.split("\n");
   const chapters: RawChapter[] = [];
@@ -69,7 +63,6 @@ function splitChapters(text: string): RawChapter[] {
   return chapters.filter((chapter) => chapter.lines.join("").trim().length > 0);
 }
 
-/** Chunks text with no chapter headings into readable pieces. */
 function splitByLength(text: string): RawChapter[] {
   const lines = text.split("\n");
   const chapters: RawChapter[] = [];
@@ -110,7 +103,6 @@ function toHtml(lines: string[]): string {
 
 const PREFACE_TITLE = "正文";
 
-/** Turns the decoded text of a TXT book into chapters of HTML. */
 export function parseTxt(text: string, fallbackTitle: string): BookContent {
   const normalized = text
     .replace(/\r\n?/g, "\n")

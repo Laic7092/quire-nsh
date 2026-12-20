@@ -1,7 +1,3 @@
-// The UI side of the engine's browser bridge: engine calls queue a task, the
-// root browser host renders it in a real WebView, and the captured page/cookies
-// resolve the waiting call.
-
 import { signal } from "nsh";
 import type { SourceBrowserTaskRequest, WebViewCapture } from "./types";
 

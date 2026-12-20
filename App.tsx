@@ -81,8 +81,6 @@ type Route =
 const SHELF_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5v-15"/><path d="M9 7h7"/><path d="M9 11h5"/></svg>`;
 const DISCOVER_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>`;
 const STATS_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16"/><path d="M7 16V10M12 16V5M17 16v-7"/></svg>`;
-// iOS uses SF Symbols in the system tab bar; Android gets the app's SVGs.
-// Built lazily: `nsh/mobile`'s `Icon` only exists on mobile platforms.
 function tabItemsIos(): TabBarItem[] {
   return [
     {
@@ -131,8 +129,6 @@ const DESKTOP_TABS = [
   { index: 2, testID: "tab-stats", label: "统计", accessibilityLabel: "阅读统计", icon: statsIcon },
 ];
 
-
-/** Errors are the platform's alert: UIAlertController, a Material dialog, a desktop one. */
 function reportError(message: string) {
   void AlertDialog.show({
     title: "出了点问题",
@@ -177,16 +173,12 @@ function App() {
     if (activeTab() !== index) activeTab.set(index);
   }
   let stopSyncRequested = false;
-  // Opening a book is covered by the native push transition; a modal that
-  // fades in and out on top only makes a fast open feel slow.
   const busyOverlay = computed(() => {
     const text = busy();
     return text !== null && text !== "正在打开…" ? text : null;
   });
 
   let lastProgress: ReadingProgress | null = null;
-  // Between setting the reader state and pushing its route, the route list is
-  // still the old one; the route check below must not mistake that for a pop.
   let openingReader = false;
 
   const boot = resource(
@@ -262,7 +254,6 @@ function App() {
     await addBooks(batch.entries);
   }
 
-  /** Files the system opened with the app (Files, Safari, AirDrop, a desktop double click). */
   async function handleOpenFiles(paths: string[]) {
     if (busy() !== null) return;
     const batch = await readOpenedPaths(paths);
@@ -270,7 +261,6 @@ function App() {
     await addBooks(batch.entries);
   }
 
-  /** Files dragged onto the shelf (an iPad drag from Files, a desktop drop). */
   async function handleDrop(items: { name: string; file?: File; uri?: string }[]) {
     if (busy() !== null) return;
     const batch = await readDroppedItems(items);
@@ -314,8 +304,6 @@ function App() {
         percent: 0,
         updatedAt: 0,
       };
-      // Read the chapter the reader opens on before pushing the page, so it
-      // paints its text on the first frame instead of a "正在排版…" placeholder.
       const initialHtml = await loadChapter(book.id, progress.chapter).catch(() => undefined);
       const meta = { ...book, local: true, openedAt: Date.now() };
       lastProgress = progress;
@@ -353,8 +341,6 @@ function App() {
     readerState.set(null);
   }
 
-  // A back that the app did not route through `onDismiss` (some hosts and
-  // browser back) still leaves the shelf consistent.
   effect(() => {
     const stacks = [libraryNav.routes(), discoverNav.routes(), statsNav.routes()];
     if (
@@ -582,7 +568,6 @@ function App() {
     );
   }
 
-  /** The platform's own confirmation, with the system's destructive button. */
   async function requestDelete(book: BookMeta) {
     const result = await AlertDialog.show({
       title: "删除这本书？",

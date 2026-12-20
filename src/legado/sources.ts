@@ -1,5 +1,3 @@
-// Book source list: persistence, import, enable/delete and the WebView URL.
-
 import { Storage } from "nsh";
 import { fromBase64 } from "../text";
 import {
@@ -67,7 +65,6 @@ function decodePayload(raw: string): string {
     try {
       text = decodeURIComponent(match[1]);
     } catch {
-      // keep original
     }
   }
   if (text.startsWith("{") || text.startsWith("[")) return text;
@@ -76,7 +73,6 @@ function decodePayload(raw: string): string {
     const decoded = new TextDecoder("utf-8").decode(bytes).trim();
     if (decoded.startsWith("{") || decoded.startsWith("[")) return decoded;
   } catch {
-    // not base64
   }
   return raw;
 }
@@ -257,7 +253,6 @@ function parseCategories(raw: unknown): ExploreCategory[] {
         value = JSON.parse(text);
       } catch {
         try {
-          // Legado sources often leave a trailing comma before `]`.
           value = JSON.parse(text.replace(/,\s*([\]}])/g, "$1"));
         } catch {
           value = text;
@@ -268,7 +263,6 @@ function parseCategories(raw: unknown): ExploreCategory[] {
     }
   }
   if (typeof value === "string") {
-    // Legado text form: one line per category, `title::url` (URL options may follow).
     const entries: ExploreCategory[] = [];
     for (const rawLine of value.split(/\r?\n/)) {
       const line = rawLine.trim();
@@ -326,7 +320,6 @@ export function sourceVariableOf(source: BookSourceEntry): string {
     if (typeof value === "string") return value;
     if (value && typeof value === "object") return JSON.stringify(value);
   } catch {
-    // ignore malformed JSON
   }
   return "";
 }
@@ -336,7 +329,6 @@ export interface SourceSessionSupport {
   cookie: boolean;
 }
 
-/** Whether this source actually has a variable or cookie jar worth editing. */
 export function sourceSessionSupport(source: BookSourceEntry): SourceSessionSupport {
   let parsed: Record<string, unknown> = {};
   try {
@@ -345,7 +337,6 @@ export function sourceSessionSupport(source: BookSourceEntry): SourceSessionSupp
       parsed = value as Record<string, unknown>;
     }
   } catch {
-    // fall back to scanning the raw JSON
   }
   const raw = source.json;
   const variableValue = parsed.variable;
@@ -376,12 +367,10 @@ export function sourceVariableHint(source: BookSourceEntry): string {
     const parsed = JSON.parse(source.json) as Record<string, unknown>;
     if (typeof parsed.variableComment === "string") return parsed.variableComment.trim();
   } catch {
-    // ignore
   }
   return "";
 }
 
-/** Writes the source `variable` field and seeds the engine's stored variable. */
 export async function seedSourceVariable(source: BookSourceEntry): Promise<void> {
   const value = sourceVariableOf(source);
   if (!engineAvailable() || value === "") return;
@@ -395,7 +384,6 @@ export async function seedSourceVariable(source: BookSourceEntry): Promise<void>
       source.url,
     );
   } catch {
-    // The source still works without its initial variable; it will be retried on edit.
   }
 }
 
@@ -416,7 +404,6 @@ export async function saveSourceSession(
       updatedJson = JSON.stringify(parsed);
       updated = { ...source, json: updatedJson };
     } catch {
-      // keep the original JSON when it cannot be parsed
     }
   }
   if (engineAvailable()) {
@@ -429,7 +416,6 @@ export async function saveSourceSession(
           updated.url,
         );
       } catch {
-        // saving the field still lets a later call try again
       }
     }
     if (cookie !== null) {
@@ -451,36 +437,6 @@ export async function saveSourceSession(
   return next;
 }
 
-/** The source's own search page, with the query filled into its searchUrl. */
-export function searchUrlFor(source: BookSourceEntry, query: string): string {
-  let template = "";
-  try {
-    const parsed = JSON.parse(source.json) as { searchUrl?: unknown };
-    if (typeof parsed.searchUrl === "string") template = parsed.searchUrl.trim();
-  } catch {
-    // fall back to the source's home URL
-  }
-  const key = encodeURIComponent(query.trim());
-  if (!template) return source.url;
-  const filled = template
-    .replace(/\{\{\s*key\s*\}\}/g, key)
-    .replace(/\{\{\s*page\s*\}\}/g, "1")
-    .replace(/\{key\}/g, key)
-    .replace(/\{page\}/g, "1");
-  if (/^https?:\/\//i.test(filled)) return filled;
-  if (filled.startsWith("/")) {
-    try {
-      const base = new URL(source.url);
-      const [path, search] = filled.split("?", 2);
-      return `${base.origin}${path}${search ? `?${search}` : ""}`;
-    } catch {
-      return filled;
-    }
-  }
-  return /^[a-z][a-z0-9+.-]*:/i.test(filled) ? filled : source.url;
-}
-
-/** `bookSourceType`: 0 text, 2 comic, 3 file/download-only. */
 export function sourceTypeOf(source: BookSourceEntry): number {
   try {
     const parsed = JSON.parse(source.json) as { bookSourceType?: unknown };
@@ -491,7 +447,6 @@ export function sourceTypeOf(source: BookSourceEntry): number {
   }
 }
 
-/** A browser URL for the source's login flow, or null when it has none. */
 export function sourceLoginUrl(source: BookSourceEntry): string | null {
   try {
     const parsed = JSON.parse(source.json) as Record<string, unknown>;
@@ -512,7 +467,6 @@ export function sourceLoginUrl(source: BookSourceEntry): string | null {
   }
 }
 
-/** Legado `downloadUrls`: one `名称::URL` pair per line. */
 export function parseDownloadOptions(raw: unknown): SourceDownloadOption[] {
   if (typeof raw !== "string") return [];
   const options: SourceDownloadOption[] = [];

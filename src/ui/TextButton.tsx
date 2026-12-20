@@ -1,5 +1,3 @@
-// A small text button for inline controls over reading content.
-
 import { Text, View, type ColorValue } from "nsh";
 import { SOFT_CONTROL_SURFACE } from "../theme";
 import { glassSurface, isApple } from "./surface";

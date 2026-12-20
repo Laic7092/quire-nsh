@@ -1,10 +1,9 @@
 import { expect, open, test, type StubRequest, type StubResponse } from "nsh/test";
-import { packBook, sha256Hex } from "./src/sync";
-import { DEFAULT_SETTINGS } from "./src/types";
+import { packBook, sha256Hex } from "../src/sync";
+import { DEFAULT_SETTINGS } from "../src/types";
 
 const PREFIX = "/dav/quire-nsh/";
 
-/** A flat WebDAV folder driven by GET/PUT/DELETE only. */
 function fakeDav(files: Map<string, string>, folders: Set<string>) {
   return (request: StubRequest): StubResponse => {
     const url = new URL(request.url);
@@ -83,7 +82,7 @@ function syncStorage(): Record<string, string> {
 test("syncs a local shelf to WebDAV and is a no-op on the second pass", async () => {
   const files = new Map<string, string>();
   const folders = new Set<string>([""]);
-  const app = await open("./App.tsx", {
+  const app = await open("../App.tsx", {
     platform: "linux",
     storage: syncStorage(),
     network: {
@@ -119,7 +118,6 @@ test("syncs a local shelf to WebDAV and is a no-op on the second pass", async ()
   const storedSync = JSON.parse(app.storage()["quire.sync"] ?? "{}") as { lastSync?: number };
   expect(storedSync.lastSync).toBeGreaterThan(0);
 
-  // Back up one book by hand from the shelf menu.
   await app.press("id:sync-back");
   await app.waitFor("id:library");
   expect(app.accessibility("id:book-state-seed1")?.label).toBe("仅本机");
@@ -135,7 +133,6 @@ test("syncs a local shelf to WebDAV and is a no-op on the second pass", async ()
   expect(backedUp[0].hash?.length).toBe(64);
   expect(backedUp[0].cloud).toBe(true);
 
-  // The next sync writes the cloud flag into the catalog.
   await app.press("id:sync-open");
   await app.waitFor("id:sync-page");
   await app.press("id:sync-now");
@@ -146,7 +143,6 @@ test("syncs a local shelf to WebDAV and is a no-op on the second pass", async ()
   expect(synced.shelf[0].hash?.length).toBe(64);
   expect(synced.shelf[0].cloud).toBe(true);
 
-  // Release the local copy, keep progress, then download it again on open.
   await app.press("id:sync-back");
   await app.waitFor("id:library");
   await app.rightClick("id:book-seed1");
@@ -212,7 +208,7 @@ test("adds a cloud book and downloads it when opened", async () => {
     ],
   ]);
   const folders = new Set([""]);
-  const app = await open("./App.tsx", {
+  const app = await open("../App.tsx", {
     platform: "linux",
     storage: {
       "quire.sync": JSON.stringify({
@@ -260,7 +256,7 @@ test("adds a cloud book and downloads it when opened", async () => {
 test("explains a missing cloud folder when the server refuses PUT", async () => {
   const files = new Map<string, string>();
   const folders = new Set<string>();
-  const app = await open("./App.tsx", {
+  const app = await open("../App.tsx", {
     platform: "linux",
     storage: syncStorage(),
     network: {

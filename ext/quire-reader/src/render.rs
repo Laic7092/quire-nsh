@@ -1,12 +1,3 @@
-//! Rendering native layout JSON directly with NSH text/image primitives.
-//! Pages are clipped views of the chapter's continuous flow; inline spans
-//! keep their computed styles, links, images, ruby and highlights.
-//!
-//! Layout colors carry theme sentinels (`quire:foreground`, `quire:accent`),
-//! so a theme change only redraws the visible primitives and never invalidates
-//! measured layout. Annotations are applied here too, by splitting the
-//! already-measured inline runs at render time.
-
 use nsh_core::EllipsizeMode;
 use nsh_core::LineHeight;
 use nsh_core::prelude::*;
@@ -502,8 +493,6 @@ fn block_indent(style: &Value, width: f64) -> f64 {
     (px_value + pct * width).max(0.0)
 }
 
-/// Builds one block of text exactly as it will be drawn. Measurement passes
-/// and pages use this same builder, so native line boxes always match.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_text_block(
     style: &Value,
@@ -621,8 +610,6 @@ impl PrimitiveIndex {
         if self.entries.is_empty() || end <= start {
             return Vec::new();
         }
-        // Entries with y < end are candidates; a prefix maximum lets us skip
-        // everything whose bottom is already above the range.
         let hi = self.entries.partition_point(|entry| entry.y < end);
         if hi == 0 {
             return Vec::new();
@@ -635,16 +622,11 @@ impl PrimitiveIndex {
             .filter(|entry| entry.bottom > start)
             .map(|entry| entry.index)
             .collect();
-        // Preserve the layout's array order so section/box stacking stays the
-        // same as a full scan.
         out.sort_unstable();
         out
     }
 }
 
-/// A per-chapter bundle of y-indexed primitive lists. Built once when a
-/// chapter's layout is installed, so page turns and scroll frames never scan
-/// the whole chapter again.
 #[derive(Clone, Default, PartialEq)]
 pub struct RenderIndex {
     boxes: PrimitiveIndex,

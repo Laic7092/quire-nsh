@@ -1,6 +1,3 @@
-//! Pure-Rust paged reading surface: chapter layout, page plans, input and
-//! native page rendering all stay in Rust.
-
 use crate::chapter::{
     chapter_title, ensure_chapter_loaded, parse_chapter_update, typography_key, ChapterStore,
     EnsureOutcome,
@@ -17,49 +14,29 @@ use std::rc::Rc;
 
 #[derive(Clone, PartialEq, Props)]
 pub struct PagedViewProps {
-    /// Book title.
     pub title: Prop<SharedString>,
-    /// Chapters metadata JSON.
     pub chapters_json: Prop<SharedString>,
-    /// Incrementally delivered chapter HTML: `{ seq, chapter, html }`.
     pub chapter_update_json: Prop<SharedString>,
-    /// Book format: txt or epub.
     pub format: Prop<SharedString>,
-    /// Reader settings JSON.
     pub settings_json: Prop<SharedString>,
-    /// Reader palette JSON.
     pub palette_json: Prop<SharedString>,
-    /// Annotations JSON.
     pub annotations_json: Prop<SharedString>,
-    /// Latest jump request JSON.
     pub jump_json: Prop<SharedString>,
-    /// Font registration revision.
     pub font_revision: Prop<u32>,
-    /// Latest surface tap request `{ seq, x }` JSON.
     pub tap_json: Prop<SharedString>,
 }
 
 #[derive(Event)]
 pub enum PagedEvent {
-    /// Reading position changed.
     Position { chapter: u32, fraction: f64 },
-    /// A chapter's text is needed.
     NeedChapter { chapter: u32 },
-    /// A link was tapped.
     Link { chapter: u32, url: SharedString },
-    /// A link was long pressed.
     LinkLongPress { chapter: u32, url: SharedString },
-    /// An image was tapped.
     Image { src: SharedString, alt: SharedString },
-    /// Text selection changed.
     Selection { chapter: u32, text: SharedString, start: f64 },
-    /// Highlight action.
     Highlight { chapter: u32 },
-    /// Note action.
     Note { chapter: u32 },
-    /// A page turned.
     Turn,
-    /// The middle of the page was tapped.
     Chrome,
 }
 
@@ -185,15 +162,12 @@ fn chapter_page_entry(
 
 fn page_fraction(chapter: u32, chapter_count: u32, page_index: usize, page_count: usize) -> f64 {
     if page_count <= 1 {
-        // A one-page chapter has no internal page range; only the final
-        // chapter is complete on its sole page.
         if chapter + 1 >= chapter_count { 1.0 } else { 0.0 }
     } else {
         page_index as f64 / (page_count - 1) as f64
     }
 }
 
-/// Native paged reading surface.
 #[component]
 pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoElement {
     let entries = signal::<Vec<PageEntry>>(Vec::new());
@@ -220,8 +194,6 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
         suppress_until: 0.0,
     }));
 
-    // The TSX shell seeds the opening place through the jump request too;
-    // there is no continuously changing start-place prop on the native view.
     let jump: Value = serde_json::from_str(&props.jump_json.get_untracked()).unwrap_or(Value::Null);
     {
         let mut st = state.borrow_mut();
@@ -350,8 +322,6 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
         }
     });
 
-    // Layout tracking. The memo only changes when typography geometry changes,
-    // so changing theme or turning animation does not rebuild the pages.
     {
         let props = props.clone();
         let st = state.clone();
@@ -376,7 +346,6 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
         });
         effect(move || {
             let _ = layout_key.get();
-            // A typography change keeps the currently visible page's place.
             if let Some(entry) = entries.get_untracked().get(index.get_untracked()).cloned() {
                 let chapter_count = serde_json::from_str::<Value>(&props.chapters_json.get_untracked())
                     .ok()
@@ -396,7 +365,6 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
             rebuild();
         });
     }
-    // Image sizes arriving only invalidate the chapters that reference them.
     {
         let rebuild = rebuild.clone();
         effect(move || {
@@ -404,7 +372,6 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
             rebuild();
         });
     }
-    // Incremental chapter delivery from the TSX shell.
     {
         let props = props.clone();
         let store = store.clone();
@@ -418,8 +385,6 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
             }
         });
     }
-    // Chapter metadata is static during one reading session, but the first
-    // delivery still needs a rebuild when it lands after mount.
     {
         let props = props.clone();
         let rebuild = rebuild.clone();
@@ -428,7 +393,6 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
             rebuild();
         });
     }
-    // Native measurement progress wakes layout again.
     {
         let rebuild = rebuild.clone();
         let measure = measure.clone();
@@ -437,7 +401,6 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
             rebuild();
         });
     }
-    // Jump requests.
     {
         let props = props.clone();
         let st = state.clone();
@@ -570,8 +533,6 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
         dir: 0,
     }));
 
-    // Rapid taps settle the running animation to its target first so every
-    // tap commits exactly one page.
     let settle: Rc<dyn Fn()> = Rc::new({
         let anim = anim.clone();
         let turn = turn.clone();
@@ -670,9 +631,6 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
         }
     });
 
-    // Taps on the outer quarters turn a page with the same 200 ms animation
-    // as a swipe; rapid taps settle the running animation to its target first
-    // so every tap advances exactly one page.
     {
         let props = props.clone();
         let building = building;
@@ -1107,8 +1065,6 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                 })),
         );
     root = root.child(measure.measure_layer());
-    // On iOS the left edge belongs to the stack's swipe-back gesture; leave
-    // it out of the page pan so the swipe still pops the reader.
     if os() == Os::Ios {
         root = root.child(
             view()
@@ -1122,4 +1078,3 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
     }
     root
 }
-

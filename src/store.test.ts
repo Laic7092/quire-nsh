@@ -50,14 +50,12 @@ test("stores raw source and applies the chapter pipeline on load", async () => {
   expect(book?.chapters[0].src).toBe("OEBPS/text/a.xhtml");
   expect(book?.images[IMAGE_KEY]).toEqual({ mime: "image/png", width: 60, height: 120 });
 
-  // The stored source stays untouched: scripts, styles and original links remain.
   const raw = await readRawChapter("split1", 0);
   expect(raw).toContain("<script>");
   expect(raw).toContain("<style>");
   expect(raw).toContain('src="../images/a.png"');
   expect(await Storage.getItem("quire.book.split1.ch.0")).toBe(raw);
 
-  // Loading applies the presentation policy from raw source plus metadata.
   const first = await loadChapter("split1", 0);
   expect(first).toContain("<p>一</p>");
   expect(first).toContain("data:image/png;base64,");
@@ -70,12 +68,10 @@ test("stores raw source and applies the chapter pipeline on load", async () => {
   expect(img).toContain('height="120"');
   expect(img).toContain('alt=""');
 
-  // The image is written once, shared by both chapters.
   const image = await Storage.getItem(`quire.book.split1.img.${IMAGE_KEY}`);
   expect(image?.startsWith("data:image/png;base64,")).toBe(true);
   expect(await loadCover("split1")).toBe("data:image/png;base64,AQIDBA==");
 
-  // Opening needs only the meta: removing a chapter keeps the book openable.
   await Storage.removeItem("quire.book.split1.ch.1");
   expect((await loadBook("split1"))?.chapters.length).toBe(2);
   expect(await loadChapter("split1", 1)).toBe("");

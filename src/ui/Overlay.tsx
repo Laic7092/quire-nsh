@@ -1,6 +1,3 @@
-// Shared modal shells for the two cases a page sheet doesn't cover:
-// a small centered status card and a full-screen viewer.
-
 import { token, type ColorValue, type JSX } from "nsh";
 import { Dialog } from "nsh/base";
 

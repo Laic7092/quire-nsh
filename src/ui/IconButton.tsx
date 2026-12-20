@@ -1,6 +1,3 @@
-// The app's one round icon button: same size, press target, tone and
-// accessibility on every screen.
-
 import { Image, token, View, type ColorValue, type ImageAsset, type ViewStyle } from "nsh";
 import { glassSurface, isApple } from "./surface";
 

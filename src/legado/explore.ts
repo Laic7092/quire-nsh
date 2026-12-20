@@ -1,5 +1,3 @@
-// Discover-page categories and their books, via the Legado engine.
-
 import { exploreSourcePage } from "./engine";
 import { sourceExploreCategories } from "./sources";
 import type {

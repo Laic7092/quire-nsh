@@ -1,23 +1,12 @@
-// A ZIP reader for the entries of an EPUB: the central directory, local
-// headers and stored or deflated entries. ZIP64 and encrypted archives are
-// not supported (EPUB does not use them).
-
 import { inflateRaw } from "./inflate";
 
-/** Decompresses a raw DEFLATE stream. */
 export type Inflate = (data: Uint8Array) => Promise<Uint8Array>;
 
 let platform: Inflate | null = null;
 
-/**
- * The platform's DEFLATE: native `zlib` on the native hosts, the browser's
- * `DecompressionStream` on the web, and the TypeScript decoder as the last
- * resort. Both platform paths are one to two orders of magnitude faster.
- */
 export async function loadInflate(): Promise<Inflate> {
   if (platform) return platform;
   try {
-    // a variable, so bundlers leave the import to the platform
     const specifier = "zlib";
     const zlib: any = await import(specifier);
     if (typeof zlib.inflateRawSync === "function") {
@@ -26,7 +15,6 @@ export async function loadInflate(): Promise<Inflate> {
       return platform;
     }
   } catch {
-    // no zlib here: the web may have DecompressionStream
   }
 
   const Stream = (globalThis as { DecompressionStream?: new (format: string) => unknown })
@@ -114,7 +102,6 @@ export class ZipFile {
     return bytes ? utf8.decode(bytes) : null;
   }
 
-  /** The entry for `name`, exact first, then by decoded path and case-insensitive name. */
   find(name: string): ZipEntry | null {
     const clean = name.replace(/^\.?\//, "");
     const exact = this.entries.get(clean) ?? this.entries.get(name);
@@ -124,7 +111,6 @@ export class ZipFile {
     try {
       decoded = decodeURIComponent(clean);
     } catch {
-      // keep it as it is
     }
     const byDecoded = this.entries.get(decoded);
     if (byDecoded) return byDecoded;
@@ -152,9 +138,6 @@ export class ZipFile {
       throw new Error("暂不支持 ZIP64 格式的 EPUB");
     }
 
-    // Some files were saved with bytes prepended (a multipart form wrapper,
-    // for instance): the central directory and local headers have no prefix
-    // in their offsets, so shift every offset by where the directory really is.
     let p = cdOffset;
     let delta = 0;
     const expected = eocd - cdSize;

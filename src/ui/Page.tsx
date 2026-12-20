@@ -1,6 +1,3 @@
-// One page skeleton: the native NavPage on iOS/Android and one shared
-// desktop header, so every screen has the same title, actions and spacing.
-
 import {
   Text,
   token,
@@ -29,13 +26,10 @@ export function Page(props: {
   headerVisible?: boolean;
   animation?: ScreenAnimation;
   iosHeaderItems?: HeaderItem[];
-  /** The same actions on Android and as the iOS fallback; also shown on the desktop header. */
   actions?: JSX.Element;
-  /** Desktop header left side. */
   desktopSubtitle?: Accessor<string> | string;
   desktopTitle?: string;
   desktopBack?: DesktopBack;
-  /** Set false for pages that draw their own immersive chrome. */
   desktopHeader?: boolean | JSX.Element;
   style?: ViewStyle;
   onDismiss?: () => void;

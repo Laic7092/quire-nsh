@@ -1,5 +1,3 @@
-// The reading palette of each theme, and the colors the shelf gives a cover.
-
 import type { ReaderTheme } from "./types";
 
 export interface Palette {
@@ -71,19 +69,15 @@ const COVER_COLORS = [
   "#7a5c4f",
 ];
 
-/** A stable color for a book without a cover of its own. */
 export function coverColor(title: string): string {
   let hash = 0;
   for (let i = 0; i < title.length; i++) hash = (hash * 31 + title.charCodeAt(i)) | 0;
   return COVER_COLORS[Math.abs(hash) % COVER_COLORS.length];
 }
 
-/** Neutral fill behind small controls on reading surfaces. */
 export const SOFT_CONTROL_SURFACE = "rgba(127, 127, 127, 0.12)";
 
-/** Paper-style title on a generated cover and its lift off the shelf. */
 export const COVER_TITLE_COLOR = "#f4efe6";
-/** The shelf's covers lift off the page: a tight contact shadow plus a softer cast shadow. */
 export const COVER_SHADOW = [
   { x: 0, y: 1, blur: 2, color: "#00000024" },
   { x: 0, y: 4, blur: 10, color: "#00000030" },

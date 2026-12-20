@@ -1,6 +1,3 @@
-// Bytes to text and back: encodings a Chinese novel comes in (UTF-8, UTF-16,
-// GBK/GB18030) and the small HTML helpers the book importers need.
-
 import { GBK_TABLE } from "./gbk-table";
 
 export interface DecodedText {
@@ -8,7 +5,6 @@ export interface DecodedText {
   encoding: string;
 }
 
-/** Decodes a text file, guessing its encoding from its BOM and its bytes. */
 export function decodeBytes(bytes: Uint8Array): DecodedText {
   if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
     return { text: new TextDecoder("utf-8").decode(bytes.subarray(3)), encoding: "utf-8" };
@@ -21,7 +17,6 @@ export function decodeBytes(bytes: Uint8Array): DecodedText {
     try {
       return { text: new TextDecoder("utf-16be").decode(body), encoding: "utf-16be" };
     } catch {
-      // a platform without big-endian UTF-16: swap the pairs
       const swapped = new Uint8Array(body.length);
       for (let i = 0; i + 1 < body.length; i += 2) {
         swapped[i] = body[i + 1];
@@ -34,19 +29,16 @@ export function decodeBytes(bytes: Uint8Array): DecodedText {
   try {
     return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes), encoding: "utf-8" };
   } catch {
-    // not UTF-8: a Chinese book is most likely GBK
   }
 
   try {
     return { text: new TextDecoder("gb18030").decode(bytes), encoding: "gb18030" };
   } catch {
-    // the platform's decoders do not know GBK
   }
 
   return { text: decodeGbk(bytes), encoding: "gbk" };
 }
 
-/** Decodes GBK (CP936) without the platform's help, from a packed table. */
 export function decodeGbk(bytes: Uint8Array): string {
   let out = "";
   let i = 0;
@@ -111,11 +103,6 @@ export function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
-export function escapeAttr(text: string): string {
-  return escapeHtml(text).replace(/'/g, "&#39;");
-}
-
-/** The text of a fragment of HTML or XML, tags gone and entities decoded. */
 export function htmlToText(html: string): string {
   return decodeEntities(
     html
@@ -128,14 +115,12 @@ export function htmlToText(html: string): string {
     .trim();
 }
 
-/** One-line preview text from HTML, including twice-escaped markup. */
 export function htmlSummary(html: string): string {
   let text = htmlToText(html);
   if (/<\/?[a-z][^>]*>/i.test(text)) text = htmlToText(text);
   return text.replace(/\s+/g, " ").trim();
 }
 
-/** Base64, with the runtime's own encoder where it has one. */
 export function toBase64(bytes: Uint8Array): string {
   const BufferCtor = (globalThis as {
     Buffer?: { from(bytes: Uint8Array): { toString(encoding: string): string } };
@@ -148,7 +133,6 @@ export function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/** Base64 back to bytes, with the runtime's own decoder where it has one. */
 export function fromBase64(text: string): Uint8Array {
   const BufferCtor = (globalThis as {
     Buffer?: {
@@ -162,7 +146,6 @@ export function fromBase64(text: string): Uint8Array {
   return out;
 }
 
-/** Reads an attribute out of a tag's text (`<a href="x">`). */
 export function attr(tag: string, name: string): string | null {
   const match = tag.match(
     new RegExp(`(?:^|[\\s/])${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i"),
@@ -171,7 +154,6 @@ export function attr(tag: string, name: string): string | null {
   return decodeEntities(match[1] ?? match[2] ?? "");
 }
 
-/** Decodes a percent-encoded path or anchor without failing on bad input. */
 export function decodeComponent(value: string): string {
   try {
     return decodeURIComponent(value);
@@ -180,7 +162,6 @@ export function decodeComponent(value: string): string {
   }
 }
 
-/** Resolves a link target against `baseFile`, keeping its `#fragment`. */
 export function resolveHref(baseFile: string, href: string): string {
   const hash = href.indexOf("#");
   const before = hash >= 0 ? href.slice(0, hash) : href;
@@ -190,14 +171,12 @@ export function resolveHref(baseFile: string, href: string): string {
   return path + fragment;
 }
 
-/** Resolves `href` against the path of `baseFile` (both inside the archive). */
 export function resolvePath(baseFile: string, href: string): string {
   const clean = href.split("#")[0].split("?")[0];
   let decoded = clean;
   try {
     decoded = decodeURIComponent(clean);
   } catch {
-    // keep it as it is
   }
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(decoded) || decoded.startsWith("//")) return decoded;
 
@@ -209,9 +188,4 @@ export function resolvePath(baseFile: string, href: string): string {
     else parts.push(part);
   }
   return parts.filter((part) => part.length > 0).join("/");
-}
-
-export function baseName(name: string): string {
-  const file = name.split("/").pop() ?? name;
-  return file.replace(/\.[^.]+$/, "");
 }

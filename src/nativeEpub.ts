@@ -1,7 +1,3 @@
-// Native streaming EPUB import: metadata first, chapters/CSS/fonts written one
-// at a time, image dimensions measured from their ZIP streams, and image bytes
-// extracted lazily when a chapter first needs them.
-
 import { QuireEpub } from "quire-epub";
 import { attr, htmlToText, resolvePath } from "./text";
 import { stripChapterHead } from "./chapterPipeline";
@@ -13,14 +9,12 @@ import {
   firstHeading,
   fontKey,
   fontMimeOf,
-  mediaMatchesDefault,
   mimeOf,
   parseFontFaces,
   readCss,
   readEpubPackage,
   stripFragment,
   type EpubArchive,
-  type TocPair,
 } from "./epub";
 import type { BookFormat, TocEntry } from "./types";
 
@@ -29,7 +23,6 @@ export interface NativeEpubImage {
   mime: string;
   width?: number;
   height?: number;
-  /** Entry path inside the original EPUB, for lazy extraction. */
   path: string;
 }
 
@@ -90,7 +83,6 @@ class NativeArchive implements EpubArchive {
     try {
       decoded = decodeURIComponent(clean);
     } catch {
-      // keep as is
     }
     const byDecoded = this.exact.get(decoded);
     if (byDecoded) return byDecoded;
@@ -188,7 +180,6 @@ async function collectCss(
   sheets.push(css);
 }
 
-/** Imports an EPUB at `sourcePath` into `bookDir` without loading all assets. */
 export async function importEpubFiles(
   sourcePath: string,
   bookDir: string,
@@ -233,7 +224,6 @@ export async function importEpubFiles(
           imagePaths.set(selectedCover.path, key);
           cover = { key, mime };
         } catch {
-          // Missing cover bytes should not prevent importing the book.
         }
       }
     }
@@ -351,7 +341,6 @@ export async function importEpubFiles(
   }
 }
 
-/** Extracts only the requested image entries from the stored source EPUB. */
 export async function extractEpubImages(
   sourcePath: string,
   imageDir: string,

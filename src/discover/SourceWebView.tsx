@@ -81,7 +81,6 @@ export function SourceWebView(props: {
           try {
             webRef.load({ src: current.url, headers: current.headers });
           } catch {
-            // the initial src load is still a usable fallback
           }
         }
       }, 0);
@@ -105,7 +104,6 @@ export function SourceWebView(props: {
         try {
           await webRef.evaluate(page.webJs, { timeout: 5000 });
         } catch {
-          // a broken webJs must not prevent capturing the page
         }
       }
       try {
@@ -126,7 +124,6 @@ export function SourceWebView(props: {
           if (typeof record.cookie === "string") capture.cookie = record.cookie;
         }
       } catch {
-        // keep the navigation state captured from onLoad
       }
     }
     finishing.set(false);

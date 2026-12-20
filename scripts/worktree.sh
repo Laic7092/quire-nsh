@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Creates an isolated git worktree next to this repository and pre-seeds the
-# ignored build caches (.nsh/ and target/) so nsh does not rebuild the Rust
-# test runner and dependencies from scratch.
 
 set -euo pipefail
 
@@ -24,9 +21,14 @@ usage() {
 USAGE
 }
 
-if [[ $# -lt 1 || $# -gt 2 || "$1" == "-h" || "$1" == "--help" ]]; then
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   usage
   exit 0
+fi
+
+if [[ $# -lt 1 || $# -gt 2 ]]; then
+  usage >&2
+  exit 2
 fi
 
 branch="$1"
@@ -42,7 +44,7 @@ if [[ -e "$dest" ]]; then
 fi
 
 if git show-ref --verify --quiet "refs/heads/$branch"; then
-  if git worktree list --porcelain | grep -qx "branch refs/heads/$branch"; then
+  if git worktree list --porcelain | grep -Fxq "branch refs/heads/$branch"; then
     echo "错误：分支 $branch 已经被另一个 worktree 检出了" >&2
     exit 1
   fi

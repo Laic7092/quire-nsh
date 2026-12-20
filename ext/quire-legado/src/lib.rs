@@ -1,9 +1,3 @@
-//! Legado (阅读 3.0) book-source engine, as an nshm for Quire.
-//!
-//! Links the prebuilt legado-engine release static library. The C ABI owns the
-//! rules, JavaScript, HTTP, cookies and variables; this crate forwards JSON
-//! strings and runs calls off the engine thread.
-
 use nsh_core::prelude::*;
 
 #[native_module("quire-legado")]
@@ -259,8 +253,6 @@ mod imp {
         }
         config.insert("userNs".into(), serde_json::Value::String("quire".into()));
         config.insert("timeoutSecs".into(), serde_json::Value::from(30));
-        // Books sources talk to sites directly, like Legado on Android. Following
-        // a stale desktop HTTP_PROXY env var made source requests hang forever.
         config.insert("direct".into(), serde_json::Value::Bool(true));
         let config = CString::new(serde_json::Value::Object(config).to_string())
             .map_err(|_| "bad config".to_string())?;
@@ -303,8 +295,6 @@ mod imp {
     }
 
     unsafe fn take_answer(engine: *mut LegadoEngine, answer: *mut c_char) -> Result<String, String> {
-        // Browser requests are thread-local: drain them while still on the
-        // worker thread that ran the engine call.
         let browser_json = unsafe { take_owned(legado_take_browser_requests()) };
         let browser_requests: serde_json::Value =
             serde_json::from_str(&browser_json).unwrap_or_else(|_| serde_json::Value::Array(Vec::new()));

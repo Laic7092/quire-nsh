@@ -1,6 +1,3 @@
-// A source book's detail page: fixed info, an independently scrolling chapter
-// list, and adding the book to the shelf.
-
 import { effect, List, safeAreaInsets, signal, Text, token, View, type Accessor } from "nsh";
 import { readFile, unlink } from "fs/promises";
 import checkIcon from "../icons/check.svg";

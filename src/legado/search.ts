@@ -1,5 +1,3 @@
-// Searching across enabled sources and loading a book's detail and contents.
-
 import {
   cancelEngine,
   fetchChapterText,
@@ -34,7 +32,6 @@ export function normalizeSearchText(text: string): string {
   return text.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
-/** 0 = exact book name, 1 = exact author, 2 = partial name, 3 = partial author, 4 = other. */
 export function searchHitScore(hit: Pick<SourceSearchHit, "name" | "author">, query: string): number {
   const q = normalizeSearchText(query);
   if (!q) return 4;
@@ -47,7 +44,6 @@ export function searchHitScore(hit: Pick<SourceSearchHit, "name" | "author">, qu
   return 4;
 }
 
-/** Exact matches are ranked first, keeping source order for equal scores. */
 export function rankSearchHits(hits: SourceSearchHit[], query: string): SourceSearchHit[] {
   if (!normalizeSearchText(query)) return hits;
   return hits
@@ -135,8 +131,6 @@ export async function fetchSourceDetail(
       chapters = await fetchToc(source.json, engineBook);
     } catch (error) {
       if (downloads.length === 0) throw error;
-      // A source with download links can still be readable after downloading;
-      // do not strand the user on a toc error.
     }
     if (chapters.length === 0 && downloads.length === 0) {
       throw new Error("没有解析到章节或下载链接");
@@ -153,7 +147,6 @@ export async function fetchSourceDetail(
   };
 }
 
-/** Fetches one chapter's text from its source and turns it into reader HTML. */
 export async function fetchOnlineChapterHtml(
   online: OnlineBookRef,
   bookName: string,

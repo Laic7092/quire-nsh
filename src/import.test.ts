@@ -11,7 +11,6 @@ function bytesOf(base64: string): Uint8Array {
   return out;
 }
 
-/** A tiny stored (uncompressed) ZIP, enough for EPUB structure tests. */
 function storedZip(files: Record<string, string>): Uint8Array {
   const encoder = new TextEncoder();
   const chunks: Uint8Array[] = [];
@@ -92,7 +91,6 @@ function epubFiles(kind: "nav" | "ncx"): Record<string, string> {
 }
 
 test("decodes GBK text without the platform knowing it", () => {
-  // "你好，世界" in GBK
   const bytes = new Uint8Array([0xc4, 0xe3, 0xba, 0xc3, 0xa3, 0xac, 0xca, 0xc0, 0xbd, 0xe7]);
   expect(decodeGbk(bytes)).toBe("你好，世界");
   expect(decodeBytes(bytes).text).toBe("你好，世界");
@@ -178,8 +176,6 @@ test("parses an EPUB 3 book", async () => {
   expect(book.format).toBe("epub");
   expect(book.chapters).toHaveLength(2);
   expect(book.chapters[0].title).toBe("第一章 出发");
-  // Import keeps raw source markup and extraction metadata; presentation
-  // transformations happen later in the chapter pipeline.
   expect(book.chapters[0].html).toContain("<script");
   expect(book.chapters[0].html).toContain("<style");
   expect(book.chapters[0].html).toContain('src="../images/dot.png"');

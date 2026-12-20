@@ -1,5 +1,3 @@
-// Test-only helper that lays out a book fixture in the store's on-disk format.
-
 export interface SeedChapter {
   title: string;
   html: string;

@@ -1,7 +1,3 @@
-//! Pure-Rust seamless scrolling view: chapters sit in a native scroll view;
-//! each chapter is laid out once and only the visible primitive chunk is
-//! mounted, so a huge chapter stays virtual without any TSX in the loop.
-
 use crate::chapter::{
     ensure_chapter_loaded, parse_chapter_update, typography_key, ChapterStore, EnsureOutcome,
 };
@@ -17,48 +13,30 @@ use std::rc::Rc;
 const ROW_PADDING_TOP: f64 = 24.0;
 const ROW_PADDING_BOTTOM: f64 = 40.0;
 const DEFAULT_LAYOUT_HEIGHT: f64 = 800.0;
-/// Scroll frames reuse the same rendered chunk until the viewport crosses a
-/// chunk boundary; native scrolling itself never rebuilds the text.
 const RENDER_CHUNK: f64 = 512.0;
 const RENDER_OVERSCAN: f64 = 500.0;
 
 #[derive(Clone, PartialEq, Props)]
 pub struct ScrollViewProps {
-    /// Chapters metadata JSON.
     pub chapters_json: Prop<SharedString>,
-    /// Incrementally delivered chapter HTML: `{ seq, chapter, html }`.
     pub chapter_update_json: Prop<SharedString>,
-    /// Book format: txt or epub.
     pub format: Prop<SharedString>,
-    /// Reader settings JSON.
     pub settings_json: Prop<SharedString>,
-    /// Reader palette JSON.
     pub palette_json: Prop<SharedString>,
-    /// Annotations JSON.
     pub annotations_json: Prop<SharedString>,
-    /// Latest jump request JSON.
     pub jump_json: Prop<SharedString>,
-    /// Font registration revision.
     pub font_revision: Prop<u32>,
 }
 
 #[derive(Event)]
 pub enum ScrollViewEvent {
-    /// Reading position changed.
     Position { chapter: u32, fraction: f64 },
-    /// A chapter's text is needed.
     NeedChapter { chapter: u32 },
-    /// A link was tapped.
     Link { chapter: u32, url: SharedString },
-    /// A link was long pressed.
     LinkLongPress { chapter: u32, url: SharedString },
-    /// An image was tapped.
     Image { src: SharedString, alt: SharedString },
-    /// Text selection changed.
     Selection { chapter: u32, text: SharedString, start: f64 },
-    /// Highlight action.
     Highlight { chapter: u32 },
-    /// Note action.
     Note { chapter: u32 },
 }
 
@@ -89,9 +67,7 @@ struct ScrollState {
     last_chapter: u32,
     last_fraction: f64,
     suppress_until: f64,
-    /// Invalidates pending programmatic scroll retries.
     scroll_seq: u64,
-    /// The target a programmatic scroll is still trying to reach.
     scroll_target: Option<f64>,
 }
 
@@ -115,7 +91,6 @@ fn update_render_window(
     }
 }
 
-/// Native seamless scrolling reading surface.
 #[component]
 pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl IntoElement {
     let rows = signal::<Vec<ScrollRow>>(Vec::new());
@@ -211,8 +186,6 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                 )
             };
             if typo_changed {
-                // A typography change keeps the current chapter at the same
-                // fraction and rebuilds the scroll window around it.
                 let mut s = st.borrow_mut();
                 let focus = s.chapter;
                 s.window_lo = focus;
@@ -277,7 +250,6 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             }
             measure.poll();
             let focus = st.borrow().chapter.min(chapter_count - 1);
-            // Focus's layout must exist before rows can be placed.
             if !store.borrow().layouts.contains_key(&focus) {
                 return;
             }
@@ -300,8 +272,6 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                 if s.window_hi < focus {
                     s.window_hi = focus;
                 }
-                // Keep a previous chapter mounted whenever we land at the
-                // start of a chapter, so an upward swipe can always reach it.
                 let near_top = s.scroll_y <= 32.0 || s.want_prev;
                 if s.window_lo > 0 && (pending_now || near_top) {
                     let prev = s.window_lo - 1;
@@ -320,9 +290,6 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                         prev_missing = Some(prev);
                     }
                 }
-                // Extend ahead until there is at least a screen and some
-                // overscan below the current reading position, so a short
-                // chapter never ends at an unscrollable edge.
                 let mut planned_y = match s.scroll_target {
                     Some(target) => target.max(s.scroll_y),
                     None => s.scroll_y,
@@ -509,10 +476,6 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                     let at_end = list
                         .last()
                         .map_or(true, |r| r.chapter + 1 >= chapter_count);
-                    // Clamp when the whole tail is mounted; otherwise the
-                    // target may still need rows that are loading below, and
-                    // clamping to today's partial height would leave the
-                    // chapter start above the viewport (or below it).
                     let y = if at_end || raw <= max_scroll {
                         raw.min(max_scroll)
                     } else {
@@ -529,17 +492,9 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                     };
                     let _ = seq;
                     update_render_window(render_lo, render_hi, y, viewport_now);
-                    // Send the target in the same commit that mounts the rows.
-                    // If the rows are not measured yet the scroll view reports
-                    // it through `on_scroll`, which chases `scroll_target`
-                    // until it lands (see below). A newer jump or layout bumps
-                    // `scroll_seq`, cancelling any older target.
                     scroller.scroll_to(Point::new(px(0.0), px(y as f32)), false);
                 }
             }
-            // If an earlier jump is still waiting for the rows that give the
-            // target its full height, re-send it after every layout pass until
-            // `on_scroll` reports it landed.
             if let Some(target) = st.borrow().scroll_target {
                 scroller.scroll_to(Point::new(px(0.0), px(target as f32)), false);
             } else {
@@ -550,7 +505,6 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         }
     });
 
-    // Native measurement progress wakes layout once per completed chapter job.
     {
         let rebuild = rebuild.clone();
         let measure = measure.clone();
@@ -560,7 +514,6 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         });
     }
 
-    // Continue filling the viewport after a layout pass extended the window.
     {
         let rebuild = rebuild.clone();
         let tick = rebuild_tick;
@@ -570,8 +523,6 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         });
     }
 
-    // Typography tracking. Theme, animation and annotations are deliberately
-    // absent so they never invalidate measured layout.
     {
         let props = props.clone();
         let rebuild = rebuild.clone();
@@ -599,7 +550,6 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             rebuild();
         });
     }
-    // Image sizes arriving only invalidate the chapters that reference them.
     {
         let rebuild = rebuild.clone();
         effect(move || {
@@ -607,7 +557,6 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             rebuild();
         });
     }
-    // Incremental chapter delivery from the TSX shell.
     {
         let props = props.clone();
         let store = store.clone();
@@ -621,8 +570,6 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             }
         });
     }
-    // Chapter metadata is static during one reading session, but the first
-    // delivery still needs a rebuild when it lands after mount.
     {
         let props = props.clone();
         let rebuild = rebuild.clone();
@@ -632,7 +579,6 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         });
     }
 
-    // Jump requests.
     {
         let props = props.clone();
         let st = state.clone();
@@ -667,7 +613,6 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         });
     }
 
-    // Scroll handler: update place and ask for the next chapter near the end.
     let on_scroll = {
         let st = state.clone();
         let scroller = scroller;
@@ -687,9 +632,6 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             let total: f64 = list.last().map(|r| r.offset + r.height).unwrap_or(0.0);
             let viewport = st.borrow().viewport_h.max(1.0).max(viewport_event);
             update_render_window(render_lo, render_hi, y, viewport);
-            // A programmatic scroll scheduled before the rows committed: once
-            // the scroll view reports enough content, keep chasing the target
-            // until it is actually reached.
             let mut retry: Option<(u64, f64)> = None;
             {
                 let mut s = st.borrow_mut();
@@ -716,19 +658,12 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                 }
             }
             if st.borrow().scroll_target.is_some() {
-                // A jump is still being chased as the rows around it mount.
-                // Keep the physical offset current for culling/layout, but do
-                // not report the half-way position as the reading place.
                 let mut s = st.borrow_mut();
                 s.last_scroll_y = y;
                 s.scroll_y = y;
                 return;
             }
             let center = y + 1.0;
-            // A short final chapter can sit entirely in the last viewport
-            // without ever reaching the top edge. Reading progress at the
-            // bottom belongs to that chapter, and a chapter shorter than the
-            // viewport counts as finished once the bottom is reached.
             let at_bottom = total > viewport + 0.5 && y + viewport + 0.5 >= total;
             let row = if at_bottom {
                 list.last().unwrap()
@@ -863,10 +798,6 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                                 let state = state.clone();
                                 let cx = cx;
                                 move || {
-                                    // This closure only tracks chunk-aligned
-                                    // bounds, not the scroll offset itself:
-                                    // native scrolling within a chunk mounts
-                                    // nothing new.
                                     let abs_lo = render_lo.get();
                                     let abs_hi = render_hi.get();
                                     let content_abs = row.offset + ROW_PADDING_TOP;
@@ -973,7 +904,6 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                                         .child(visible)
                                         .into_element(),
                                 );
-                            // Wrap in selectable view to keep chapter selection.
                             selectable = selectable.child(row_view.into_element());
                             out.push(selectable.into_element());
                         }

@@ -1,6 +1,6 @@
 import { expect, open, test } from "nsh/test";
-import type { BookAnnotation } from "./src/annotations";
-import { bookStorage } from "./src/testStorage";
+import type { BookAnnotation } from "../src/annotations";
+import { bookStorage } from "./testStorage";
 
 function seedStorage(extra: Record<string, string> = {}): Record<string, string> {
   const chapters = [
@@ -39,7 +39,7 @@ function seedStorage(extra: Record<string, string> = {}): Record<string, string>
 }
 
 async function openReader(storage: Record<string, string>, title = "风之书") {
-  const app = await open("./App.tsx", { platform: "linux", storage });
+  const app = await open("../App.tsx", { platform: "linux", storage });
   await app.waitFor("id:library");
   await app.press(`text:${title}`);
   await app.waitFor("id:reader");
@@ -59,7 +59,6 @@ test("adds, lists, jumps to and removes bookmarks", async () => {
   });
   expect(app.texts().join("\n")).toContain("第一章 起风");
 
-  // Jump into another chapter, then a bookmark jumps back to the first.
   await app.press("id:notes-close");
   await app.press("id:reader-toc");
   await app.waitFor("id:toc-list");
@@ -179,7 +178,7 @@ test("virtualizes long scrolling chapters while keeping visible text mounted", a
       mode: "scroll",
     }),
   };
-  const app = await open("./App.tsx", { platform: "linux", storage });
+  const app = await open("../App.tsx", { platform: "linux", storage });
   await app.waitFor("id:library");
   await app.press("text:长书");
   await app.waitFor("id:reader");
@@ -235,15 +234,13 @@ test("paged mode keeps chapter page numbers stable in a long chapter", async () 
       mode: "paged",
     }),
   };
-  const app = await open("./App.tsx", { platform: "linux", width: 390, height: 844, storage });
+  const app = await open("../App.tsx", { platform: "linux", width: 390, height: 844, storage });
   await app.waitFor("id:library");
   await app.press("text:分页长书");
   await app.waitFor("id:reader");
   await app.wait(350);
   const label = app.texts().find((text) => /^\d+ \/ \d+$/.test(text)) ?? "";
   const [page, total] = label.split(" / ").map(Number);
-  // The footer covers the whole chapter from the first page to the last,
-  // not just the segment that happened to load first.
   expect(total).toBeGreaterThan(40);
   expect(page).toBeGreaterThan(20);
   expect(page).toBeLessThan(total);
@@ -296,7 +293,7 @@ test("changing type settings keeps the visible place in a split scroll chapter",
       mode: "scroll",
     }),
   };
-  const app = await open("./App.tsx", { platform: "linux", width: 390, height: 844, storage });
+  const app = await open("../App.tsx", { platform: "linux", width: 390, height: 844, storage });
   await app.waitFor("id:library");
   await app.press("text:滚动长书");
   await app.waitFor("id:reader");
@@ -351,7 +348,7 @@ test("keeps scrolling images in ratio when intrinsic lookup is unavailable", asy
       mode: "scroll",
     }),
   };
-  const app = await open("./App.tsx", { platform: "linux", storage });
+  const app = await open("../App.tsx", { platform: "linux", storage });
   await app.waitFor("id:library");
   await app.press("text:图书");
   await app.waitFor("id:reader");
@@ -411,11 +408,9 @@ function linkStorage(mode: "scroll" | "paged"): Record<string, string> {
 test("long pressing a link opens native-style link actions", async () => {
   const app = await openReader(linkStorage("scroll"), "链接之书");
 
-  // A tap on an external link opens it directly through the system.
   await app.press("text:外部链接 >> nth=1");
   await app.waitUntil(() => app.openedUrls().includes("https://example.com/doc"));
 
-  // External link: copy its URL, then open it through the system.
   await app.longPress("text:外部链接 >> nth=1");
   await app.waitFor("id:link-menu-sheet");
   expect(app.texts().join("\n")).toContain("https://example.com/doc");
@@ -428,7 +423,6 @@ test("long pressing a link opens native-style link actions", async () => {
   await app.press("id:link-menu-open");
   await app.waitUntil(() => app.openedUrls().includes("https://example.com/doc"));
 
-  // Internal chapter link: jump to the target chapter and anchor.
   await app.longPress("text:跨章链接 >> nth=1");
   await app.waitFor("id:link-menu-sheet");
   expect(app.texts().join("\n")).toContain("第二章 落雨");

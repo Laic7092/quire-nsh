@@ -1,6 +1,3 @@
-// Book sources page: cross-source search, book-source discover categories,
-// RSS subscriptions and source management.
-
 import {
   computed,
   effect,
@@ -16,7 +13,6 @@ import {
 } from "nsh";
 import { Input, TextView } from "nsh/base";
 import checkIcon from "./icons/check.svg";
-import closeIcon from "./icons/close.svg";
 import globeIcon from "./icons/globe.svg";
 import plusIcon from "./icons/plus.svg";
 import searchIcon from "./icons/search.svg";
@@ -36,7 +32,6 @@ import {
 } from "./legado/rss";
 import {
   cancelSearch,
-  fetchSourceDetail,
   normalizeSearchText,
   rankSearchHits,
   searchSources,
@@ -74,34 +69,6 @@ function isExactHit(hit: SourceSearchHit, normalizedQuery: string): boolean {
   return (
     normalizeSearchText(hit.name) === normalizedQuery ||
     normalizeSearchText(hit.author) === normalizedQuery
-  );
-}
-
-function ToggleChip(props: {
-  label: string;
-  selected: boolean;
-  onPress: () => void;
-  testID?: string;
-}) {
-  return (
-    <View
-      testID={props.testID}
-      role="button"
-      accessibilityLabel={props.label}
-      onPress={props.onPress}
-      class="rounded-full border px-3 py-1.5 active:opacity-70"
-      style={{
-        borderColor: props.selected ? token("primary") : token("border"),
-        backgroundColor: props.selected ? token("primary") : token("card"),
-      }}
-    >
-      <Text
-        class="text-xs font-medium"
-        style={{ color: props.selected ? token("primary-foreground") : token("foreground") }}
-      >
-        {props.label}
-      </Text>
-    </View>
   );
 }
 
@@ -575,7 +542,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
       />
     </View>
   );
-  // Real UIBarButtonItems on iOS (Liquid Glass on iOS 26).
   const iosHeaderItems = (): HeaderItem[] => [
     {
       key: "discover-manage",

@@ -1,8 +1,3 @@
-// The shelf's persistence: the books' index and reading positions in the
-// app's key-value storage, and a book's content as a small meta file, one
-// file per chapter, and each image once. Opening a book reads its meta and
-// the chapters the reader shows, never all of it.
-
 import { colorScheme, Storage } from "nsh";
 import { exists, mkdir, readFile, readdir, rmdir, unlink, writeFile } from "fs/promises";
 import { QuireEpub } from "quire-epub";
@@ -69,14 +64,12 @@ interface StoredMeta {
   online?: OnlineBookRef;
 }
 
-/** One chapter's derived search text, cached beside a book's content files. */
 export interface StoredSearchChapter {
   version: number;
   plain: string;
   blocks: { id: string; start: number; end: number }[];
 }
 
-/** The books opened this session, by id. */
 const open = new Map<string, BookText>();
 const images = new Map<string, string>();
 
@@ -149,7 +142,6 @@ async function writeInBatches<T>(
   }
 }
 
-/** Writes a parsed book: its meta last, so a half-written one is not opened. */
 export async function saveBook(id: string, content: BookContent): Promise<void> {
   const meta: StoredMeta = {
     title: content.title,
@@ -225,7 +217,6 @@ export async function saveBook(id: string, content: BookContent): Promise<void> 
   }
 }
 
-/** A book's meta: title, TOC, chapter headers, image metadata and fonts. */
 export async function loadBook(id: string): Promise<BookText | null> {
   const cached = open.get(id);
   if (cached) return cached;
@@ -241,7 +232,6 @@ export async function loadBook(id: string): Promise<BookText | null> {
   return book;
 }
 
-/** A book's cover as a data URL, or null when it has none. */
 export async function loadCover(id: string): Promise<string | null> {
   const book = open.get(id) ?? (await loadBook(id));
   if (book?.cover) {
@@ -255,7 +245,6 @@ export async function loadCover(id: string): Promise<string | null> {
     if (url) return url;
   }
   if (book?.online?.coverUrl) return book.online.coverUrl;
-  // A cloud book has no content here yet: its cover came down on its own.
   return (await Storage.getItem(COVER_CACHE_PREFIX + id)) || null;
 }
 
@@ -299,7 +288,6 @@ async function readChapterCss(id: string, index: number): Promise<string | null>
   return Storage.getItem(contentKey(id, `css.${index}`));
 }
 
-/** One chapter's HTML: raw source prepared by the current pipeline, images resolved. */
 export async function loadChapter(id: string, index: number): Promise<string> {
   const book = open.get(id) ?? (await loadBook(id));
   const dir = bookDir(id);
@@ -349,7 +337,6 @@ export async function deleteContent(id: string): Promise<void> {
   await Storage.removeItem("quire.annotations." + id);
 }
 
-/** Removes the book's files from this device, keeping progress and cover. */
 export async function releaseContent(id: string): Promise<void> {
   const cover = await readCoverBytes(id).catch(() => null);
   if (cover) await saveCachedCover(id, cover.mime, cover.bytes);
@@ -409,7 +396,6 @@ function coverOf(value: StoredImage | undefined): BookCover | null {
   return { key: value.key, mime: value.mime };
 }
 
-/** Replaces `quire-img:<key>` with the image's data URL, each image read once. */
 async function resolveImages(
   id: string,
   html: string,
@@ -431,7 +417,6 @@ async function resolveImages(
   return html;
 }
 
-/** A chapter's original HTML, without resolving images or fetching online chapters. */
 export async function readRawChapter(id: string, index: number): Promise<string> {
   const dir = bookDir(id);
   if (dir) {
@@ -446,7 +431,6 @@ function searchCachePath(id: string, index: number): string | null {
   return dir ? `${dir}/search/${index}.json` : null;
 }
 
-/** Reads a chapter's derived search cache from the book's data directory. */
 export async function loadSearchCache(
   id: string,
   index: number,
@@ -478,7 +462,6 @@ export async function loadSearchCache(
   }
 }
 
-/** Saves a chapter's derived search cache; failure is harmless. */
 export async function saveSearchCache(
   id: string,
   index: number,
@@ -490,12 +473,9 @@ export async function saveSearchCache(
     await mkdir(`${bookDir(id)}/search`, { recursive: true });
     await writeFile(path, JSON.stringify(record));
   } catch {
-    // The cache is only an optimization: a full disk or read-only data dir
-    // must never break searching.
   }
 }
 
-/** Extracts missing image files from the stored source EPUB on first use. */
 async function ensureImages(
   id: string,
   keys: Iterable<string>,
@@ -526,7 +506,6 @@ async function readImageBytes(id: string, key: string, _mime: string): Promise<U
       try {
         return await readFile(`${dir}/img/${key}`);
       } catch {
-        // fall back to the key-value copy
       }
     }
   }
@@ -541,7 +520,6 @@ async function readImageBytes(id: string, key: string, _mime: string): Promise<U
   }
 }
 
-/** The whole book as one value, for syncing it as a single content pack. */
 export async function exportBookContent(id: string): Promise<BookContent | null> {
   const book = await loadBook(id);
   if (!book) return null;
@@ -600,7 +578,6 @@ export async function exportBookContent(id: string): Promise<BookContent | null>
   };
 }
 
-/** A local book's cover bytes, for uploading beside the catalog. */
 export async function readCoverBytes(
   id: string,
 ): Promise<{ mime: string; bytes: Uint8Array } | null> {
@@ -610,7 +587,6 @@ export async function readCoverBytes(
     const bytes = await readImageBytes(id, book.cover.key, book.cover.mime);
     if (bytes) return { mime: book.cover.mime, bytes };
   }
-  // A cloud-only book may have a cover edited here, kept only in the cache.
   const cached = await Storage.getItem(COVER_CACHE_PREFIX + id);
   if (cached?.startsWith("data:")) {
     const comma = cached.indexOf(",");
@@ -620,14 +596,12 @@ export async function readCoverBytes(
       try {
         return { mime, bytes: fromBase64(cached.slice(comma + 1)) };
       } catch {
-        // malformed cache
       }
     }
   }
   return null;
 }
 
-/** Keeps a cloud book's cover on this device until its content is downloaded. */
 export async function saveCachedCover(id: string, mime: string, bytes: Uint8Array): Promise<void> {
   await Storage.setItem(COVER_CACHE_PREFIX + id, `data:${mime};base64,${toBase64(bytes)}`);
 }
@@ -635,20 +609,16 @@ export async function saveCachedCover(id: string, mime: string, bytes: Uint8Arra
 export interface BookMetadataEdit {
   title: string;
   author: string;
-  /** New cover bytes, null to remove the cover, absent to keep it. */
   cover?: { mime: string; bytes: Uint8Array } | null;
 }
 
 export interface BookMetadataResult {
   title: string;
   author: string;
-  /** Absent when unchanged, null when removed, otherwise the cover to show. */
   cover?: BookCover | null;
-  /** Updated online reference when editing the cover cleared its remote URL. */
   online?: OnlineBookRef;
 }
 
-/** Updates a book's title, author and cover in both the shelf-facing meta and the content meta. */
 export async function updateBookMetadata(
   id: string,
   edit: BookMetadataEdit,
@@ -731,7 +701,6 @@ export async function updateBookMetadata(
   return result;
 }
 
-/** Reads an embedded font's bytes for registerFont(). */
 export async function loadFontBytes(id: string, key: string): Promise<Uint8Array | null> {
   const book = open.get(id) ?? (await loadBook(id));
   const font = book?.fonts?.find((item) => item.key === key);
@@ -741,7 +710,6 @@ export async function loadFontBytes(id: string, key: string): Promise<Uint8Array
     try {
       return await readFile(`${dir}/font/${key}`);
     } catch {
-      // fall back to the key-value copy
     }
   }
   const stored = await Storage.getItem(contentKey(id, `font.${key}`));
@@ -796,8 +764,6 @@ export async function saveShelfView(view: ShelfView): Promise<void> {
 
 export async function loadSettings(): Promise<ReaderSettings> {
   const raw = await Storage.getItem(SETTINGS_KEY);
-  // A phone in dark mode should open a book that belongs to it, not a white
-  // page; the reader keeps the choice from then on.
   if (!raw) {
     return { ...DEFAULT_SETTINGS, theme: colorScheme() === "dark" ? "dark" : "light" };
   }
@@ -881,7 +847,6 @@ function newId(): string {
   return `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 }
 
-/** Stores an online book's metadata and table of contents; chapters load on demand. */
 export async function saveOnlineBook(input: {
   name: string;
   author: string;
@@ -921,7 +886,6 @@ export async function saveOnlineBook(input: {
   };
 }
 
-/** Parses a picked file and stores it, giving back what the shelf shows of it. */
 export class DuplicateBookError extends Error {
   book: BookMeta;
   contentHash: string;
@@ -986,7 +950,6 @@ export async function importBook(
   };
 }
 
-/** Imports a book from a local path, streaming EPUBs through the native archive. */
 export async function importBookPath(
   name: string,
   path: string,
@@ -1064,7 +1027,6 @@ export async function importBookPath(
   return importBook(name, bytes, existingBooks, options);
 }
 
-/** Imports a picked/dropped File, streaming large EPUBs to disk in chunks first. */
 export async function importBookFile(
   name: string,
   file: File,

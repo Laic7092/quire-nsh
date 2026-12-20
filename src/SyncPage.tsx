@@ -1,6 +1,3 @@
-// The sync page: where the cloud sync stands now and what it is doing, with
-// connection details in the same page but below the action.
-
 import { Scroll, signal, Text, token, View, type Accessor } from "nsh";
 import { Switch } from "nsh/base";
 import globeIcon from "./icons/globe.svg";
@@ -153,7 +150,7 @@ export function SyncPage(props: SyncPageProps) {
             <If when={props.problems().length > 0}>
               <Card testID="sync-problems" style={{ padding: 16, gap: 6 }}>
                 <Text class="text-sm font-medium text-foreground">未完成</Text>
-                <Each of={props.problems()} key={(problem, index) => `${index}`}>
+                <Each of={props.problems()} key={(_, index) => `${index}`}>
                   {(problem) => (
                     <Text class="text-xs leading-5 text-muted-foreground">
                       {problemLine(problem())}

@@ -1,5 +1,3 @@
-// Shared shapes of book sources and online books.
-
 export interface BookSourceEntry {
   id: string;
   name: string;
@@ -136,10 +134,4 @@ export interface SourceDetail {
   chapters: EngineChapter[];
   sourceType: number;
   downloads: SourceDownloadOption[];
-}
-
-export interface ImportedSources {
-  objects: { bookSourceName?: unknown; bookSourceUrl?: unknown; bookSourceGroup?: unknown }[];
-  rssSources?: { sourceName?: unknown; sourceUrl?: unknown; sourceGroup?: unknown }[];
-  unknown: number;
 }

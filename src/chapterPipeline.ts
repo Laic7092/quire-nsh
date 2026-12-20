@@ -1,7 +1,3 @@
-// The chapter presentation pipeline: raw stored XHTML plus its extracted CSS
-// becomes the HTML the reader lays out. Strategies live here, never in the
-// stored source markup, so every open applies the current policy.
-
 import { attr, resolvePath, toBase64 } from "./text";
 import { packChapterCss } from "./chaptercss";
 import { imageKey, svgDimensions } from "./imageSize";
@@ -15,7 +11,6 @@ export function stripChapterHead(xhtml: string): string {
     .replace(/<link\b[^>]*\brel\s*=\s*["'][^"']*\bstylesheet\b[^"']*["'][^>]*>/gi, "");
 }
 
-/** Turns inline <svg> drawings into image data URLs the native Image can show. */
 function inlineSvgs(html: string): string {
   if (!/<svg\b/i.test(html)) return html;
   return html.replace(/<svg\b[\s\S]*?<\/svg\s*>/gi, (svg) => {
@@ -75,7 +70,6 @@ function rewriteImages(
   return html.replace(/<img\b[^>]*>/gi, (tag) => replacements.get(tag) ?? "");
 }
 
-/** Applies the current presentation policy to a raw stored chapter. */
 export function prepareChapter(
   rawHtml: string,
   css: string | null,

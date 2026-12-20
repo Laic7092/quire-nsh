@@ -1,5 +1,3 @@
-// Links the prebuilt legado-engine release static library, fetched into the
-// user's cache once; nothing of legado-engine is compiled here.
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -73,8 +71,6 @@ fn find_or_fetch(artifact: &str, out: &Path) -> PathBuf {
             return path;
         }
     }
-    // During development the engine is usually checked out next to this app.
-    // Reuse its release static library instead of downloading an older release.
     if let Ok(manifest) = env::var("CARGO_MANIFEST_DIR") {
         let sibling = Path::new(&manifest)
             .parent()
@@ -130,11 +126,6 @@ fn find_or_fetch(artifact: &str, out: &Path) -> PathBuf {
     );
 }
 
-/// The release library carries its own QuickJS C symbols, which collide with
-/// nsh's quickjs-jit, and its own Rust standard library, whose weak
-/// `rust_eh_personality` collides with the app's. Rename only the QuickJS
-/// symbols and weaken the personality symbol in a cached copy so both engines
-/// can live in one binary; internal references are renamed together.
 fn localize_quickjs(raw: &Path, artifact: &str, out: &Path) -> PathBuf {
     let cache = cache_dir(artifact);
     let renamed = cache.join("liblegado_engine.a");

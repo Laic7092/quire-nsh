@@ -1,5 +1,3 @@
-// Book-level duplicate checks: content SHA-256, source URL, and title/author.
-
 import type { BookMeta } from "./types";
 
 export interface DuplicateCandidate {

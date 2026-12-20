@@ -1,5 +1,3 @@
-// The app's standard empty state.
-
 import { Text, View, type JSX, type ViewStyle } from "nsh";
 
 export function EmptyState(props: {

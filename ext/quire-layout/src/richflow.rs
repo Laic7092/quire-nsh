@@ -1,9 +1,3 @@
-//! Rich native DOM -> CSS cascade -> flow layout for EPUB chapters.
-//!
-//! This is the general path behind the flat fast path: it handles nested
-//! blocks, inline runs, links, images, lists, tables, ruby, annotations,
-//! pagination and the CSS subset EPUB books use.
-
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -433,9 +427,6 @@ fn ua_defaults(node: &ArenaNode, parent: &Style, settings: &Settings) -> Style {
     }
     style
 }
-
-// ---------------------------------------------------------------------------
-// CSS selectors
 
 #[derive(Clone)]
 enum Pseudo {
@@ -1034,9 +1025,6 @@ fn selector_matches_element(arena: &Arena, node_id: usize, selector: &Selector, 
     }
 }
 
-// ---------------------------------------------------------------------------
-// Stylesheet parsing and cascade
-
 #[derive(Clone)]
 struct Decl {
     name: String,
@@ -1236,8 +1224,6 @@ fn media_matches(media: &str, settings: &Settings) -> bool {
                         let name = name.trim();
                         let value = value.trim();
                         if name == "prefers-color-scheme" {
-                            // Layout is recycled across reader themes; color
-                            // schemes are resolved at draw time instead.
                             if value == "dark" {
                                 ok = false;
                             }
@@ -1557,7 +1543,7 @@ fn apply_decl(style: &mut Style, name: &str, raw: &str, parent: &Style, settings
                 style.font_size = size;
             }
         }
-        "line-height" => { /* reader typography applies its own line height */ }
+        "line-height" => {}
         "font-weight" => match lower.as_str() {
             "normal" => style.font_weight = 400,
             "bold" => style.font_weight = 700,
@@ -1922,7 +1908,6 @@ fn apply_decl(style: &mut Style, name: &str, raw: &str, parent: &Style, settings
         "list-style" | "list-style-type" | "list-style-position" => {
             if name == "list-style-position" {
                 if lower == "inside" || lower == "outside" {
-                    // list-style-position stored implicitly (markers stay outside)
                 }
             } else {
                 for token in split_tokens(&lower) {
@@ -1994,9 +1979,6 @@ fn apply_decl(style: &mut Style, name: &str, raw: &str, parent: &Style, settings
     }
 }
 
-/// Rightmost-compound buckets so the cascade only tests rules whose final
-/// compound can match the current element. Matching still walks selectors
-/// right to left with the same specificity and source order as before.
 struct RuleIndex {
     by_tag: HashMap<String, Vec<usize>>,
     by_id: HashMap<String, Vec<usize>>,
@@ -2202,7 +2184,6 @@ fn compute_styles(arena: &Arena, rules: &[Rule], settings: &Settings) -> NodeSty
             }
             finish_style(&mut s, node, parent_style, settings, false);
             if node.tag != "html" && node.tag != "body" {
-                // Pseudo elements before/after.
                 for (pseudo_name, slot) in [("before", 0), ("after", 1)] {
                     let entries = collect_matched(arena, node_id, rules, index, Some(pseudo_name));
                     if entries.is_empty() {
@@ -2248,9 +2229,6 @@ fn compute_styles(arena: &Arena, rules: &[Rule], settings: &Settings) -> NodeSty
     );
     out
 }
-
-// ---------------------------------------------------------------------------
-// Inline content and measurement
 
 #[derive(Clone)]
 enum InlineOut {
@@ -2375,7 +2353,6 @@ fn resolve_image_size(
     let style_h = style.height.map(|len| resolve_height(len).max(0.0));
     let mut box_w = style_w.or_else(|| attr_len(get_attr(attrs, "width"), available_width));
     let mut box_h = style_h.or_else(|| attr_len(get_attr(attrs, "height"), available_height));
-    // CSS width:auto / height:auto are already None. If negative, clamp.
     if let Some(w) = box_w {
         box_w = Some(w.max(0.0));
     }
@@ -2698,9 +2675,6 @@ fn visit_inline_node(
         });
     }
 }
-
-// ---------------------------------------------------------------------------
-// Builder output structures
 
 struct MarkerOut {
     x: f64,
@@ -3218,9 +3192,6 @@ fn inline_json(node: &InlineOut, out: &mut String) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Layout
-
 struct Cursor {
     y: f64,
     prev_margin_bottom: f64,
@@ -3602,7 +3573,6 @@ fn layout_children(
     flush(&mut inline_buffer, cursor, builder, &mut marker);
 }
 
-// flush_inline without the marker closure bug; callers use this wrapper.
 #[allow(clippy::too_many_arguments)]
 fn flush_inline_marked(
     buffer: &[usize],
@@ -4104,7 +4074,6 @@ fn layout_table(
             builder.anchors.push((id.to_string(), table_y));
         }
     }
-    // Collect rows and cells.
     struct RowInfo {
         id: usize,
         _header: bool,
@@ -4300,9 +4269,6 @@ fn layout_table(
     cursor.prev_margin_bottom = metrics.margin_bottom;
 }
 
-// ---------------------------------------------------------------------------
-// Pagination
-
 struct FragmentOut {
     block: usize,
     start_line: usize,
@@ -4487,9 +4453,6 @@ fn paginate_units(units: &[Unit], blocks: &[BlockOut], page_height: f64) -> Vec<
     }
     pages
 }
-
-// ---------------------------------------------------------------------------
-// Output
 
 fn serialize_output(
     settings: &Settings,
@@ -4765,9 +4728,6 @@ fn prepared_key(html: &str, options_json: &str) -> (u64, usize, usize) {
     (hasher.finish(), html.len(), options_json.len())
 }
 
-/// Parsing HTML, cascading CSS and computing node styles are identical in the
-/// measure pass and the measured layout pass. Keep the result so the second
-/// pass reuses it instead of parsing and cascading the chapter twice.
 fn prepare_chapter(html: &str, options_json: &str) -> Option<Arc<PreparedChapter>> {
     let key = prepared_key(html, options_json);
     let cache = PREPARED_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -4826,7 +4786,6 @@ fn run_layout(html: &str, options_json: &str, measure_mode: MeasureMode) -> Stri
                 None,
             );
         } else {
-            // No body wrapper: treat document children as a virtual body.
             let base = node_styles.styles[0].clone().unwrap_or_else(|| base_style(settings));
             let base_idx = builder.intern_style(&base);
             layout_children(
@@ -4876,9 +4835,6 @@ pub(super) fn layout_html_measured(
 fn css_owned(css: &str) -> String {
     strip_comments(css)
 }
-
-// ---------------------------------------------------------------------------
-// Auxiliary native queries: image sources and search text
 
 fn may_contain_image_tag(html: &str) -> bool {
     let bytes = html.as_bytes();
@@ -5048,7 +5004,6 @@ pub(super) fn extract_search_text(html: &str, format: &str, title: &str) -> Stri
         }
     }
     if body != 0 {
-        // Visit body children directly so a body wrapper is not treated as a block.
         let children = arena.nodes[body].children.clone();
         for child in children {
             visit(&arena, child, &mut blocks);

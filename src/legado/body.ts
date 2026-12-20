@@ -1,12 +1,5 @@
-// Turns chapter/article text from a source rule into reader HTML.
-
 import { escapeHtml } from "../text";
 
-/**
- * Rule output is sometimes HTML (`@html`, webView output) and sometimes plain
- * text with line breaks. Keep real HTML for `TextView` to parse; wrap plain
- * text in paragraphs so line breaks survive.
- */
 export function bodyToHtml(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";

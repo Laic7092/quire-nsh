@@ -1,5 +1,3 @@
-// RSS subscriptions: article lists, next pages and article bodies.
-
 import { fetchRssArticles, fetchRssContent } from "./engine";
 import { bodyToHtml } from "./body";
 import type {
@@ -28,7 +26,6 @@ export async function loadRssArticleContent(
   return fetchRssContent(source.json, article);
 }
 
-/** The engine returns whatever ruleContent yields; render HTML or plain text alike. */
 export function rssContentHtml(raw: string): string {
   return bodyToHtml(raw);
 }

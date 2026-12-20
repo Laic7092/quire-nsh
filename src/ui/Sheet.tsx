@@ -1,6 +1,3 @@
-// One modal sheet: a native iOS page sheet and one centered desktop card,
-// with a shared header and close button.
-
 import { Text, token, View, type ColorValue, type JSX, type ViewStyle } from "nsh";
 import { Dialog } from "nsh/base";
 import closeIcon from "../icons/close.svg";
@@ -16,7 +13,6 @@ export function Sheet(props: {
   onClose?: () => void;
   detents?: ("medium" | "large")[];
   defaultDetent?: "medium" | "large";
-  /** Desktop popup height: auto for forms, tall for lists. */
   height?: "auto" | "tall";
   testID?: string;
   background?: ColorValue;

@@ -1,11 +1,3 @@
-//! Batched native text measurement for `quire-layout`.
-//!
-//! A chapter's flow layout asks for the real platform line boxes of its text
-//! blocks. The hidden `Text` views below are laid out by the same CoreText /
-//! StaticLayout / Pango engine that draws the final pages; their
-//! `on_text_layout` and `on_layout` results are fed back into the final layout
-//! pass. This keeps one single authority for line breaking.
-
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -68,9 +60,6 @@ impl Queue {
         self.completed.insert(job.id, output);
     }
 
-    /// Starts the next batch when no batch is active. A batch is the unit
-    /// mounted in the hidden measurement layer; completing one immediately
-    /// starts the next without rebuilding the reading view.
     fn start_next(&mut self) -> bool {
         if self.active.is_some() {
             return false;
@@ -125,9 +114,6 @@ impl Queue {
         }
     }
 
-    /// Finishes the active batch when every item reported. Returns
-    /// `Some(true)` when the whole job is complete, `Some(false)` when another
-    /// batch of the same job must run, and `None` while reports are missing.
     fn finish_active_if_ready(&mut self) -> Option<bool> {
         let ready = self
             .active
@@ -167,8 +153,6 @@ impl Queue {
         Some(completed)
     }
 
-    /// Gives up on the active batch after a timeout and keeps the job in the
-    /// queue so the next batch (or the same remaining requests) can continue.
     fn fail_active(&mut self, seq: u64) -> Option<bool> {
         if self.active.as_ref().map(|active| active.seq) != Some(seq) {
             return None;
@@ -196,13 +180,10 @@ impl Queue {
     }
 }
 
-/// Coordinates layout requests from both reading views.
 #[derive(Clone)]
 pub struct MeasureCoordinator {
     queue: Rc<RefCell<Queue>>,
-    /// Bumped whenever the hidden measurement views should change.
     pub render_rev: Signal<u64>,
-    /// Bumped whenever one batch finishes, waking the view to lay out again.
     pub tick: Signal<u64>,
 }
 
@@ -259,8 +240,6 @@ impl MeasureCoordinator {
         self.render_rev.set(self.render_rev.get_untracked() + 1);
     }
 
-    /// Drops queued or active jobs for chapters whose layout inputs changed
-    /// (for example an image size arriving). Other chapters keep measuring.
     pub fn abandon(&self, job_ids: &[u64]) {
         if job_ids.is_empty() {
             return;
@@ -298,8 +277,6 @@ impl MeasureCoordinator {
         });
     }
 
-    /// Starts the first batch of a freshly enqueued job. The view only needs
-    /// to call this after enqueue; batches then advance by themselves.
     pub fn poll(&self) {
         let started = self.queue.borrow_mut().start_next();
         if started {
@@ -378,12 +355,9 @@ impl MeasureCoordinator {
                 self.schedule_timeout(seq);
             }
         } else if finished.is_some() {
-            // The last batch finished: clear the hidden measurement views.
             self.wake_render();
         }
         if finished == Some(true) {
-            // Only a completed chapter job wakes the reading view to rebuild;
-            // per-batch progress stays entirely inside the measurement layer.
             self.tick.set(self.tick.get_untracked() + 1);
         }
     }
@@ -396,7 +370,6 @@ impl MeasureCoordinator {
         self.report(job_id, id, None, Some(height));
     }
 
-    /// Hidden measurement layer; place it in the reading view's tree.
     pub fn measure_layer(&self) -> AnyElement {
         let coordinator = self.clone();
         dynamic(move || {

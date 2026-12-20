@@ -1,8 +1,3 @@
-// One book cover: a transparent slot of the layout skeleton, with the actual
-// cover fitted inside it. The cover image keeps its own aspect ratio and owns
-// the radius and shadow; a book without a cover gets a generated cover that
-// fills the slot.
-
 import { Image, Text, View } from "nsh";
 import { COVER_SHADOW, COVER_TITLE_COLOR, coverColor } from "../theme";
 

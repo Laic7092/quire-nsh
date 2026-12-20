@@ -30,7 +30,7 @@ function seedStats(): Record<string, string> {
 }
 
 test("shows reading statistics and changes the daily goal", async () => {
-  const app = await open("./App.tsx", { platform: "linux", storage: seedStats() });
+  const app = await open("../App.tsx", { platform: "linux", storage: seedStats() });
   await app.waitFor("id:library");
   await app.press("id:tab-stats");
   await app.waitFor("id:stats-page");

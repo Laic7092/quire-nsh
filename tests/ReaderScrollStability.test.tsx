@@ -1,5 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import { bookStorage } from "./src/testStorage";
+import { bookStorage } from "./testStorage";
 
 function makeStorage(
   chapters: { title: string; html: string }[],
@@ -50,7 +50,7 @@ async function openBook(
   title: string,
   size: { width: number; height: number } = { width: 390, height: 844 },
 ) {
-  const app = await open("./App.tsx", { platform: "linux", ...size, storage });
+  const app = await open("../App.tsx", { platform: "linux", ...size, storage });
   await app.waitFor("id:library");
   await app.press(`text:${title}`);
   await app.waitFor("id:reader");

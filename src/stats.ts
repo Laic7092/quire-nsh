@@ -1,6 +1,3 @@
-// Reading statistics: local daily totals, per-book records and the hour of
-// day the reader is open. Kept in the app's key-value storage, one JSON.
-
 import { Storage } from "nsh";
 
 const STATS_KEY = "quire.stats";
@@ -21,11 +18,9 @@ export interface BookReading {
 
 export interface ReadingStats {
   version: 1;
-  /** Daily reading goal in minutes. */
   goalMinutes: number;
   days: Record<string, DayReading>;
   books: Record<string, BookReading>;
-  /** Seconds read in each hour of the day (local time), 24 entries. */
   hours: number[];
   updatedAt: number;
 }
@@ -159,7 +154,6 @@ function enqueue<T>(work: () => Promise<T>): Promise<T> {
   return next;
 }
 
-/** Records reading time and page/chapter progress for one book. */
 export function recordReading(
   bookId: string,
   seconds: number,
@@ -213,7 +207,6 @@ export function setGoalMinutes(minutes: number): Promise<ReadingStats> {
   });
 }
 
-/** Empties the reading totals, keeping the chosen daily goal. */
 export function resetStats(): Promise<ReadingStats> {
   return enqueue(async () => {
     const current = await loadStats();
@@ -232,13 +225,6 @@ export function formatDuration(seconds: number): string {
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
   return rest > 0 ? `${hours} 小时 ${rest} 分` : `${hours} 小时`;
-}
-
-export function formatMinutes(seconds: number): string {
-  const minutes = seconds / 60;
-  if (minutes <= 0) return "0";
-  if (minutes < 10) return `${Math.round(minutes * 10) / 10}`;
-  return `${Math.round(minutes)}`;
 }
 
 export function formatCompact(seconds: number): string {

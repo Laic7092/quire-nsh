@@ -1,6 +1,3 @@
-// Editing a shelf book's title, author and cover. The sheet opens with the
-// book's current values and only writes them back when saved.
-
 import { effect, Picker, signal, Text, token, View, type Accessor } from "nsh";
 import checkIcon from "./icons/check.svg";
 import { loadCover, type BookMetadataEdit } from "./store";

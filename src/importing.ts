@@ -1,6 +1,3 @@
-// Turning the three import sources (picker, system open, drag and drop) into
-// the same list of file entries and failure messages.
-
 import { Picker } from "nsh";
 import { messageOf } from "./theme";
 
@@ -22,7 +19,6 @@ export interface DroppedItem {
   uri?: string;
 }
 
-/** A dropped local file comes as a `file:` URL. */
 export function pathOfFileUri(uri: string): string | null {
   if (!uri.startsWith("file:")) return null;
   try {
@@ -57,7 +53,6 @@ export async function pickImportBatch(): Promise<ImportBatch> {
   return { entries, failures };
 }
 
-/** Files the system opened with the app (Files, Safari, AirDrop, a desktop double click). */
 export async function readOpenedPaths(paths: string[]): Promise<ImportBatch> {
   const entries: ImportEntry[] = [];
   const failures: string[] = [];
@@ -68,7 +63,6 @@ export async function readOpenedPaths(paths: string[]): Promise<ImportBatch> {
   return { entries, failures };
 }
 
-/** Files dragged onto the shelf (an iPad drag from Files, a desktop drop). */
 export async function readDroppedItems(items: DroppedItem[]): Promise<ImportBatch> {
   const entries: ImportEntry[] = [];
   const failures: string[] = [];

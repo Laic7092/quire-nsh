@@ -1,7 +1,3 @@
-// A compact dropdown for choosing a source or category. On iOS/Android it is
-// the system menu (UIMenu / popup menu); desktops and the web get the drawn
-// popup menu.
-
 import { Text, View } from "nsh";
 import { Menu, MenuButton, MenuItem, type MenuButtonItem } from "nsh/base";
 import { isMobile } from "../ui/surface";
