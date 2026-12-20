@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const ROW_PADDING_TOP: f64 = 24.0;
-const ROW_PADDING_BOTTOM: f64 = 40.0;
+const ROW_PADDING_TOP: f64 = 16.0;
+const ROW_PADDING_BOTTOM: f64 = 16.0;
 const DEFAULT_LAYOUT_HEIGHT: f64 = 800.0;
 const RENDER_CHUNK: f64 = 512.0;
 const RENDER_OVERSCAN: f64 = 500.0;
@@ -33,7 +33,7 @@ pub enum ScrollViewEvent {
     Position { chapter: u32, fraction: f64 },
     NeedChapter { chapter: u32 },
     Link { chapter: u32, url: SharedString },
-    LinkLongPress { chapter: u32, url: SharedString },
+    LinkAction { chapter: u32, url: SharedString, action: SharedString },
     Image { src: SharedString, alt: SharedString },
     Selection { chapter: u32, text: SharedString, start: f64 },
     Highlight { chapter: u32 },
@@ -817,13 +817,14 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                                                 });
                                             })
                                         },
-                                        link_long: {
+                                        link_action: {
                                             let st = state.clone();
-                                            Rc::new(move |ch, url| {
+                                            Rc::new(move |ch, url, action| {
                                                 st.borrow_mut().suppress_until = now_ms() + 350.0;
-                                                cx.emit(ScrollViewEvent::LinkLongPress {
+                                                cx.emit(ScrollViewEvent::LinkAction {
                                                     chapter: ch,
                                                     url: url.into(),
+                                                    action: action.into(),
                                                 });
                                             })
                                         },

@@ -17,7 +17,8 @@ import {
   View,
   type Accessor,
 } from "nsh";
-import { Input } from "nsh/base";
+import { ContextMenu, Input, MenuItem, type MenuButtonItem } from "nsh/base";
+import { Haptics } from "nsh/mobile";
 import bookmarkIcon from "./icons/bookmark.svg";
 import checkIcon from "./icons/check.svg";
 import closeIcon from "./icons/close.svg";
@@ -43,7 +44,6 @@ import { PagedView, ScrollView } from "quire-reader";
 import {
   clamp,
   externalUrl,
-  isExternalLink,
   linkDestination,
   type ChapterSource,
   type JumpRequest,
@@ -60,7 +60,15 @@ import type {
   BookText,
   ReaderSettings,
   ReadingProgress,
+  TocEntry,
 } from "./types";
+
+const TOC_MENU_ITEMS: MenuButtonItem[] = [
+  { id: "open", label: "跳转到此章" },
+  { id: "copy", label: "复制章节标题" },
+];
+
+const READER_MENU_POPUP = "min-w-40 rounded-xl border border-border bg-card p-1 shadow-lg";
 
 function snippetParts(hit: SearchHit): { text: string; match: boolean }[] {
   const parts: { text: string; match: boolean }[] = [];
@@ -124,11 +132,6 @@ export function Reader(props: ReaderProps) {
   const noteTarget = signal<SelectionInfo | null>(null);
   const preview = signal<{ src: string; alt?: string } | null>(null);
   const viewerHeight = signal(0);
-  const linkMenu = signal<{
-    chapter: number;
-    url: string;
-    destination: { chapter: number; anchor?: string } | null;
-  } | null>(null);
   const linkNotice = signal<string | null>(null);
   const chrome = signal(true);
   const surfaceWidth = signal(0);
@@ -197,24 +200,6 @@ export function Reader(props: ReaderProps) {
         Math.abs(item.fraction - fraction()) < 0.01,
     ),
   );
-
-  const linkMenuTarget = computed(() => {
-    const link = linkMenu();
-    if (!link) return "";
-    if (!link.destination) return link.url;
-    const title =
-      props.content.chapters[link.destination.chapter]?.title ||
-      `第 ${link.destination.chapter + 1} 章`;
-    return link.destination.anchor ? `${title} · #${link.destination.anchor}` : title;
-  });
-  const linkMenuCanOpen = computed(() => {
-    const link = linkMenu();
-    return !!link && (!!link.destination || isExternalLink(link.url));
-  });
-  const linkMenuOpenLabel = computed(() => {
-    const link = linkMenu();
-    return link?.destination ? "跳转到链接" : "打开链接";
-  });
 
   const visibleSearchResults = computed(() =>
     searchResults().slice(0, searchDisplayLimit()),
@@ -423,37 +408,46 @@ export function Reader(props: ReaderProps) {
 
   function handleLink(fromChapter: number, url: string) {
     tapSuppressedUntil = Date.now() + 350;
+    if (isMobile()) Haptics.selection();
     followLink(
       url,
       linkDestination(props.content.chapters, fromChapter, url),
     );
   }
 
-  function handleLinkLongPress(fromChapter: number, url: string) {
+  function handleLinkAction(fromChapter: number, url: string, action: string) {
     tapSuppressedUntil = Date.now() + 350;
-    linkMenu.set({
-      chapter: fromChapter,
+    if (action === "copy") {
+      void Clipboard.writeText(url)
+        .then((status) => {
+          if (status === "failed") linkNotice.set("复制链接失败");
+        })
+        .catch(() => linkNotice.set("复制链接失败"));
+      return;
+    }
+    if (isMobile()) Haptics.impact("light");
+    followLink(
       url,
-      destination: linkDestination(props.content.chapters, fromChapter, url),
-    });
+      linkDestination(props.content.chapters, fromChapter, url),
+    );
   }
 
-  function openMenuLink() {
-    const link = linkMenu();
-    if (!link) return;
-    linkMenu.set(null);
-    followLink(link.url, link.destination);
+  function openTocEntry(entry: TocEntry) {
+    if (isMobile()) Haptics.selection();
+    tocOpen.set(false);
+    jumpTo(entry.chapter, 0, undefined, entry.anchor);
   }
 
-  function copyMenuLink() {
-    const link = linkMenu();
-    if (!link) return;
-    linkMenu.set(null);
-    void Clipboard.writeText(link.url)
-      .then((status) => {
-        if (status === "failed") linkNotice.set("复制链接失败");
-      })
-      .catch(() => linkNotice.set("复制链接失败"));
+  function handleTocAction(id: string, entry: TocEntry) {
+    if (id === "copy") {
+      void Clipboard.writeText(entry.title)
+        .then((status) => {
+          if (status === "failed") linkNotice.set("复制章节标题失败");
+        })
+        .catch(() => linkNotice.set("复制章节标题失败"));
+      return;
+    }
+    openTocEntry(entry);
   }
 
   function handleTap(x: number) {
@@ -731,7 +725,7 @@ export function Reader(props: ReaderProps) {
               onNeedChapter={({ chapter: index }) => source.ensure(index)}
               onPosition={reportPosition}
               onLink={({ chapter: from, url }) => handleLink(from, url)}
-              onLinkLongPress={({ chapter: from, url }) => handleLinkLongPress(from, url)}
+              onLinkAction={({ chapter: from, url, action }) => handleLinkAction(from, url, action)}
               onImage={(image) => preview.set(image)}
               onSelection={(info) => reportSelection(info)}
               onHighlight={({ chapter: index }) => addHighlight(index)}
@@ -756,7 +750,7 @@ export function Reader(props: ReaderProps) {
             onNeedChapter={({ chapter: index }) => source.ensure(index)}
             onPosition={reportPosition}
             onLink={({ chapter: from, url }) => handleLink(from, url)}
-            onLinkLongPress={({ chapter: from, url }) => handleLinkLongPress(from, url)}
+            onLinkAction={({ chapter: from, url, action }) => handleLinkAction(from, url, action)}
             onImage={(image) => preview.set(image)}
             onSelection={(info) => reportSelection(info)}
             onHighlight={({ chapter: index }) => addHighlight(index)}
@@ -891,35 +885,59 @@ export function Reader(props: ReaderProps) {
             testID="toc-list"
           >
             {(item, index) => (
-              <View
-                testID={`toc-item-${index()}`}
-                role="button"
-                onPress={() => {
-                  tocOpen.set(false);
-                  jumpTo(item().chapter, 0, undefined, item().anchor);
-                }}
-                class="flex-row items-center gap-3 px-4 py-3.5 active:opacity-70"
-                style={{
-                  borderBottomWidth: 1,
-                  borderColor: palette().border,
-                  backgroundColor:
-                    item().chapter === chapter() ? `${palette().accent}14` : "transparent",
-                }}
+              <ContextMenu
+                items={TOC_MENU_ITEMS}
+                onSelect={(event) => handleTocAction(event.id, item())}
+                popupClass={READER_MENU_POPUP}
+                trigger={
+                  <View
+                    testID={`toc-item-${index()}`}
+                    role="button"
+                    accessibilityLabel={`跳转到 ${item().title}`}
+                    onPress={() => openTocEntry(item())}
+                    class="flex-row items-center gap-3 px-4 py-3.5 active:opacity-70"
+                    style={{
+                      borderBottomWidth: 1,
+                      borderColor: palette().border,
+                      backgroundColor:
+                        item().chapter === chapter() ? `${palette().accent}14` : "transparent",
+                    }}
+                  >
+                    <Text class="text-xs" style={{ width: 34, textAlign: "right", color: palette().muted }}>
+                      {item().chapter + 1}
+                    </Text>
+                    <Text
+                      class="flex-1 text-sm"
+                      style={{
+                        color: item().chapter === chapter() ? palette().accent : palette().foreground,
+                        fontWeight: item().chapter === chapter() ? "600" : "normal",
+                        numberOfLines: 2,
+                      }}
+                    >
+                      {item().title}
+                    </Text>
+                  </View>
+                }
               >
-                <Text class="text-xs" style={{ width: 34, textAlign: "right", color: palette().muted }}>
-                  {item().chapter + 1}
-                </Text>
-                <Text
-                  class="flex-1 text-sm"
-                  style={{
-                    color: item().chapter === chapter() ? palette().accent : palette().foreground,
-                    fontWeight: item().chapter === chapter() ? "600" : "normal",
-                    numberOfLines: 2,
-                  }}
+                <MenuItem
+                  testID="toc-menu-open"
+                  onSelect={() => handleTocAction("open", item())}
+                  class="rounded-lg px-3 py-2 active:bg-muted"
                 >
-                  {item().title}
-                </Text>
-              </View>
+                  <Text class="text-sm" style={{ color: palette().foreground }}>
+                    跳转到此章
+                  </Text>
+                </MenuItem>
+                <MenuItem
+                  testID="toc-menu-copy"
+                  onSelect={() => handleTocAction("copy", item())}
+                  class="rounded-lg px-3 py-2 active:bg-muted"
+                >
+                  <Text class="text-sm" style={{ color: palette().foreground }}>
+                    复制章节标题
+                  </Text>
+                </MenuItem>
+              </ContextMenu>
             )}
           </List>
         </If>
@@ -1312,77 +1330,6 @@ export function Reader(props: ReaderProps) {
                   surface={glassTintSurface(palette().accent, true, palette())}
                 />
               </View>
-            </View>
-          </View>
-        </If>
-      </Sheet>
-
-      <Sheet
-        open={linkMenu() !== null}
-        onOpenChange={(open) => {
-          if (!open) linkMenu.set(null);
-        }}
-        title="链接"
-        closeLabel="关闭链接菜单"
-        closeTestID="link-menu-close"
-        onClose={() => linkMenu.set(null)}
-        detents={["medium"]}
-        defaultDetent="medium"
-        background={palette().bar}
-        foreground={palette().foreground}
-        border={palette().border}
-        overlay={palette().overlay}
-        closeSurface={glassSurface(true, palette())}
-      >
-        <If when={linkMenu() !== null}>
-          <View testID="link-menu-sheet">
-            <View
-              style={{
-                paddingHorizontal: 16,
-                paddingVertical: 12,
-                borderBottomWidth: 1,
-                borderColor: palette().border,
-              }}
-            >
-              <Text
-                testID="link-menu-target"
-                class="text-xs"
-                style={{ color: palette().muted, numberOfLines: 3 }}
-              >
-                {linkMenuTarget()}
-              </Text>
-            </View>
-            <If when={linkMenuCanOpen()}>
-              <View
-                testID="link-menu-open"
-                role="button"
-                accessibilityLabel={linkMenuOpenLabel()}
-                onPress={openMenuLink}
-                class="flex-row items-center gap-3 px-4 py-3.5 active:opacity-70"
-                style={{
-                  borderBottomWidth: 1,
-                  borderColor: palette().border,
-                }}
-              >
-                <Text class="text-sm" style={{ color: palette().accent }}>
-                  {linkMenuOpenLabel()}
-                </Text>
-              </View>
-            </If>
-            <View
-              testID="link-menu-copy"
-              role="button"
-              accessibilityLabel="复制链接"
-              onPress={copyMenuLink}
-              class="flex-row items-center gap-3 px-4 py-3.5 active:opacity-70"
-              style={{
-                borderBottomWidth: 1,
-                borderColor: palette().border,
-              }}
-            >
-              <Text class="text-sm" style={{ color: palette().foreground }}>
-                复制链接
-              </Text>
             </View>
           </View>
         </If>

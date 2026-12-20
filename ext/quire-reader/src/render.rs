@@ -1,5 +1,6 @@
 use nsh_core::EllipsizeMode;
 use nsh_core::LineHeight;
+use nsh_base::{context_menu, menu_item, MenuButtonItem};
 use nsh_core::prelude::*;
 use serde_json::Value;
 use std::rc::Rc;
@@ -45,7 +46,7 @@ impl Palette {
 #[derive(Clone)]
 pub struct PageHandlers {
     pub link: Rc<dyn Fn(u32, String)>,
-    pub link_long: Rc<dyn Fn(u32, String)>,
+    pub link_action: Rc<dyn Fn(u32, String, String)>,
     pub image: Rc<dyn Fn(String, String)>,
 }
 
@@ -53,10 +54,72 @@ impl PageHandlers {
     pub fn noop() -> Self {
         Self {
             link: Rc::new(|_, _| {}),
-            link_long: Rc::new(|_, _| {}),
+            link_action: Rc::new(|_, _, _| {}),
             image: Rc::new(|_, _| {}),
         }
     }
+}
+
+fn link_context_menu(
+    trigger: impl IntoElement + 'static,
+    chapter: u32,
+    url: &str,
+    handlers: &PageHandlers,
+) -> AnyElement {
+    let open_label = if url.starts_with('#') {
+        "跳转到此处"
+    } else if url.starts_with("http://")
+        || url.starts_with("https://")
+        || url.starts_with("www.")
+        || url.starts_with("//")
+        || url.starts_with("mailto:")
+        || url.starts_with("tel:")
+    {
+        "打开链接"
+    } else {
+        "跳转到此处"
+    };
+    let url = url.to_string();
+    let h_select = handlers.clone();
+    let url_select = url.clone();
+    let h_open = handlers.clone();
+    let url_open = url.clone();
+    let h_copy = handlers.clone();
+    context_menu()
+        .trigger(trigger)
+        .popup_class(Some(SharedString::from(
+            "min-w-40 rounded-xl border border-border bg-card p-1 shadow-lg",
+        )))
+        .items(vec![
+            MenuButtonItem::new("open", open_label),
+            MenuButtonItem::new("copy", "复制链接"),
+        ])
+        .on_select(move |id: &SharedString| {
+            (h_select.link_action)(chapter, url_select.clone(), id.to_string());
+        })
+        .child(
+            menu_item()
+                .test_id("link-menu-open")
+                .app_class(Some(SharedString::from(
+                    "rounded-lg px-3 py-2 active:bg-muted",
+                )))
+                .on_select(move || {
+                    (h_open.link_action)(chapter, url_open.clone(), "open".into());
+                })
+                .child(text(open_label)),
+        )
+        .child(
+            menu_item()
+                .test_id("link-menu-copy")
+                .app_class(Some(SharedString::from(
+                    "rounded-lg px-3 py-2 active:bg-muted",
+                )))
+                .on_select(move || {
+                    (h_copy.link_action)(chapter, url.clone(), "copy".into());
+                })
+                .child(text("复制链接")),
+        )
+        .into_element()
 }
 
 pub fn num(v: &Value, key: &str, fallback: f64) -> f64 {
@@ -384,19 +447,15 @@ fn render_inline(
                 }
                 if let Some(h) = href {
                     let url = h.to_string();
-                    let url_long = url.clone();
+                    let press_url = url.clone();
                     let h1 = handlers.clone();
-                    let h2 = handlers.clone();
                     el = el
-                        .on_press(move || (h1.link)(chapter, url.clone()))
-                        .on_long_press(move || (h2.link_long)(chapter, url_long.clone()))
-                        .on_context_menu({
-                            let h3 = handlers.clone();
-                            let url3 = h.to_string();
-                            move |_: &ContextMenuEvent| (h3.link_long)(chapter, url3.clone())
-                        });
+                        .on_press(move || (h1.link)(chapter, press_url.clone()))
+                        .role(AccessibilityRole::Link);
+                    out.push(link_context_menu(el, chapter, &url, handlers));
+                } else {
+                    out.push(el.into_element());
                 }
-                out.push(el.into_element());
             }
             "image" => {
                 *cursor += 1;
@@ -413,15 +472,13 @@ fn render_inline(
                 }
                 if let Some(h) = link.or(href_of(node)) {
                     let url = h.to_string();
-                    let url_long = url.clone();
-                    let url_ctx = url.clone();
+                    let press_url = url.clone();
                     let h1 = handlers.clone();
-                    let h2 = handlers.clone();
-                    let h3 = handlers.clone();
                     el = el
-                        .on_press(move || (h1.link)(chapter, url.clone()))
-                        .on_long_press(move || (h2.link_long)(chapter, url_long.clone()))
-                        .on_context_menu(move |_: &ContextMenuEvent| (h3.link_long)(chapter, url_ctx.clone()));
+                        .on_press(move || (h1.link)(chapter, press_url.clone()))
+                        .role(AccessibilityRole::Link);
+                    out.push(link_context_menu(el, chapter, &url, handlers));
+                    continue;
                 } else {
                     let src2 = src.clone();
                     let alt2 = alt.clone();
@@ -734,15 +791,13 @@ pub fn render_page_content(
             }
             if let Some(href) = href {
                 let url = href.to_string();
-                let url_long = url.clone();
-                let url_ctx = url.clone();
+                let press_url = url.clone();
                 let h1 = handlers.clone();
-                let h2 = handlers.clone();
-                let h3 = handlers.clone();
                 el = el
-                    .on_press(move || (h1.link)(chapter, url.clone()))
-                    .on_long_press(move || (h2.link_long)(chapter, url_long.clone()))
-                    .on_context_menu(move |_: &ContextMenuEvent| (h3.link_long)(chapter, url_ctx.clone()));
+                    .on_press(move || (h1.link)(chapter, press_url.clone()))
+                    .role(AccessibilityRole::Link);
+                out.push(link_context_menu(el, chapter, &url, handlers));
+                continue;
             } else {
                 let src2 = src.clone();
                 let alt2 = alt.clone();

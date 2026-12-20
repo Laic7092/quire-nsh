@@ -31,7 +31,7 @@ pub enum PagedEvent {
     Position { chapter: u32, fraction: f64 },
     NeedChapter { chapter: u32 },
     Link { chapter: u32, url: SharedString },
-    LinkLongPress { chapter: u32, url: SharedString },
+    LinkAction { chapter: u32, url: SharedString, action: SharedString },
     Image { src: SharedString, alt: SharedString },
     Selection { chapter: u32, text: SharedString, start: f64 },
     Highlight { chapter: u32 },
@@ -86,8 +86,8 @@ fn page_metrics(settings: &Value, width: f64, height: f64) -> PageMetrics {
         .max(1.0);
     let header_h = safe_area().top.0 as f64 + 44.0;
     let footer_h = safe_area().bottom.0 as f64 + 50.0;
-    let text_top = header_h + 10.0;
-    let available = (height - header_h - footer_h - 20.0).max(1.0);
+    let text_top = header_h + 6.0;
+    let available = (height - header_h - footer_h - 12.0).max(1.0);
     let rows = (available / body_line).floor();
     let text_height = if rows >= 1.0 {
         rows * body_line
@@ -882,15 +882,19 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                                 page_text = page_text.test_id("page-text");
                             }
                             let st_link = state.clone();
-                            let st_long = state.clone();
+                            let st_action = state.clone();
                             let handlers = PageHandlers {
                                 link: Rc::new(move |ch, url| {
                                     st_link.borrow_mut().suppress_until = now_ms() + 350.0;
                                     cx.emit(PagedEvent::Link { chapter: ch, url: url.into() });
                                 }),
-                                link_long: Rc::new(move |ch, url| {
-                                    st_long.borrow_mut().suppress_until = now_ms() + 350.0;
-                                    cx.emit(PagedEvent::LinkLongPress { chapter: ch, url: url.into() });
+                                link_action: Rc::new(move |ch, url, action| {
+                                    st_action.borrow_mut().suppress_until = now_ms() + 350.0;
+                                    cx.emit(PagedEvent::LinkAction {
+                                        chapter: ch,
+                                        url: url.into(),
+                                        action: action.into(),
+                                    });
                                 }),
                                 image: Rc::new(move |src, alt| {
                                     cx.emit(PagedEvent::Image { src: src.into(), alt: alt.into() });
@@ -978,6 +982,7 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                                 ]);
                             }
                             if furniture {
+                                let safe_top = safe_area().top.0 as f32;
                                 layer = layer
                                     .child(
                                         view()
@@ -986,15 +991,23 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                                             .right(px(0.0))
                                             .top(px(0.0))
                                             .h(px(header_h as f32))
-                                            .items_center()
-                                            .justify_center()
                                             .test_id(header_id)
                                             .child(
-                                                text(props.title.get())
-                                                    .allow_font_scaling(false)
-                                                    .text_size(px(12.0))
-                                                    .line_height(nsh_core::LineHeight::Points(px(16.0)))
-                                                    .text_color(palette.muted),
+                                                view()
+                                                    .absolute()
+                                                    .left(px(0.0))
+                                                    .right(px(0.0))
+                                                    .top(px(safe_top + 6.0))
+                                                    .h(px(38.0))
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(
+                                                        text(props.title.get())
+                                                            .allow_font_scaling(false)
+                                                            .text_size(px(12.0))
+                                                            .line_height(nsh_core::LineHeight::Points(px(16.0)))
+                                                            .text_color(palette.muted),
+                                                    ),
                                             ),
                                     )
                                     .child(

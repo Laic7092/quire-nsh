@@ -405,28 +405,22 @@ function linkStorage(mode: "scroll" | "paged"): Record<string, string> {
   };
 }
 
-test("long pressing a link opens native-style link actions", async () => {
+test("long pressing a link opens system link actions", async () => {
   const app = await openReader(linkStorage("scroll"), "链接之书");
 
-  await app.press("text:外部链接 >> nth=1");
+  await app.press("text:外部链接");
   await app.waitUntil(() => app.openedUrls().includes("https://example.com/doc"));
 
-  await app.longPress("text:外部链接 >> nth=1");
-  await app.waitFor("id:link-menu-sheet");
-  expect(app.texts().join("\n")).toContain("https://example.com/doc");
-  await app.press("id:link-menu-copy");
+  await app.longPress("text:外部链接");
+  await app.press("text:复制链接");
   await app.waitUntil(() => app.clipboard() === "https://example.com/doc");
-  await app.waitUntil(() => !app.shows("id:link-menu-sheet"));
 
-  await app.longPress("text:外部链接 >> nth=1");
-  await app.waitFor("id:link-menu-sheet");
-  await app.press("id:link-menu-open");
+  await app.longPress("text:外部链接");
+  await app.press("text:打开链接");
   await app.waitUntil(() => app.openedUrls().includes("https://example.com/doc"));
 
-  await app.longPress("text:跨章链接 >> nth=1");
-  await app.waitFor("id:link-menu-sheet");
-  expect(app.texts().join("\n")).toContain("第二章 落雨");
-  await app.press("id:link-menu-open");
+  await app.longPress("text:跨章链接");
+  await app.press("text:跳转到此处");
   await app.waitUntil(() => app.texts().join("\n").includes("脚注内容在这里"));
   await app.waitUntil(() => {
     const progress = JSON.parse(app.storage()["quire.progress.seed1"] ?? "{}") as {
@@ -439,13 +433,20 @@ test("long pressing a link opens native-style link actions", async () => {
 test("long pressing a link works in paged mode too", async () => {
   const app = await openReader(linkStorage("paged"), "链接之书");
   const pageBefore = app.texts().find((text) => /^\d+ \/ \d+$/.test(text));
-  await app.longPress("text:跨章链接 >> nth=1");
-  await app.waitFor("id:link-menu-sheet");
-  expect(app.texts().join("\n")).toContain("第二章 落雨");
-  await app.press("id:link-menu-close");
-  await app.waitUntil(() => !app.shows("id:link-menu-sheet"));
+  await app.longPress("text:跨章链接");
+  await app.press("text:复制链接");
+  await app.waitUntil(() => app.clipboard() === "two.xhtml#note1");
   const pageAfter = app.texts().find((text) => /^\d+ \/ \d+$/.test(text));
   expect(pageAfter).toBe(pageBefore);
+});
+
+test("long pressing a TOC item opens system actions", async () => {
+  const app = await openReader(seedStorage());
+  await app.press("id:reader-toc");
+  await app.waitFor("id:toc-list");
+  await app.longPress("id:toc-item-1");
+  await app.press("text:复制章节标题");
+  await app.waitUntil(() => app.clipboard() === "第二章 落雨");
 });
 
 function customStorage(
@@ -498,10 +499,8 @@ test("image-only footnote links tap and long-press in paged mode", async () => {
   expect(app.count("label:note")).toBe(1);
 
   await app.longPress("label:note");
-  await app.waitFor("id:link-menu-sheet");
-  expect(app.texts().join("\n")).toContain("第一章 · #note1");
-  await app.press("id:link-menu-close");
-  await app.waitUntil(() => !app.shows("id:link-menu-sheet"));
+  await app.press("text:复制链接");
+  await app.waitUntil(() => app.clipboard() === "#note1");
 
   await app.press("label:note");
   await app.waitUntil(() => {
@@ -525,11 +524,8 @@ test("a block link inside a padded background box keeps its link actions", async
     "链接之书",
   );
   const target = "甲\n乙\n丙";
-  expect(app.count(`text:${target}`)).toBe(2);
-  await app.longPress(`text:${target} >> nth=1`);
-  await app.waitFor("id:link-menu-sheet");
-  expect(app.texts().join("\n")).toContain("第二章");
-  await app.press("id:link-menu-open");
+  await app.longPress(`text:${target}`);
+  await app.press("text:跳转到此处");
   await app.waitUntil(() =>
     app.texts().join("\n").includes("目标章。"),
   );
@@ -538,9 +534,7 @@ test("a block link inside a padded background box keeps its link actions", async
 test("a web address written without a scheme still opens externally", async () => {
   const html = `<p><a href="www.tsdm.net">www.tsdm.net</a></p>`;
   const app = await openReader(customStorage([{ title: "第一章", html }]), "链接之书");
-  await app.longPress("text:www.tsdm.net >> nth=1");
-  await app.waitFor("id:link-menu-sheet");
-  expect(app.texts().join("\n")).toContain("打开链接");
-  await app.press("id:link-menu-open");
+  await app.longPress("text:www.tsdm.net");
+  await app.press("text:打开链接");
   await app.waitUntil(() => app.openedUrls().includes("https://www.tsdm.net"));
 });

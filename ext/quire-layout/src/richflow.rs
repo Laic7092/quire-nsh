@@ -4367,18 +4367,19 @@ fn paginate_units(units: &[Unit], blocks: &[BlockOut], page_height: f64) -> Vec<
                     }
                 }
                 if last.line && next.line && last.block == next.block {
-                    let left_lines = last.line_index + 1;
-                    let remaining = last.line_count.saturating_sub(left_lines);
+                    let mut block_start = end - 1;
+                    while block_start > index
+                        && filtered[block_start - 1].line
+                        && filtered[block_start - 1].block == last.block
+                    {
+                        block_start -= 1;
+                    }
+                    let left_lines = end - block_start;
+                    let starts_here = filtered[block_start].line_index == 0;
+                    let remaining = last.line_count.saturating_sub(last.line_index + 1);
                     let orphans = last.orphans.max(1) as usize;
                     let widows = last.widows.max(1) as usize;
-                    if left_lines < orphans && end - index > 1 {
-                        let mut block_start = end - 1;
-                        while block_start > index
-                            && filtered[block_start - 1].line
-                            && filtered[block_start - 1].block == last.block
-                        {
-                            block_start -= 1;
-                        }
+                    if starts_here && left_lines < orphans && end - index > 1 {
                         if block_start > index {
                             end = block_start;
                             changed = true;
