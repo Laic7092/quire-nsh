@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  NSH_VERSION: v0.9.0
+  NSH_VERSION: v0.10.1
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_RUNNER_LTO: "false"
   CARGO_PROFILE_RUNNER_OPT_LEVEL: "1"
