@@ -1,10 +1,7 @@
-//! Native chapter splitting for Quire.
+//! Native HTML/CSS layout for Quire.
 //!
-//! Parses one chapter's HTML into a compact arena, cuts it into bounded
-//! document segments with the same structural rules as the TypeScript engine,
-//! and returns segment HTML plus stylesheet/anchor metadata. The TypeScript
-//! reader only parses the segment it is about to display, so a huge chapter's
-//! first screen no longer pays for building and splitting every DOM node.
+//! Parses one chapter into a compact arena, cascades the book's CSS subset and
+//! drives the measured flow layout used by the pure-Rust reading views.
 
 use nsh_core::prelude::*;
 
@@ -15,15 +12,11 @@ fn native(registry: &mut Registry) {
 
 /// Public Rust API for the reader UI crate: parse/split/layout/query one chapter.
 pub mod api {
-    use super::{flatflow, richflow};
+    use super::richflow;
 
     /// Builds the native text measurement requests for one chapter.
     pub fn measure_html(html: &str, options_json: &str) -> String {
-        if let Some(output) = flatflow::measure_requests(html, options_json) {
-            output
-        } else {
-            richflow::measure_requests(html, options_json)
-        }
+        richflow::measure_requests(html, options_json)
     }
 
     /// Completes layout with the native line boxes returned for the requests.
@@ -32,11 +25,7 @@ pub mod api {
         options_json: &str,
         measurements_json: &str,
     ) -> String {
-        if let Some(output) = flatflow::layout_measured(html, options_json, measurements_json) {
-            output
-        } else {
-            richflow::layout_html_measured(html, options_json, measurements_json)
-        }
+        richflow::layout_html_measured(html, options_json, measurements_json)
     }
 
     /// Image sources referenced by chapter HTML.
@@ -109,7 +98,6 @@ mod split {
 
     pub(super) struct Parsed {
         pub(super) arena: Arena,
-        pub(super) root: usize,
     }
 
     #[derive(Default)]
@@ -588,226 +576,6 @@ mod split {
         code > 0 && code <= 0x10ffff
     }
 
-    pub(super) struct RawBlock {
-        pub tag: String,
-        pub attrs: Vec<(String, String)>,
-        pub text: String,
-    }
-
-    /// Uses the existing HTML DOM parser and extracts flat block text only when
-    /// the chapter consists solely of leaf p/h1-h6 blocks (no inline markup,
-    /// images, tables or wrappers). Returns None for anything richer.
-    fn flat_blocks_fast(input: &str) -> Option<Vec<RawBlock>> {
-        let html = input.strip_prefix('\u{feff}').unwrap_or(input);
-        let bytes = html.as_bytes();
-        let mut blocks = Vec::new();
-        let mut i = 0usize;
-        while i < html.len() {
-            i = skip_html_space(html, i);
-            if i >= html.len() {
-                break;
-            }
-            if bytes[i] != b'<' {
-                return None;
-            }
-            if html[i..].starts_with("<!--") {
-                i = html[i + 4..].find("-->").map(|rel| i + 4 + rel + 3)?;
-                continue;
-            }
-            if html[i..].starts_with("<![CDATA[") {
-                return None;
-            }
-            if html[i..].starts_with("<!") {
-                i = html[i + 2..].find('>').map(|rel| i + 2 + rel + 1)?;
-                continue;
-            }
-            if html[i..].starts_with("<?") {
-                i = html[i + 2..].find("?>").map(|rel| i + 2 + rel + 2)?;
-                continue;
-            }
-            if bytes.get(i + 1) == Some(&b'/') {
-                let close_end = html[i + 2..].find('>').map(|rel| i + 2 + rel + 1)?;
-                i = close_end;
-                continue;
-            }
-            // Fast path for the common `<p>text</p>` / heading block
-            // without attributes: avoids the generic tag/attribute parser
-            // allocations entirely.
-            if bytes[i + 1].is_ascii_alphabetic() {
-                let name_start = i + 1;
-                let mut name_end = name_start;
-                while name_end < bytes.len() {
-                    let byte = bytes[name_end];
-                    if byte.is_ascii_alphanumeric() || byte == b':' || byte == b'_' || byte == b'-' {
-                        name_end += 1;
-                    } else {
-                        break;
-                    }
-                }
-                let raw_tag = &html[name_start..name_end];
-                let fast_tag = if raw_tag.eq_ignore_ascii_case("p") {
-                    Some(("p", "</p"))
-                } else if raw_tag.eq_ignore_ascii_case("h1") {
-                    Some(("h1", "</h1"))
-                } else if raw_tag.eq_ignore_ascii_case("h2") {
-                    Some(("h2", "</h2"))
-                } else if raw_tag.eq_ignore_ascii_case("h3") {
-                    Some(("h3", "</h3"))
-                } else if raw_tag.eq_ignore_ascii_case("h4") {
-                    Some(("h4", "</h4"))
-                } else if raw_tag.eq_ignore_ascii_case("h5") {
-                    Some(("h5", "</h5"))
-                } else if raw_tag.eq_ignore_ascii_case("h6") {
-                    Some(("h6", "</h6"))
-                } else {
-                    None
-                };
-                if let Some((tag_name, close)) = fast_tag {
-                    if bytes.get(name_end) == Some(&b'>') {
-                        let inner_start = name_end + 1;
-                        let close_at = match html[inner_start..].find(close) {
-                            Some(rel) => inner_start + rel,
-                            None => return None,
-                        };
-                        let inner = &html[inner_start..close_at];
-                        if inner.contains('<') {
-                            return None;
-                        }
-                        let after = close_at + close.len();
-                        let gt = match html.as_bytes().get(after) {
-                            Some(b'>') => after,
-                            Some(byte) if byte.is_ascii_whitespace() => {
-                                match html[after..].find('>') {
-                                    Some(rel) => after + rel,
-                                    None => return None,
-                                }
-                            }
-                            _ => return None,
-                        };
-                        let text = if inner.contains('&') {
-                            decode_entities(inner)
-                        } else {
-                            inner.to_string()
-                        };
-                        blocks.push(RawBlock {
-                            tag: tag_name.to_string(),
-                            attrs: Vec::new(),
-                            text,
-                        });
-                        i = gt + 1;
-                        continue;
-                    }
-                }
-            }
-            let (tag, name_len) = read_tag_name(html, i + 1)?;
-            let parsed = read_tag(html, i + 1 + name_len)?;
-            i = parsed.end;
-            if tag == "style" || tag == "script" || tag == "title" || tag == "textarea" {
-                let (_, end) = read_raw_text(html, i, &tag);
-                i = end;
-                continue;
-            }
-            if tag == "link" || is_void(&tag) {
-                continue;
-            }
-            if is_skipped(&tag) {
-                i = find_matching_close(html, i, &tag)?;
-                continue;
-            }
-            if !matches!(tag.as_str(), "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
-                return None;
-            }
-            if parsed.self_closing {
-                return None;
-            }
-            for (name, _) in &parsed.attrs {
-                if !matches!(name.as_str(), "id" | "name" | "class") {
-                    return None;
-                }
-            }
-            let close = format!("</{tag}");
-            let close_at = find_ci(html, i, &close)?;
-            let inner = &html[i..close_at];
-            if inner.contains('<') {
-                return None;
-            }
-            let after_name = html[close_at + close.len()..].chars().next()?;
-            if !after_name.is_whitespace() && after_name != '>' {
-                return None;
-            }
-            let gt = html[close_at..].find('>').map(|rel| close_at + rel)?;
-            let text = decode_entities(inner);
-            blocks.push(RawBlock {
-                tag,
-                attrs: parsed.attrs,
-                text,
-            });
-            i = gt + 1;
-        }
-        if blocks.is_empty() {
-            None
-        } else {
-            Some(blocks)
-        }
-    }
-
-    pub(super) fn flat_blocks(html: &str) -> Option<Vec<RawBlock>> {
-        if let Some(fast) = flat_blocks_fast(html) {
-            return Some(fast);
-        }
-        let parsed = parse_html(html);
-        let arena = &parsed.arena;
-        let mut blocks = Vec::new();
-        fn walk(arena: &Arena, id: usize, blocks: &mut Vec<RawBlock>) -> bool {
-            let node = &arena.nodes[id];
-            if node.is_text {
-                return node.text.trim().is_empty();
-            }
-            if node.tag == "#document" {
-                for child in &node.children {
-                    if !walk(arena, *child, blocks) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            if !matches!(
-                node.tag.as_str(),
-                "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
-            ) {
-                return false;
-            }
-            for (name, _) in &node.attrs {
-                if !matches!(name.as_str(), "id" | "name" | "class") {
-                    return false;
-                }
-            }
-            let mut text = String::new();
-            for child in &node.children {
-                let child_node = &arena.nodes[*child];
-                if !child_node.is_text {
-                    return false;
-                }
-                text.push_str(&child_node.text);
-            }
-            blocks.push(RawBlock {
-                tag: node.tag.clone(),
-                attrs: node.attrs.clone(),
-                text,
-            });
-            true
-        }
-        for child in &arena.nodes[parsed.root].children {
-            if !walk(arena, *child, &mut blocks) {
-                return None;
-            }
-        }
-        if blocks.is_empty() {
-            return None;
-        }
-        Some(blocks)
-    }
-
     pub(super) fn parse_html(input: &str) -> Parsed {
         let html = input.strip_prefix('\u{feff}').unwrap_or(input);
         let mut arena = Arena {
@@ -955,11 +723,10 @@ mod split {
             );
         }
 
-        Parsed { arena, root: 0 }
+        Parsed { arena }
     }
 
 }
 
-mod flatflow;
 mod measure;
 mod richflow;

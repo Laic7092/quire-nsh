@@ -146,20 +146,34 @@ mod tests {
     }
 
     #[test]
-    fn flat_layout_uses_native_line_measurements() {
+    fn simple_layout_uses_native_line_measurements() {
         let opts = options(&["body{margin:0}p{margin:0}"]);
         let html = "<p>第一段正文。</p><p>第二段正文。</p>";
         let raw = api::measure_html(html, &opts);
         let requests: Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(requests["rich"], json!(false));
+        assert_eq!(requests["rich"], json!(true));
         assert_eq!(requests["requests"].as_array().unwrap().len(), 2);
         let measured = measurements_for(&requests, 31.0, 2);
         let raw = api::layout_html_measured(html, &opts, &measured);
         let layout: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(layout["ok"], json!(true));
-        assert_eq!(layout["blocks"][0][5].as_f64(), Some(62.0));
-        assert_eq!(layout["blocks"][1][5].as_f64(), Some(62.0));
+        assert_eq!(layout["blocks"].as_array().unwrap().len(), 2);
+        assert_eq!(layout["blocks"][0]["height"].as_f64(), Some(62.0));
+        assert_eq!(layout["blocks"][1]["height"].as_f64(), Some(62.0));
         assert!(layout["pages"].as_array().unwrap().len() > 0);
+    }
+
+    #[test]
+    fn theme_and_highlight_fields_never_change_layout_input() {
+        let opts = options(&["body{margin:0}p{margin:0}"]);
+        let html = "<p><strong>同一段</strong>正文。</p>";
+        let base = api::measure_html(html, &opts);
+        let mut themed: Value = serde_json::from_str(&opts).unwrap();
+        themed["palette"]["foreground"] = json!("#d7d3cc");
+        themed["palette"]["background"] = json!("#131316");
+        themed["highlights"] = json!(["同一段"]);
+        let other = api::measure_html(html, &themed.to_string());
+        assert_eq!(base, other);
     }
 
     #[test]
@@ -180,4 +194,29 @@ mod tests {
         assert_eq!(layout["blocks"][0]["height"].as_f64(), Some(31.0));
         assert_eq!(layout["blocks"][0]["lines"][0][2], json!(0));
     }
+
+    #[test]
+    fn many_paragraphs_lay_out_in_monotonic_flow_order() {
+        let opts = options(&["body{margin:0}p{margin:0}"]);
+        let html = (0..120)
+            .map(|index| format!("<p>长段落{index} 内容测试。</p>"))
+            .collect::<String>();
+        let raw = api::measure_html(&html, &opts);
+        let requests: Value = serde_json::from_str(&raw).unwrap();
+        let measured = measurements_for(&requests, 31.0, 1);
+        let raw = api::layout_html_measured(&html, &opts, &measured);
+        let layout: Value = serde_json::from_str(&raw).unwrap();
+        let blocks = layout["blocks"].as_array().unwrap();
+        assert_eq!(blocks.len(), 120);
+        let mut last = -1.0;
+        for block in blocks {
+            let y = block["y"].as_f64().unwrap();
+            assert!(y > last, "block y must increase: {y} after {last}");
+            last = y;
+        }
+        let pages = layout["pages"].as_array().unwrap();
+        assert!(!pages.is_empty());
+        assert!(pages[0]["start"].as_f64().unwrap() < pages[pages.len() - 1]["start"].as_f64().unwrap());
+    }
+
 }

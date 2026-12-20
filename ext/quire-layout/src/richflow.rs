@@ -5,6 +5,9 @@
 //! pagination and the CSS subset EPUB books use.
 
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::Value;
 
@@ -94,8 +97,6 @@ struct Style {
     widows: u32,
     overflow: String,
     content: Option<String>,
-    card: String,
-    theme_dark: bool,
 }
 
 #[derive(Clone)]
@@ -106,14 +107,8 @@ struct Settings {
     font_size: f64,
     line_height: f64,
     paragraph_spacing: f64,
-    foreground: String,
-    accent: String,
-    card: String,
     font_family: String,
-    theme_dark: bool,
     image_sizes: HashMap<String, (f64, f64)>,
-    highlights: Vec<String>,
-    highlight_color: String,
 }
 
 fn get_attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -132,18 +127,6 @@ fn parse_settings(options: &Value) -> Option<Settings> {
     if !(width > 0.0 && height > 0.0 && font_size > 0.0 && line_height > 0.0) {
         return None;
     }
-    let palette = options.get("palette");
-    let palette_str = |name: &str, fallback: &str| {
-        palette
-            .and_then(|value| value.get(name))
-            .and_then(Value::as_str)
-            .unwrap_or(fallback)
-            .to_string()
-    };
-    let foreground = palette_str("foreground", "#111111");
-    let background = palette_str("background", "#ffffff");
-    let accent = palette_str("accent", "#2563eb");
-    let card = palette_str("card", "#f3f4f6");
     let mut image_sizes = HashMap::new();
     if let Some(Value::Object(map)) = options.get("imageSizes") {
         for (key, value) in map {
@@ -154,21 +137,6 @@ fn parse_settings(options: &Value) -> Option<Settings> {
             }
         }
     }
-    let mut highlights = Vec::new();
-    if let Some(Value::Array(items)) = options.get("highlights") {
-        for item in items {
-            if let Some(text) = item.as_str() {
-                if !text.trim().is_empty() {
-                    highlights.push(text.trim().to_string());
-                }
-            }
-        }
-    }
-    let highlight_color = options
-        .get("highlightColor")
-        .and_then(Value::as_str)
-        .unwrap_or(if background == "#131316" { "#facc1555" } else { "#fde68a" })
-        .to_string();
     Some(Settings {
         width,
         height,
@@ -179,18 +147,12 @@ fn parse_settings(options: &Value) -> Option<Settings> {
         font_size,
         line_height,
         paragraph_spacing: num("paragraphSpacing").unwrap_or(0.0),
-        foreground,
-        accent,
-        card,
         font_family: options
             .get("fontFamily")
             .and_then(Value::as_str)
             .unwrap_or("book")
             .to_string(),
-        theme_dark: background == "#131316",
         image_sizes,
-        highlights,
-        highlight_color,
     })
 }
 
@@ -200,7 +162,7 @@ fn base_style(settings: &Settings) -> Style {
         visibility: "visible".to_string(),
         position: "static".to_string(),
         float: "none".to_string(),
-        color: settings.foreground.clone(),
+        color: "quire:foreground".to_string(),
         background_color: None,
         opacity: 1.0,
         font_size: settings.font_size,
@@ -262,8 +224,6 @@ fn base_style(settings: &Settings) -> Style {
         widows: 2,
         overflow: "visible".to_string(),
         content: None,
-        card: settings.card.clone(),
-        theme_dark: settings.theme_dark,
     }
 }
 
@@ -360,7 +320,7 @@ fn ua_defaults(node: &ArenaNode, parent: &Style, settings: &Settings) -> Style {
         }
         "a" => {
             if get_attr(&node.attrs, "href").is_some() {
-                style.color = settings.accent.clone();
+                style.color = "quire:accent".to_string();
                 style.text_decoration_line = "underline".to_string();
             }
         }
@@ -1276,8 +1236,9 @@ fn media_matches(media: &str, settings: &Settings) -> bool {
                         let name = name.trim();
                         let value = value.trim();
                         if name == "prefers-color-scheme" {
-                            let scheme = if settings.theme_dark { "dark" } else { "light" };
-                            if value != scheme && value != "no-preference" {
+                            // Layout is recycled across reader themes; color
+                            // schemes are resolved at draw time instead.
+                            if value == "dark" {
                                 ok = false;
                             }
                         } else if name == "max-width" {
@@ -2033,9 +1994,99 @@ fn apply_decl(style: &mut Style, name: &str, raw: &str, parent: &Style, settings
     }
 }
 
-fn collect_matched(arena: &Arena, node_id: usize, rules: &[Rule], pseudo: Option<&str>) -> Vec<(u8, u32, u64, Decl)> {
+/// Rightmost-compound buckets so the cascade only tests rules whose final
+/// compound can match the current element. Matching still walks selectors
+/// right to left with the same specificity and source order as before.
+struct RuleIndex {
+    by_tag: HashMap<String, Vec<usize>>,
+    by_id: HashMap<String, Vec<usize>>,
+    by_class: HashMap<String, Vec<usize>>,
+    universal: Vec<usize>,
+    has_pseudo: bool,
+}
+
+impl RuleIndex {
+    fn build(rules: &[Rule]) -> Self {
+        let mut index = RuleIndex {
+            by_tag: HashMap::new(),
+            by_id: HashMap::new(),
+            by_class: HashMap::new(),
+            universal: Vec::new(),
+            has_pseudo: false,
+        };
+        for (rule_index, rule) in rules.iter().enumerate() {
+            for selector in &rule.selectors {
+                if selector.pseudo_elem.is_some() {
+                    index.has_pseudo = true;
+                }
+                let Some(last) = selector.compounds.last() else {
+                    continue;
+                };
+                if let Some(tag) = &last.tag {
+                    index
+                        .by_tag
+                        .entry(tag.clone())
+                        .or_default()
+                        .push(rule_index);
+                } else if let Some(id) = &last.id {
+                    index
+                        .by_id
+                        .entry(id.clone())
+                        .or_default()
+                        .push(rule_index);
+                } else if !last.classes.is_empty() {
+                    for class in &last.classes {
+                        index
+                            .by_class
+                            .entry(class.clone())
+                            .or_default()
+                            .push(rule_index);
+                    }
+                } else {
+                    index.universal.push(rule_index);
+                }
+            }
+        }
+        index
+    }
+
+    fn candidates(&self, arena: &Arena, node_id: usize) -> Vec<usize> {
+        let node = &arena.nodes[node_id];
+        let mut out = self.universal.clone();
+        if let Some(bucket) = self.by_tag.get(&node.tag) {
+            out.extend(bucket.iter().copied());
+        }
+        if let Some(id) = get_attr(&node.attrs, "id") {
+            if let Some(bucket) = self.by_id.get(id) {
+                out.extend(bucket.iter().copied());
+            }
+        }
+        if let Some(classes) = get_attr(&node.attrs, "class") {
+            for class in classes.split_whitespace() {
+                if let Some(bucket) = self.by_class.get(class) {
+                    out.extend(bucket.iter().copied());
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+fn collect_matched(
+    arena: &Arena,
+    node_id: usize,
+    rules: &[Rule],
+    index: &RuleIndex,
+    pseudo: Option<&str>,
+) -> Vec<(u8, u32, u64, Decl)> {
+    if pseudo.is_some() && !index.has_pseudo {
+        return Vec::new();
+    }
     let mut entries: Vec<(u8, u32, u64, Decl)> = Vec::new();
-    for rule in rules {
+    for rule_index in index.candidates(arena, node_id) {
+        let rule = &rules[rule_index];
         let mut best: Option<u32> = None;
         for selector in &rule.selectors {
             if let Some(spec) = selector_matches_element(arena, node_id, selector, pseudo) {
@@ -2043,11 +2094,11 @@ fn collect_matched(arena: &Arena, node_id: usize, rules: &[Rule], pseudo: Option
             }
         }
         if let Some(spec) = best {
-            for (index, decl) in rule.decls.iter().enumerate() {
+            for (decl_index, decl) in rule.decls.iter().enumerate() {
                 entries.push((
                     if decl.important { 1 } else { 0 },
                     spec,
-                    (rule.order as u64) * 8192 + index as u64,
+                    (rule.order as u64) * 8192 + decl_index as u64,
                     decl.clone(),
                 ));
             }
@@ -2055,11 +2106,11 @@ fn collect_matched(arena: &Arena, node_id: usize, rules: &[Rule], pseudo: Option
     }
     if pseudo.is_none() {
         if let Some(inline) = get_attr(&arena.nodes[node_id].attrs, "style") {
-            for (index, decl) in parse_decls(inline).into_iter().enumerate() {
+            for (decl_index, decl) in parse_decls(inline).into_iter().enumerate() {
                 entries.push((
                     if decl.important { 1 } else { 0 },
                     100_000,
-                    2_000_000_000 + index as u64,
+                    2_000_000_000 + decl_index as u64,
                     decl,
                 ));
             }
@@ -2069,7 +2120,7 @@ fn collect_matched(arena: &Arena, node_id: usize, rules: &[Rule], pseudo: Option
     entries
 }
 
-fn finish_style(style: &mut Style, node: &ArenaNode, parent: &Style, settings: &Settings, is_pseudo: bool) {
+fn finish_style(style: &mut Style, node: &ArenaNode, _parent: &Style, settings: &Settings, is_pseudo: bool) {
     if !is_pseudo {
         style.line_height = (style.font_size * settings.line_height).round().max(1.0);
         if settings.font_family != "book"
@@ -2082,17 +2133,6 @@ fn finish_style(style: &mut Style, node: &ArenaNode, parent: &Style, settings: &
             let extra = (settings.font_size * settings.line_height).max(1.0) * settings.paragraph_spacing;
             style.margin_bottom = Len::px(style.margin_bottom.px + extra);
         }
-        // Keep explicit colors readable against the reader theme.
-        let parent_bg = parent.background_color.clone();
-        let _ = parent_bg;
-        if style.theme_dark {
-            if style.background_color.is_some() {
-                let lower = style.background_color.as_deref().unwrap_or("").to_ascii_lowercase();
-                if matches!(lower.as_str(), "#fff" | "#ffffff" | "white") {
-                    style.background_color = Some(style.card.clone());
-                }
-            }
-        }
     }
 }
 
@@ -2102,6 +2142,22 @@ struct NodeStyles {
     after: Vec<Option<(Style, String)>>,
 }
 
+fn local_vars(
+    parent_vars: &HashMap<String, String>,
+    entries: &[(u8, u32, u64, Decl)],
+) -> Option<HashMap<String, String>> {
+    if !entries.iter().any(|(_, _, _, decl)| decl.name.starts_with("--")) {
+        return None;
+    }
+    let mut vars = parent_vars.clone();
+    for (_, _, _, decl) in entries {
+        if decl.name.starts_with("--") {
+            vars.insert(decl.name.clone(), resolve_vars(&decl.value, &vars, 0));
+        }
+    }
+    Some(vars)
+}
+
 fn compute_styles(arena: &Arena, rules: &[Rule], settings: &Settings) -> NodeStyles {
     let len = arena.nodes.len();
     let mut out = NodeStyles {
@@ -2109,12 +2165,14 @@ fn compute_styles(arena: &Arena, rules: &[Rule], settings: &Settings) -> NodeSty
         before: vec![None; len],
         after: vec![None; len],
     };
+    let index = RuleIndex::build(rules);
     let base = base_style(settings);
     let root_base = base.clone();
     fn visit(
         arena: &Arena,
         node_id: usize,
         rules: &[Rule],
+        index: &RuleIndex,
         settings: &Settings,
         parent_style: &Style,
         parent_vars: &HashMap<String, String>,
@@ -2126,62 +2184,45 @@ fn compute_styles(arena: &Arena, rules: &[Rule], settings: &Settings) -> NodeSty
         }
         let node = &arena.nodes[node_id];
         let style;
-        let mut vars = parent_vars.clone();
+        let own_vars;
         if is_document {
             style = parent_style.clone();
-        } else if node.tag == "html" || node.tag == "body" {
-            let mut s = ua_defaults(node, parent_style, settings);
-            let entries = collect_matched(arena, node_id, rules, None);
-            for (_, _, _, decl) in &entries {
-                if decl.name.starts_with("--") {
-                    vars.insert(decl.name.clone(), resolve_vars(&decl.value, &vars, 0));
-                }
-            }
-            for (_, _, _, decl) in &entries {
-                if decl.name.starts_with("--") {
-                    continue;
-                }
-                let value = resolve_vars(&decl.value, &vars, 0);
-                apply_decl(&mut s, &decl.name, &value, parent_style, settings);
-            }
-            finish_style(&mut s, node, parent_style, settings, false);
-            style = s;
+            own_vars = None;
         } else {
             let mut s = ua_defaults(node, parent_style, settings);
-            let entries = collect_matched(arena, node_id, rules, None);
-            for (_, _, _, decl) in &entries {
-                if decl.name.starts_with("--") {
-                    vars.insert(decl.name.clone(), resolve_vars(&decl.value, &vars, 0));
-                }
-            }
+            let entries = collect_matched(arena, node_id, rules, index, None);
+            own_vars = local_vars(parent_vars, &entries);
+            let vars = own_vars.as_ref().unwrap_or(parent_vars);
             for (_, _, _, decl) in &entries {
                 if decl.name.starts_with("--") {
                     continue;
                 }
-                let value = resolve_vars(&decl.value, &vars, 0);
+                let value = resolve_vars(&decl.value, vars, 0);
                 apply_decl(&mut s, &decl.name, &value, parent_style, settings);
             }
             finish_style(&mut s, node, parent_style, settings, false);
-            // Pseudo elements before/after.
-            for (pseudo_name, slot) in [("before", 0), ("after", 1)] {
-                let entries = collect_matched(arena, node_id, rules, Some(pseudo_name));
-                if entries.is_empty() {
-                    continue;
-                }
-                let mut ps = inherit_style(&s, settings);
-                ps.display = "inline".to_string();
-                for (_, _, _, decl) in &entries {
-                    let value = resolve_vars(&decl.value, &vars, 0);
-                    apply_decl(&mut ps, &decl.name, &value, &s, settings);
-                }
-                ps.line_height = (ps.font_size * settings.line_height).round().max(1.0);
-                let pseudo_content = ps.content.clone();
-                if let Some(content) = pseudo_content {
-                    if !content.is_empty() {
-                        if slot == 0 {
-                            out.before[node_id] = Some((ps, content));
-                        } else {
-                            out.after[node_id] = Some((ps, content));
+            if node.tag != "html" && node.tag != "body" {
+                // Pseudo elements before/after.
+                for (pseudo_name, slot) in [("before", 0), ("after", 1)] {
+                    let entries = collect_matched(arena, node_id, rules, index, Some(pseudo_name));
+                    if entries.is_empty() {
+                        continue;
+                    }
+                    let mut ps = inherit_style(&s, settings);
+                    ps.display = "inline".to_string();
+                    for (_, _, _, decl) in &entries {
+                        let value = resolve_vars(&decl.value, vars, 0);
+                        apply_decl(&mut ps, &decl.name, &value, &s, settings);
+                    }
+                    ps.line_height = (ps.font_size * settings.line_height).round().max(1.0);
+                    let pseudo_content = ps.content.clone();
+                    if let Some(content) = pseudo_content {
+                        if !content.is_empty() {
+                            if slot == 0 {
+                                out.before[node_id] = Some((ps, content));
+                            } else {
+                                out.after[node_id] = Some((ps, content));
+                            }
                         }
                     }
                 }
@@ -2189,11 +2230,22 @@ fn compute_styles(arena: &Arena, rules: &[Rule], settings: &Settings) -> NodeSty
             style = s;
         }
         out.styles[node_id] = Some(style.clone());
+        let vars = own_vars.as_ref().unwrap_or(parent_vars);
         for child in &node.children {
-            visit(arena, *child, rules, settings, &style, &vars, out, false);
+            visit(arena, *child, rules, index, settings, &style, vars, out, false);
         }
     }
-    visit(arena, 0, rules, settings, &root_base, &HashMap::new(), &mut out, true);
+    visit(
+        arena,
+        0,
+        rules,
+        &index,
+        settings,
+        &root_base,
+        &HashMap::new(),
+        &mut out,
+        true,
+    );
     out
 }
 
@@ -2232,40 +2284,6 @@ enum InlineOut {
 
 fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
-}
-
-fn slice_utf16(text: &str, from: usize, to: usize) -> String {
-    if to <= from {
-        return String::new();
-    }
-    let mut out = String::new();
-    let mut units = 0usize;
-    for ch in text.chars() {
-        let len = ch.len_utf16();
-        if units >= from && units + len <= to {
-            out.push(ch);
-        } else if units < to && units + len > from {
-            // Split surrogate pairs only if explicitly requested (rare).
-            out.push(ch);
-        }
-        units += len;
-        if units >= to {
-            break;
-        }
-    }
-    out
-}
-
-fn inline_length(node: &InlineOut) -> usize {
-    match node {
-        InlineOut::Text { text, .. } => utf16_len(text),
-        InlineOut::Br { .. } => 1,
-        InlineOut::Image { .. } => 1,
-        InlineOut::Ruby { base, rt, .. } => {
-            base.iter().map(inline_length).sum::<usize>() + utf16_len(rt)
-        }
-        InlineOut::Group { children, .. } => children.iter().map(inline_length).sum(),
-    }
 }
 
 fn has_inline_image(nodes: &[InlineOut]) -> bool {
@@ -2679,107 +2697,6 @@ fn visit_inline_node(
             children,
         });
     }
-}
-
-fn apply_highlights(
-    nodes: Vec<InlineOut>,
-    plain: &str,
-    highlights: &[String],
-    color: &str,
-) -> Vec<InlineOut> {
-    if highlights.is_empty() || plain.is_empty() {
-        return nodes;
-    }
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
-    for text in highlights {
-        let needle = text.trim();
-        if needle.is_empty() {
-            continue;
-        }
-        let mut search_from = 0usize;
-        while let Some(found) = plain[search_from..].find(needle) {
-            let byte_at = search_from + found;
-            let start = utf16_len(&plain[..byte_at]);
-            let end = start + utf16_len(needle);
-            if !ranges.iter().any(|(rs, re)| start < *re && end > *rs) {
-                ranges.push((start, end));
-                break;
-            }
-            search_from = byte_at + needle.len();
-            if search_from >= plain.len() {
-                break;
-            }
-        }
-    }
-    if ranges.is_empty() {
-        return nodes;
-    }
-    ranges.sort_by_key(|range| range.0);
-    fn visit(nodes: Vec<InlineOut>, ranges: &[(usize, usize)], cursor: &mut usize, color: &str) -> Vec<InlineOut> {
-        let mut out = Vec::new();
-        for node in nodes {
-            let start = *cursor;
-            let end = start + inline_length(&node);
-            *cursor = end;
-            let overlapping: Vec<&(usize, usize)> = ranges
-                .iter()
-                .filter(|(rs, re)| *rs < end && *re > start)
-                .collect();
-            if overlapping.is_empty() {
-                out.push(node);
-                continue;
-            }
-            match node {
-                InlineOut::Text { text, style, .. } => {
-                    let len = utf16_len(&text);
-                    let mut local = 0usize;
-                    for (rs, re) in &overlapping {
-                        let from = rs.saturating_sub(start).min(len);
-                        let to = re.saturating_sub(start).min(len);
-                        if to <= from {
-                            continue;
-                        }
-                        if from > local {
-                            let piece = slice_utf16(&text, local, from);
-                            if !piece.is_empty() {
-                                out.push(InlineOut::Text { text: piece, style, highlight: None });
-                            }
-                        }
-                        let inner = slice_utf16(&text, from, to);
-                        if !inner.is_empty() {
-                            out.push(InlineOut::Text {
-                                text: inner,
-                                style,
-                                highlight: Some(color.to_string()),
-                            });
-                        }
-                        local = to;
-                    }
-                    if local < len {
-                        let piece = slice_utf16(&text, local, len);
-                        if !piece.is_empty() {
-                            out.push(InlineOut::Text { text: piece, style, highlight: None });
-                        }
-                    }
-                }
-                InlineOut::Group { style, href, highlight, children } => {
-                    let highlight = highlight.or_else(|| Some(color.to_string()));
-                    let mut child_cursor = start;
-                    let transformed = visit(children, ranges, &mut child_cursor, color);
-                    out.push(InlineOut::Group {
-                        style,
-                        href,
-                        highlight,
-                        children: transformed,
-                    });
-                }
-                other => out.push(other),
-            }
-        }
-        out
-    }
-    let mut cursor = 0usize;
-    visit(nodes, &ranges, &mut cursor, color)
 }
 
 // ---------------------------------------------------------------------------
@@ -3750,7 +3667,6 @@ fn flush_inline_marked(
     if plain.is_empty() && !has_inline_image(&nodes) {
         return;
     }
-    let nodes = apply_highlights(nodes, &plain, &settings.highlights, &settings.highlight_color);
     let block_index = builder.blocks.len();
     let id = format!("b{}", block_index + 1);
     let Some((lines, height)) = builder.resolve_lines(
@@ -4833,24 +4749,68 @@ fn serialize_requests(settings: &Settings, builder: &Builder, width: f64, height
     out
 }
 
-fn run_layout(html: &str, options_json: &str, measure_mode: MeasureMode) -> String {
-    let result = (|| -> Option<String> {
-        let options: Value = serde_json::from_str(options_json).ok()?;
-        let settings = parse_settings(&options)?;
-        let parsed = parse_html(html);
-        let arena = parsed.arena;
-        let mut rules = Vec::new();
-        let mut order = 0usize;
-        if let Some(Value::Array(sheets)) = options.get("sheets") {
-            for sheet in sheets {
-                if let Some(css) = sheet.as_str() {
-                    parse_rules_into(&css_owned(css), &settings, &mut rules, &mut order);
-                }
+struct PreparedChapter {
+    arena: Arena,
+    node_styles: NodeStyles,
+    settings: Settings,
+}
+
+static PREPARED_CACHE: OnceLock<Mutex<HashMap<(u64, usize, usize), Arc<PreparedChapter>>>> =
+    OnceLock::new();
+
+fn prepared_key(html: &str, options_json: &str) -> (u64, usize, usize) {
+    let mut hasher = DefaultHasher::new();
+    html.hash(&mut hasher);
+    options_json.hash(&mut hasher);
+    (hasher.finish(), html.len(), options_json.len())
+}
+
+/// Parsing HTML, cascading CSS and computing node styles are identical in the
+/// measure pass and the measured layout pass. Keep the result so the second
+/// pass reuses it instead of parsing and cascading the chapter twice.
+fn prepare_chapter(html: &str, options_json: &str) -> Option<Arc<PreparedChapter>> {
+    let key = prepared_key(html, options_json);
+    let cache = PREPARED_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(prepared) = guard.get(&key) {
+            return Some(prepared.clone());
+        }
+    }
+    let options: Value = serde_json::from_str(options_json).ok()?;
+    let settings = parse_settings(&options)?;
+    let parsed = parse_html(html);
+    let mut rules = Vec::new();
+    let mut order = 0usize;
+    if let Some(Value::Array(sheets)) = options.get("sheets") {
+        for sheet in sheets {
+            if let Some(css) = sheet.as_str() {
+                parse_rules_into(&css_owned(css), &settings, &mut rules, &mut order);
             }
         }
-        let node_styles = compute_styles(&arena, &rules, &settings);
+    }
+    let node_styles = compute_styles(&parsed.arena, &rules, &settings);
+    let prepared = Arc::new(PreparedChapter {
+        arena: parsed.arena,
+        node_styles,
+        settings,
+    });
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 16 {
+            guard.clear();
+        }
+        guard.insert(key, prepared.clone());
+    }
+    Some(prepared)
+}
+
+fn run_layout(html: &str, options_json: &str, measure_mode: MeasureMode) -> String {
+    let result = (|| -> Option<String> {
+        let prepared = prepare_chapter(html, options_json)?;
+        let settings = &prepared.settings;
+        let arena = &prepared.arena;
+        let node_styles = &prepared.node_styles;
         let mut builder = Builder::new(settings.width, measure_mode);
-        let body_id = find_body(&arena).unwrap_or(0);
+        let body_id = find_body(arena).unwrap_or(0);
         let mut cursor = Cursor { y: 0.0, prev_margin_bottom: 0.0 };
         if body_id != 0 {
             layout_box(
@@ -4859,15 +4819,15 @@ fn run_layout(html: &str, options_json: &str, measure_mode: MeasureMode) -> Stri
                 settings.width,
                 &mut cursor,
                 None,
-                &arena,
-                &node_styles,
-                &settings,
+                arena,
+                node_styles,
+                settings,
                 &mut builder,
                 None,
             );
         } else {
             // No body wrapper: treat document children as a virtual body.
-            let base = node_styles.styles[0].clone().unwrap_or_else(|| base_style(&settings));
+            let base = node_styles.styles[0].clone().unwrap_or_else(|| base_style(settings));
             let base_idx = builder.intern_style(&base);
             layout_children(
                 0,
@@ -4875,9 +4835,9 @@ fn run_layout(html: &str, options_json: &str, measure_mode: MeasureMode) -> Stri
                 settings.width,
                 &mut cursor,
                 None,
-                &arena,
-                &node_styles,
-                &settings,
+                arena,
+                node_styles,
+                settings,
                 &mut builder,
                 None,
             );
@@ -4885,14 +4845,14 @@ fn run_layout(html: &str, options_json: &str, measure_mode: MeasureMode) -> Stri
         }
         let height = builder.max_bottom.max(1.0);
         if matches!(builder.measure_mode, MeasureMode::Collect) {
-            return Some(serialize_requests(&settings, &builder, settings.width, height));
+            return Some(serialize_requests(settings, &builder, settings.width, height));
         }
         let pages = if settings.paginate {
             paginate_units(&builder.units, &builder.blocks, settings.height)
         } else {
             Vec::new()
         };
-        Some(serialize_output(&settings, &builder, settings.width, height, &pages))
+        Some(serialize_output(settings, &builder, settings.width, height, &pages))
     })();
     result.unwrap_or_else(|| "{\"ok\":false}".to_string())
 }

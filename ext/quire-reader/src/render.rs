@@ -1,6 +1,11 @@
 //! Rendering native layout JSON directly with NSH text/image primitives.
 //! Pages are clipped views of the chapter's continuous flow; inline spans
 //! keep their computed styles, links, images, ruby and highlights.
+//!
+//! Layout colors carry theme sentinels (`quire:foreground`, `quire:accent`),
+//! so a theme change only redraws the visible primitives and never invalidates
+//! measured layout. Annotations are applied here too, by splitting the
+//! already-measured inline runs at render time.
 
 use nsh_core::EllipsizeMode;
 use nsh_core::LineHeight;
@@ -13,6 +18,10 @@ use std::str::FromStr;
 pub struct Palette {
     pub muted: Hsla,
     pub background: Hsla,
+    pub foreground: Hsla,
+    pub accent: Hsla,
+    pub card: Hsla,
+    pub dark: bool,
 }
 
 impl Palette {
@@ -23,11 +32,22 @@ impl Palette {
                 .and_then(|s| Hsla::from_str(s).ok())
                 .unwrap_or_else(|| Hsla::from(rgb(fallback)))
         };
-        let _ = (color("foreground", 0x1b1b1f), color("accent", 0x2563eb));
+        let background_raw = v
+            .get("background")
+            .and_then(Value::as_str)
+            .unwrap_or("#ffffff");
         Self {
             muted: color("muted", 0x71717a),
             background: color("background", 0xffffff),
+            foreground: color("foreground", 0x1b1b1f),
+            accent: color("accent", 0x2563eb),
+            card: color("card", 0xf6f6f7),
+            dark: background_raw.eq_ignore_ascii_case("#131316"),
         }
+    }
+
+    pub fn light() -> Self {
+        Self::from_json(&Value::Null)
     }
 }
 
@@ -52,10 +72,113 @@ pub fn num(v: &Value, key: &str, fallback: f64) -> f64 {
     v.get(key).and_then(Value::as_f64).unwrap_or(fallback)
 }
 
-pub fn color_of(v: &Value, key: &str) -> Option<Hsla> {
-    v.get(key)
-        .and_then(Value::as_str)
-        .and_then(|s| Hsla::from_str(s).ok())
+fn parse_color(raw: &str, palette: &Palette) -> Option<Hsla> {
+    match raw {
+        "quire:foreground" => Some(palette.foreground),
+        "quire:accent" => Some(palette.accent),
+        "quire:card" => Some(palette.card),
+        _ => Hsla::from_str(raw).ok(),
+    }
+}
+
+fn color_of(v: &Value, key: &str, palette: &Palette) -> Option<Hsla> {
+    let raw = v.get(key).and_then(Value::as_str)?;
+    if key == "backgroundColor"
+        && palette.dark
+        && matches!(raw.to_ascii_lowercase().as_str(), "#fff" | "#ffffff" | "white")
+    {
+        return Some(palette.card);
+    }
+    parse_color(raw, palette)
+}
+
+#[derive(Clone)]
+struct ChapterHighlights {
+    needles: Vec<String>,
+    color: Hsla,
+}
+
+impl ChapterHighlights {
+    fn from_annotations(annotations: &Value, chapter: u32, palette: &Palette) -> Self {
+        let mut needles = Vec::new();
+        if let Some(list) = annotations.as_array() {
+            for item in list {
+                let ch = item
+                    .get("chapter")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(u64::MAX) as u32;
+                if ch != chapter {
+                    continue;
+                }
+                let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
+                if kind != "highlight" && kind != "note" {
+                    continue;
+                }
+                let text = item
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if !text.is_empty() && !needles.iter().any(|existing| existing == text) {
+                    needles.push(text.to_string());
+                }
+            }
+        }
+        let highlight = if palette.dark { "#facc1555" } else { "#fde68a" };
+        let color = Hsla::from_str(highlight)
+            .unwrap_or_else(|_| Hsla::from(rgb(0xfde68a)));
+        Self { needles, color }
+    }
+
+    fn ranges(&self, plain: &str) -> Vec<(usize, usize)> {
+        if self.needles.is_empty() || plain.is_empty() {
+            return Vec::new();
+        }
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        for needle in &self.needles {
+            let mut from = 0usize;
+            while let Some(found) = plain[from..].find(needle.as_str()) {
+                let byte_at = from + found;
+                let start = utf16_len(&plain[..byte_at]);
+                let end = start + utf16_len(needle);
+                if !ranges.iter().any(|(rs, re)| start < *re && end > *rs) {
+                    ranges.push((start, end));
+                    break;
+                }
+                from = byte_at + needle.len();
+                if from >= plain.len() {
+                    break;
+                }
+            }
+        }
+        ranges.sort_by_key(|range| range.0);
+        ranges
+    }
+}
+
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+fn slice_utf16(text: &str, from: usize, to: usize) -> String {
+    if to <= from {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut units = 0usize;
+    for ch in text.chars() {
+        let len = ch.len_utf16();
+        if units >= from && units + len <= to {
+            out.push(ch);
+        } else if units < to && units + len > from {
+            out.push(ch);
+        }
+        units += len;
+        if units >= to {
+            break;
+        }
+    }
+    out
 }
 
 struct InlineParams {
@@ -71,13 +194,16 @@ struct InlineParams {
     vertical: String,
 }
 
-fn inline_style(style: &Value) -> InlineParams {
+fn inline_style(style: &Value, palette: &Palette) -> InlineParams {
     InlineParams {
         size: num(style, "fontSize", 18.0).max(1.0) as f32,
         line: num(style, "lineHeight", 27.0).max(1.0) as f32,
         weight: num(style, "fontWeight", 400.0).clamp(100.0, 900.0) as u16,
-        color: color_of(style, "color"),
-        family: style.get("fontFamily").and_then(Value::as_str).map(str::to_string),
+        color: color_of(style, "color", palette),
+        family: style
+            .get("fontFamily")
+            .and_then(Value::as_str)
+            .map(str::to_string),
         letter: num(style, "letterSpacing", 0.0) as f32,
         align: style
             .get("textAlign")
@@ -143,12 +269,33 @@ fn apply_style(mut el: Text, p: &InlineParams, include_block: bool) -> Text {
     el
 }
 
+fn push_text_piece(
+    out: &mut Vec<AnyElement>,
+    content: &str,
+    params: &InlineParams,
+    background: Option<Hsla>,
+) {
+    if content.is_empty() {
+        return;
+    }
+    let mut el = apply_style(text(content.to_string()), params, false);
+    if let Some(color) = background {
+        el = el.bg(color);
+    }
+    out.push(el.into_element());
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_inline(
     nodes: &[Value],
     styles: &[Value],
     link: Option<&str>,
     handlers: &PageHandlers,
     chapter: u32,
+    palette: &Palette,
+    ranges: &[(usize, usize)],
+    highlight: Option<Hsla>,
+    cursor: &mut usize,
 ) -> Vec<AnyElement> {
     let mut out: Vec<AnyElement> = Vec::new();
     for node in nodes {
@@ -158,23 +305,63 @@ fn render_inline(
             .and_then(Value::as_u64)
             .and_then(|i| styles.get(i as usize))
             .unwrap_or(&Value::Null);
-        let params = inline_style(style_value);
-        let highlight = node.get("highlight").and_then(Value::as_str).unwrap_or("");
+        let params = inline_style(style_value, palette);
+        let node_highlight = node
+            .get("highlight")
+            .and_then(Value::as_str)
+            .and_then(|raw| parse_color(raw, palette));
         match kind {
             "text" => {
                 let content = node.get("text").and_then(Value::as_str).unwrap_or("");
                 if content.is_empty() {
                     continue;
                 }
-                let mut el = apply_style(text(content.to_string()), &params, false);
-                if !highlight.is_empty() {
-                    if let Some(c) = Hsla::from_str(highlight).ok() {
-                        el = el.bg(c);
-                    }
+                let start = *cursor;
+                let len = utf16_len(content);
+                let end = start + len;
+                *cursor = end;
+                let overlapping: Vec<&(usize, usize)> = ranges
+                    .iter()
+                    .filter(|(rs, re)| *rs < end && *re > start)
+                    .collect();
+                if overlapping.is_empty() {
+                    push_text_piece(
+                        &mut out,
+                        content,
+                        &params,
+                        node_highlight.or(highlight),
+                    );
+                    continue;
                 }
-                out.push(el.into_element());
+                let mut local = 0usize;
+                for (rs, re) in overlapping {
+                    let from = rs.saturating_sub(start).min(len);
+                    let to = re.saturating_sub(start).min(len);
+                    if to <= from {
+                        continue;
+                    }
+                    if from > local {
+                        let piece = slice_utf16(content, local, from);
+                        push_text_piece(&mut out, &piece, &params, node_highlight);
+                    }
+                    let inner = slice_utf16(content, from, to);
+                    push_text_piece(
+                        &mut out,
+                        &inner,
+                        &params,
+                        node_highlight.or(highlight),
+                    );
+                    local = to;
+                }
+                if local < len {
+                    let piece = slice_utf16(content, local, len);
+                    push_text_piece(&mut out, &piece, &params, node_highlight);
+                }
             }
-            "br" => out.push(text("\n").into_element()),
+            "br" => {
+                *cursor += 1;
+                out.push(text("\n").into_element());
+            }
             "group" => {
                 let href = node
                     .get("href")
@@ -186,12 +373,20 @@ fn render_inline(
                     .and_then(Value::as_array)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
-                let kids = render_inline(children, styles, active, handlers, chapter);
+                let kids = render_inline(
+                    children,
+                    styles,
+                    active,
+                    handlers,
+                    chapter,
+                    palette,
+                    ranges,
+                    highlight.or(node_highlight),
+                    cursor,
+                );
                 let mut el = apply_style(text(""), &params, false);
-                if !highlight.is_empty() {
-                    if let Some(c) = Hsla::from_str(highlight).ok() {
-                        el = el.bg(c);
-                    }
+                if let Some(c) = node_highlight {
+                    el = el.bg(c);
                 }
                 for child in kids {
                     el = el.child(child);
@@ -213,6 +408,7 @@ fn render_inline(
                 out.push(el.into_element());
             }
             "image" => {
+                *cursor += 1;
                 let src = node.get("src").and_then(Value::as_str).unwrap_or("").to_string();
                 let alt = node.get("alt").and_then(Value::as_str).unwrap_or("").to_string();
                 let width = num(node, "width", 1.0).max(1.0) as f32;
@@ -250,7 +446,18 @@ fn render_inline(
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
                 let rt = node.get("rt").and_then(Value::as_str).unwrap_or("");
-                let base = render_inline(base_nodes, styles, link, handlers, chapter);
+                let base = render_inline(
+                    base_nodes,
+                    styles,
+                    link,
+                    handlers,
+                    chapter,
+                    palette,
+                    ranges,
+                    highlight,
+                    cursor,
+                );
+                *cursor += utf16_len(rt);
                 let mut base_text = apply_style(text(""), &params, false);
                 for child in base {
                     base_text = base_text.child(child);
@@ -281,7 +488,9 @@ fn render_inline(
 }
 
 fn href_of(node: &Value) -> Option<&str> {
-    node.get("href").and_then(Value::as_str).filter(|s| !s.is_empty())
+    node.get("href")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
 }
 
 fn block_indent(style: &Value, width: f64) -> f64 {
@@ -295,6 +504,7 @@ fn block_indent(style: &Value, width: f64) -> f64 {
 
 /// Builds one block of text exactly as it will be drawn. Measurement passes
 /// and pages use this same builder, so native line boxes always match.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_text_block(
     style: &Value,
     styles: &[Value],
@@ -303,13 +513,27 @@ pub(crate) fn build_text_block(
     width: f64,
     handlers: &PageHandlers,
     chapter: u32,
+    palette: &Palette,
+    highlight: Option<Hsla>,
+    ranges: &[(usize, usize)],
 ) -> Text {
-    let params = inline_style(style);
+    let params = inline_style(style, palette);
     let indent = block_indent(style, width);
     let mut el = match nodes {
         Some(nodes) => {
             let mut root = apply_style(text(""), &params, true);
-            for child in render_inline(nodes, styles, None, handlers, chapter) {
+            let mut cursor = 0usize;
+            for child in render_inline(
+                nodes,
+                styles,
+                None,
+                handlers,
+                chapter,
+                palette,
+                ranges,
+                highlight,
+                &mut cursor,
+            ) {
                 root = root.child(child);
             }
             root
@@ -322,14 +546,21 @@ pub(crate) fn build_text_block(
     el.w(px(width.max(1.0) as f32))
 }
 
-fn box_view(style: &Value, x: f64, y: f64, w: f64, h: f64) -> View {
+fn box_view(
+    style: &Value,
+    palette: &Palette,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) -> View {
     let mut el = view()
         .absolute()
         .left(px(x as f32))
         .top(px(y as f32))
         .w(px(w.max(1.0) as f32))
         .h(px(h.max(1.0) as f32));
-    if let Some(c) = color_of(style, "backgroundColor") {
+    if let Some(c) = color_of(style, "backgroundColor", palette) {
         el = el.bg(c);
     }
     let radius = num(style, "borderRadius", 0.0) as f32;
@@ -339,257 +570,340 @@ fn box_view(style: &Value, x: f64, y: f64, w: f64, h: f64) -> View {
     el
 }
 
+#[derive(Clone, Default, PartialEq)]
+pub struct VisiblePrimitives {
+    pub boxes: Vec<usize>,
+    pub images: Vec<usize>,
+    pub blocks: Vec<usize>,
+}
+
+#[derive(Clone, PartialEq)]
+struct IndexEntry {
+    index: usize,
+    y: f64,
+    bottom: f64,
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct PrimitiveIndex {
+    entries: Vec<IndexEntry>,
+    prefix_max_bottom: Vec<f64>,
+}
+
+impl PrimitiveIndex {
+    fn build(raw: &Value, key: &str) -> Self {
+        let mut entries = Vec::new();
+        if let Some(items) = raw.get(key).and_then(Value::as_array) {
+            for (index, item) in items.iter().enumerate() {
+                let y = num(item, "y", 0.0);
+                let h = num(item, "height", 0.0).max(0.0);
+                entries.push(IndexEntry {
+                    index,
+                    y,
+                    bottom: y + h,
+                });
+            }
+        }
+        entries.sort_by(|a, b| a.y.total_cmp(&b.y));
+        let mut prefix_max_bottom = Vec::with_capacity(entries.len());
+        let mut max_bottom = f64::NEG_INFINITY;
+        for entry in &entries {
+            max_bottom = max_bottom.max(entry.bottom);
+            prefix_max_bottom.push(max_bottom);
+        }
+        Self {
+            entries,
+            prefix_max_bottom,
+        }
+    }
+
+    fn range(&self, start: f64, end: f64) -> Vec<usize> {
+        if self.entries.is_empty() || end <= start {
+            return Vec::new();
+        }
+        // Entries with y < end are candidates; a prefix maximum lets us skip
+        // everything whose bottom is already above the range.
+        let hi = self.entries.partition_point(|entry| entry.y < end);
+        if hi == 0 {
+            return Vec::new();
+        }
+        let lo = self.prefix_max_bottom[..hi]
+            .partition_point(|max_bottom| *max_bottom <= start)
+            .min(hi);
+        let mut out: Vec<usize> = self.entries[lo..hi]
+            .iter()
+            .filter(|entry| entry.bottom > start)
+            .map(|entry| entry.index)
+            .collect();
+        // Preserve the layout's array order so section/box stacking stays the
+        // same as a full scan.
+        out.sort_unstable();
+        out
+    }
+}
+
+/// A per-chapter bundle of y-indexed primitive lists. Built once when a
+/// chapter's layout is installed, so page turns and scroll frames never scan
+/// the whole chapter again.
+#[derive(Clone, Default, PartialEq)]
+pub struct RenderIndex {
+    boxes: PrimitiveIndex,
+    images: PrimitiveIndex,
+    blocks: PrimitiveIndex,
+    pages: Vec<VisiblePrimitives>,
+}
+
+impl RenderIndex {
+    pub fn build(raw: &Value, pages: &[(f64, f64)]) -> Self {
+        let boxes = PrimitiveIndex::build(raw, "boxes");
+        let images = PrimitiveIndex::build(raw, "images");
+        let blocks = PrimitiveIndex::build(raw, "blocks");
+        let page_buckets = pages
+            .iter()
+            .map(|(start, end)| VisiblePrimitives {
+                boxes: boxes.range(*start, *end),
+                images: images.range(*start, *end),
+                blocks: blocks.range(*start, *end),
+            })
+            .collect();
+        Self {
+            boxes,
+            images,
+            blocks,
+            pages: page_buckets,
+        }
+    }
+
+    pub fn page(&self, page_index: usize, start: f64, end: f64) -> VisiblePrimitives {
+        self.pages.get(page_index).cloned().unwrap_or_else(|| VisiblePrimitives {
+            boxes: self.boxes.range(start, end),
+            images: self.images.range(start, end),
+            blocks: self.blocks.range(start, end),
+        })
+    }
+
+    pub fn range(&self, start: f64, end: f64) -> VisiblePrimitives {
+        VisiblePrimitives {
+            boxes: self.boxes.range(start, end),
+            images: self.images.range(start, end),
+            blocks: self.blocks.range(start, end),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn render_page_content(
     raw: &Value,
+    visible: &VisiblePrimitives,
     page_start: f64,
     page_end: f64,
     handlers: &PageHandlers,
     chapter: u32,
+    palette: &Palette,
+    annotations: &Value,
 ) -> Vec<AnyElement> {
-    let rich = raw.get("rich").and_then(Value::as_bool).unwrap_or(false);
     let mut out: Vec<AnyElement> = Vec::new();
-    if rich {
-        let styles = raw
-            .get("styles")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        if let Some(boxes) = raw.get("boxes").and_then(Value::as_array) {
-            for b in boxes {
-                let x = num(b, "x", 0.0);
-                let y = num(b, "y", 0.0);
-                let h = num(b, "height", 0.0);
-                if y + h <= page_start || y >= page_end {
-                    continue;
-                }
-                let si = b.get("style").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let style = styles.get(si).unwrap_or(&Value::Null);
-                let mut v = box_view(style, x, y - page_start, num(b, "width", 0.0), h);
-                if b.get("hidden").and_then(Value::as_bool).unwrap_or(false) {
-                    v = v.opacity(0.0);
-                }
-                out.push(v.into_element());
+    let styles = raw
+        .get("styles")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let highlights = ChapterHighlights::from_annotations(annotations, chapter, palette);
+
+    if let Some(boxes) = raw.get("boxes").and_then(Value::as_array) {
+        for &index in &visible.boxes {
+            let Some(b) = boxes.get(index) else {
+                continue;
+            };
+            let x = num(b, "x", 0.0);
+            let y = num(b, "y", 0.0);
+            let h = num(b, "height", 0.0);
+            let si = b.get("style").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let style = styles.get(si).unwrap_or(&Value::Null);
+            let mut v = box_view(style, palette, x, y - page_start, num(b, "width", 0.0), h);
+            if b.get("hidden").and_then(Value::as_bool).unwrap_or(false) {
+                v = v.opacity(0.0);
             }
+            out.push(v.into_element());
         }
-        if let Some(images) = raw.get("images").and_then(Value::as_array) {
-            for im in images {
-                let x = num(im, "x", 0.0);
-                let y = num(im, "y", 0.0);
-                let h = num(im, "height", 0.0);
-                if y + h <= page_start || y >= page_end {
-                    continue;
-                }
-                let src = im.get("src").and_then(Value::as_str).unwrap_or("").to_string();
-                let alt = im.get("alt").and_then(Value::as_str).unwrap_or("").to_string();
-                let href = im.get("href").and_then(Value::as_str).filter(|s| !s.is_empty());
-                let w = num(im, "width", 1.0).max(1.0);
-                let mut el = image(src.clone())
+    }
+
+    if let Some(images) = raw.get("images").and_then(Value::as_array) {
+        for &index in &visible.images {
+            let Some(im) = images.get(index) else {
+                continue;
+            };
+            let x = num(im, "x", 0.0);
+            let y = num(im, "y", 0.0);
+            let h = num(im, "height", 0.0);
+            let src = im.get("src").and_then(Value::as_str).unwrap_or("").to_string();
+            let alt = im.get("alt").and_then(Value::as_str).unwrap_or("").to_string();
+            let href = im.get("href").and_then(Value::as_str).filter(|s| !s.is_empty());
+            let w = num(im, "width", 1.0).max(1.0);
+            let mut el = image(src.clone())
+                .absolute()
+                .left(px(x as f32))
+                .top(px((y - page_start) as f32))
+                .w(px(w as f32))
+                .h(px(h.max(1.0) as f32))
+                .object_fit(ResizeMode::Contain);
+            if !alt.is_empty() {
+                el = el.label(alt.clone());
+            }
+            if let Some(href) = href {
+                let url = href.to_string();
+                let url_long = url.clone();
+                let url_ctx = url.clone();
+                let h1 = handlers.clone();
+                let h2 = handlers.clone();
+                let h3 = handlers.clone();
+                el = el
+                    .on_press(move || (h1.link)(chapter, url.clone()))
+                    .on_long_press(move || (h2.link_long)(chapter, url_long.clone()))
+                    .on_context_menu(move |_: &ContextMenuEvent| (h3.link_long)(chapter, url_ctx.clone()));
+            } else {
+                let src2 = src.clone();
+                let alt2 = alt.clone();
+                let h = handlers.clone();
+                el = el.on_press(move || (h.image)(src2.clone(), alt2.clone()));
+            }
+            if im.get("hidden").and_then(Value::as_bool).unwrap_or(false) {
+                el = el.opacity(0.0);
+            }
+            out.push(el.into_element());
+        }
+    }
+
+    if let Some(blocks) = raw.get("blocks").and_then(Value::as_array) {
+        for &index in &visible.blocks {
+            let Some(block) = blocks.get(index) else {
+                continue;
+            };
+            let x = num(block, "x", 0.0);
+            let y = num(block, "y", 0.0);
+            let si = block.get("style").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let style = styles.get(si).unwrap_or(&Value::Null);
+            let width = num(block, "width", 0.0).max(1.0);
+            let hidden = block.get("hidden").and_then(Value::as_bool).unwrap_or(false);
+            let nodes = block
+                .get("nodes")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let plain = block.get("plain").and_then(Value::as_str).unwrap_or("");
+            let ranges = highlights.ranges(plain);
+            let highlight_color = if ranges.is_empty() { None } else { Some(highlights.color) };
+            let mut el = build_text_block(
+                style,
+                styles,
+                Some(nodes),
+                plain,
+                width,
+                handlers,
+                chapter,
+                palette,
+                highlight_color,
+                &ranges,
+            )
+            .absolute()
+            .left(px(x as f32))
+            .top(px((y - page_start) as f32));
+            if hidden {
+                el = el.opacity(0.0);
+            }
+            if let Some(marker) = block.get("marker").filter(|marker| !marker.is_null()) {
+                let my = num(marker, "y", 0.0);
+                let mi = marker.get("style").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let marker_style = styles.get(mi).unwrap_or(&Value::Null);
+                let marker_params = inline_style(marker_style, palette);
+                if my + marker_params.line as f64 > page_start && my < page_end {
+                    let marker_text = marker.get("text").and_then(Value::as_str).unwrap_or("");
+                    let mut marker_el = apply_style(
+                        text(marker_text.to_string()),
+                        &marker_params,
+                        false,
+                    )
+                    .allow_font_scaling(false)
+                    .text_right()
                     .absolute()
-                    .left(px(x as f32))
-                    .top(px((y - page_start) as f32))
-                    .w(px(w as f32))
-                    .h(px(h.max(1.0) as f32))
-                    .object_fit(ResizeMode::Contain);
-                if !alt.is_empty() {
-                    el = el.label(alt.clone());
-                }
-                if let Some(href) = href {
-                    let url = href.to_string();
-                    let url_long = url.clone();
-                    let url_ctx = url.clone();
-                    let h1 = handlers.clone();
-                    let h2 = handlers.clone();
-                    let h3 = handlers.clone();
-                    el = el
-                        .on_press(move || (h1.link)(chapter, url.clone()))
-                        .on_long_press(move || (h2.link_long)(chapter, url_long.clone()))
-                        .on_context_menu(move |_: &ContextMenuEvent| (h3.link_long)(chapter, url_ctx.clone()));
-                } else {
-                    let src2 = src.clone();
-                    let alt2 = alt.clone();
-                    let h = handlers.clone();
-                    el = el.on_press(move || (h.image)(src2.clone(), alt2.clone()));
-                }
-                if im.get("hidden").and_then(Value::as_bool).unwrap_or(false) {
-                    el = el.opacity(0.0);
-                }
-                out.push(el.into_element());
-            }
-        }
-        if let Some(blocks) = raw.get("blocks").and_then(Value::as_array) {
-            for block in blocks {
-                let x = num(block, "x", 0.0);
-                let y = num(block, "y", 0.0);
-                let h = num(block, "height", 0.0);
-                if y + h <= page_start || y >= page_end {
-                    continue;
-                }
-                let si = block.get("style").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let style = styles.get(si).unwrap_or(&Value::Null);
-                let width = num(block, "width", 0.0).max(1.0);
-                let hidden = block.get("hidden").and_then(Value::as_bool).unwrap_or(false);
-                let nodes = block
-                    .get("nodes")
-                    .and_then(Value::as_array)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                let mut el = build_text_block(
-                    style,
-                    styles,
-                    Some(nodes),
-                    "",
-                    width,
-                    handlers,
-                    chapter,
-                )
-                .absolute()
-                .left(px(x as f32))
-                .top(px((y - page_start) as f32));
-                if hidden {
-                    el = el.opacity(0.0);
-                }
-                if let Some(marker) = block.get("marker").filter(|marker| !marker.is_null()) {
-                    let my = num(marker, "y", 0.0);
-                    let mi = marker.get("style").and_then(Value::as_u64).unwrap_or(0) as usize;
-                    let marker_style = styles.get(mi).unwrap_or(&Value::Null);
-                    let marker_params = inline_style(marker_style);
-                    if my + marker_params.line as f64 > page_start && my < page_end {
-                        let marker_text = marker.get("text").and_then(Value::as_str).unwrap_or("");
-                        let mut marker_el = apply_style(
-                            text(marker_text.to_string()),
-                            &marker_params,
-                            false,
-                        )
-                        .allow_font_scaling(false)
-                        .text_right()
-                        .absolute()
-                        .left(px(num(marker, "x", 0.0) as f32))
-                        .top(px((my - page_start) as f32))
-                        .w(px(num(marker, "width", 1.0).max(1.0) as f32))
-                        .number_of_lines(1u32)
-                        .text_overflow(EllipsizeMode::Clip);
-                        if hidden {
-                            marker_el = marker_el.opacity(0.0);
-                        }
-                        out.push(marker_el.into_element());
+                    .left(px(num(marker, "x", 0.0) as f32))
+                    .top(px((my - page_start) as f32))
+                    .w(px(num(marker, "width", 1.0).max(1.0) as f32))
+                    .number_of_lines(1u32)
+                    .text_overflow(EllipsizeMode::Clip);
+                    if hidden {
+                        marker_el = marker_el.opacity(0.0);
                     }
+                    out.push(marker_el.into_element());
                 }
-                out.push(el.into_element());
             }
-        }
-    } else {
-        let styles = raw
-            .get("styles")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        if let Some(blocks) = raw.get("blocks").and_then(Value::as_array) {
-            for block in blocks {
-                let Some(tuple) = block.as_array() else { continue };
-                let style_idx = tuple.get(1).and_then(Value::as_u64).unwrap_or(0) as usize;
-                let x = tuple.get(2).and_then(Value::as_f64).unwrap_or(0.0);
-                let y = tuple.get(3).and_then(Value::as_f64).unwrap_or(0.0);
-                let width = tuple.get(4).and_then(Value::as_f64).unwrap_or(1.0).max(1.0);
-                let h = tuple.get(5).and_then(Value::as_f64).unwrap_or(0.0);
-                if y + h <= page_start || y >= page_end {
-                    continue;
-                }
-                let style = styles.get(style_idx).unwrap_or(&Value::Null);
-                let plain = tuple.get(7).and_then(Value::as_str).unwrap_or("");
-                let el = build_text_block(
-                    style,
-                    styles,
-                    None,
-                    plain,
-                    width,
-                    handlers,
-                    chapter,
-                )
-                .absolute()
-                .left(px(x as f32))
-                .top(px((y - page_start) as f32));
-                out.push(el.into_element());
-            }
+            out.push(el.into_element());
         }
     }
     out
 }
 
 pub fn layout_page_ranges(raw: &Value) -> Vec<(f64, f64)> {
-    let rich = raw.get("rich").and_then(Value::as_bool).unwrap_or(false);
     let mut out = Vec::new();
     if let Some(pages) = raw.get("pages").and_then(Value::as_array) {
         for page in pages {
-            if rich {
-                out.push((num(page, "start", 0.0), num(page, "end", 0.0)));
-            } else if let Some(tuple) = page.as_array() {
-                let start = tuple.get(0).and_then(Value::as_f64).unwrap_or(0.0);
-                let end = tuple.get(1).and_then(Value::as_f64).unwrap_or(0.0);
-                out.push((start, end));
-            }
+            out.push((num(page, "start", 0.0), num(page, "end", 0.0)));
         }
     }
     out
 }
 
 pub fn anchor_y(raw: &Value, anchor: &str) -> Option<f64> {
-    let rich = raw.get("rich").and_then(Value::as_bool).unwrap_or(false);
-    if rich {
-        for pair in raw.get("anchors").and_then(Value::as_array)? {
-            let tuple = pair.as_array()?;
-            if tuple.first()?.as_str()? == anchor {
-                return tuple.get(1)?.as_f64();
-            }
-        }
-    } else {
-        for block in raw.get("blocks").and_then(Value::as_array)? {
-            let tuple = block.as_array()?;
-            let y = tuple.get(3)?.as_f64()?;
-            if let Some(anchors) = tuple.get(8).and_then(Value::as_array) {
-                if anchors.iter().any(|v| v.as_str() == Some(anchor)) {
-                    return Some(y);
-                }
-            }
+    for pair in raw.get("anchors").and_then(Value::as_array)? {
+        let tuple = pair.as_array()?;
+        if tuple.first()?.as_str()? == anchor {
+            return tuple.get(1)?.as_f64();
         }
     }
     None
 }
 
 pub fn block_y(raw: &Value, block_id: &str, offset: usize) -> Option<f64> {
-    let rich = raw.get("rich").and_then(Value::as_bool).unwrap_or(false);
-    if rich {
-        for block in raw.get("blocks").and_then(Value::as_array)? {
-            if block.get("id").and_then(Value::as_str) != Some(block_id) {
-                continue;
-            }
-            let y = num(block, "y", 0.0);
-            if let Some(lines) = block.get("lines").and_then(Value::as_array) {
-                for line in lines {
-                    let tuple = line.as_array()?;
-                    let start = tuple.get(2)?.as_u64()? as usize;
-                    let end = tuple.get(3)?.as_u64()? as usize;
-                    if offset >= start && offset < end {
-                        return Some(y + tuple.get(0)?.as_f64()?);
-                    }
+    for block in raw.get("blocks").and_then(Value::as_array)? {
+        if block.get("id").and_then(Value::as_str) != Some(block_id) {
+            continue;
+        }
+        let y = num(block, "y", 0.0);
+        if let Some(lines) = block.get("lines").and_then(Value::as_array) {
+            for line in lines {
+                let tuple = line.as_array()?;
+                let start = tuple.get(2)?.as_u64()? as usize;
+                let end = tuple.get(3)?.as_u64()? as usize;
+                if offset >= start && offset < end {
+                    return Some(y + tuple.get(0)?.as_f64()?);
                 }
             }
-            return Some(y);
         }
-        return None;
+        return Some(y);
     }
-    let raw_blocks = raw.get("blocks")?.as_array()?;
-    let index = raw_blocks.iter().position(|b| {
-        b.as_array()
-            .and_then(|t| t.first())
-            .and_then(Value::as_str)
-            .map(|id| id == block_id)
-            .unwrap_or(false)
-    })?;
-    let tuple = raw_blocks[index].as_array()?;
-    let y = tuple.get(3)?.as_f64()?;
-    let plain_len = tuple.get(7)?.as_str()?.encode_utf16().count().max(1);
-    let line_count = tuple.get(9)?.as_u64()?.max(1) as usize;
-    let line = ((offset.min(plain_len) * line_count) / plain_len).min(line_count - 1);
-    let height = tuple.get(5)?.as_f64()?;
-    Some(y + (height * line as f64 / line_count as f64))
+    None
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn primitive_index_returns_only_visible_blocks() {
+        let blocks: Vec<Value> = (0..120)
+            .map(|index| json!({"y": index as f64 * 31.0, "height": 31.0}))
+            .collect();
+        let raw = json!({"blocks": blocks});
+        let index = RenderIndex::build(&raw, &[(0.0, 900.0), (900.0, 1800.0)]);
+        let first = index.range(0.0, 1344.0);
+        assert!(first.blocks.contains(&0));
+        assert!(first.blocks.iter().all(|block| *block < 50));
+        assert!(!first.blocks.contains(&119));
+        let second_page = index.page(1, 900.0, 1800.0);
+        assert!(!second_page.blocks.contains(&0));
+        assert!(second_page.blocks.contains(&29));
+    }
+
 }

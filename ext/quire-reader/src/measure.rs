@@ -13,18 +13,9 @@ use std::rc::Rc;
 use nsh_core::prelude::*;
 use serde_json::{json, Value};
 
-use crate::render::{build_text_block, PageHandlers};
+use crate::render::{build_text_block, PageHandlers, Palette};
 
 const BATCH_SIZE: usize = 24;
-
-/// A chapter waiting for its native text measurements.
-#[derive(Clone)]
-pub struct PendingLayout {
-    pub raw: String,
-    pub html: String,
-    pub options: String,
-    pub job_id: u64,
-}
 
 #[derive(Clone)]
 pub struct MeasureItem {
@@ -67,32 +58,37 @@ struct Queue {
 }
 
 impl Queue {
-    fn poll(&mut self) -> bool {
-        let mut visible_changed = false;
+    fn complete_job(&mut self, job: Job) {
+        let mut map = serde_json::Map::new();
+        for (id, value) in job.results {
+            map.insert(id, value);
+        }
+        let output = serde_json::to_string(&Value::Object(map))
+            .unwrap_or_else(|_| "{}".to_string());
+        self.completed.insert(job.id, output);
+    }
+
+    /// Starts the next batch when no batch is active. A batch is the unit
+    /// mounted in the hidden measurement layer; completing one immediately
+    /// starts the next without rebuilding the reading view.
+    fn start_next(&mut self) -> bool {
+        if self.active.is_some() {
+            return false;
+        }
         loop {
-            if self.active.is_some() {
-                break;
-            }
-            let ready_job = self
+            let ready_empty = self
                 .jobs
                 .front()
                 .map(|job| job.next >= job.requests.len())
                 .unwrap_or(false);
-            if ready_job {
-                let Some(job) = self.jobs.pop_front() else {
-                    break;
-                };
-                let mut map = serde_json::Map::new();
-                for (id, value) in job.results {
-                    map.insert(id, value);
+            if ready_empty {
+                if let Some(job) = self.jobs.pop_front() {
+                    self.complete_job(job);
                 }
-                let output = serde_json::to_string(&Value::Object(map))
-                    .unwrap_or_else(|_| "{}".to_string());
-                self.completed.insert(job.id, output);
                 continue;
             }
             let Some(job) = self.jobs.front_mut() else {
-                break;
+                return false;
             };
             let start = job.next;
             let end = (start + BATCH_SIZE).min(job.requests.len());
@@ -125,13 +121,14 @@ impl Queue {
                 expected,
                 reports: HashMap::new(),
             });
-            visible_changed = true;
-            break;
+            return true;
         }
-        visible_changed
     }
 
-    fn finish_active_if_ready(&mut self) -> bool {
+    /// Finishes the active batch when every item reported. Returns
+    /// `Some(true)` when the whole job is complete, `Some(false)` when another
+    /// batch of the same job must run, and `None` while reports are missing.
+    fn finish_active_if_ready(&mut self) -> Option<bool> {
         let ready = self
             .active
             .as_ref()
@@ -146,12 +143,10 @@ impl Queue {
             })
             .unwrap_or(false);
         if !ready {
-            return false;
+            return None;
         }
-        let Some(active) = self.active.take() else {
-            return false;
-        };
-        let mut finished = None;
+        let active = self.active.take()?;
+        let mut finished_job = None;
         if let Some(job) = self.jobs.iter_mut().find(|job| job.id == active.job_id) {
             for (id, report) in active.reports {
                 if let (Some(lines), Some(height)) = (report.lines, report.height) {
@@ -161,30 +156,25 @@ impl Queue {
             }
             if job.next >= job.requests.len() {
                 if let Some(position) = self.jobs.iter().position(|job| job.id == active.job_id) {
-                    finished = self.jobs.remove(position);
+                    finished_job = self.jobs.remove(position);
                 }
             }
         }
-        if let Some(job) = finished {
-            let mut map = serde_json::Map::new();
-            for (id, value) in job.results {
-                map.insert(id, value);
-            }
-            let output = serde_json::to_string(&Value::Object(map))
-                .unwrap_or_else(|_| "{}".to_string());
-            self.completed.insert(job.id, output);
+        let completed = finished_job.is_some();
+        if let Some(job) = finished_job {
+            self.complete_job(job);
         }
-        true
+        Some(completed)
     }
 
-    fn fail_active(&mut self, seq: u64) -> bool {
+    /// Gives up on the active batch after a timeout and keeps the job in the
+    /// queue so the next batch (or the same remaining requests) can continue.
+    fn fail_active(&mut self, seq: u64) -> Option<bool> {
         if self.active.as_ref().map(|active| active.seq) != Some(seq) {
-            return false;
+            return None;
         }
-        let Some(active) = self.active.take() else {
-            return false;
-        };
-        let mut finished = None;
+        let active = self.active.take()?;
+        let mut finished_job = None;
         if let Some(job) = self.jobs.iter_mut().find(|job| job.id == active.job_id) {
             for (id, report) in active.reports {
                 if let (Some(lines), Some(height)) = (report.lines, report.height) {
@@ -194,20 +184,15 @@ impl Queue {
             }
             if job.next >= job.requests.len() {
                 if let Some(position) = self.jobs.iter().position(|job| job.id == active.job_id) {
-                    finished = self.jobs.remove(position);
+                    finished_job = self.jobs.remove(position);
                 }
             }
         }
-        if let Some(job) = finished {
-            let mut map = serde_json::Map::new();
-            for (id, value) in job.results {
-                map.insert(id, value);
-            }
-            let output = serde_json::to_string(&Value::Object(map))
-                .unwrap_or_else(|_| "{}".to_string());
-            self.completed.insert(job.id, output);
+        let completed = finished_job.is_some();
+        if let Some(job) = finished_job {
+            self.complete_job(job);
         }
-        true
+        Some(completed)
     }
 }
 
@@ -274,24 +259,79 @@ impl MeasureCoordinator {
         self.render_rev.set(self.render_rev.get_untracked() + 1);
     }
 
-    pub fn poll(&self) {
-        let changed = self.queue.borrow_mut().poll();
+    /// Drops queued or active jobs for chapters whose layout inputs changed
+    /// (for example an image size arriving). Other chapters keep measuring.
+    pub fn abandon(&self, job_ids: &[u64]) {
+        if job_ids.is_empty() {
+            return;
+        }
+        let changed = {
+            let mut queue = self.queue.borrow_mut();
+            let before = queue.jobs.len();
+            queue.jobs.retain(|job| !job_ids.contains(&job.id));
+            let dropped_active = queue
+                .active
+                .as_ref()
+                .map(|active| job_ids.contains(&active.job_id))
+                .unwrap_or(false);
+            if dropped_active {
+                queue.active = None;
+            }
+            for id in job_ids {
+                queue.completed.remove(id);
+            }
+            dropped_active || queue.jobs.len() != before
+        };
         if changed {
             self.render_rev.set(self.render_rev.get_untracked() + 1);
+        }
+    }
+
+    fn wake_render(&self) {
+        self.render_rev.set(self.render_rev.get_untracked() + 1);
+    }
+
+    fn schedule_timeout(&self, seq: u64) {
+        let coordinator = self.clone();
+        set_timeout(std::time::Duration::from_millis(3000), move || {
+            coordinator.timeout(seq);
+        });
+    }
+
+    /// Starts the first batch of a freshly enqueued job. The view only needs
+    /// to call this after enqueue; batches then advance by themselves.
+    pub fn poll(&self) {
+        let started = self.queue.borrow_mut().start_next();
+        if started {
+            self.wake_render();
             let seq = self.queue.borrow().active.as_ref().map(|active| active.seq);
             if let Some(seq) = seq {
-                let coordinator = self.clone();
-                set_timeout(std::time::Duration::from_millis(3000), move || {
-                    coordinator.timeout(seq);
-                });
+                self.schedule_timeout(seq);
             }
         }
     }
 
     fn timeout(&self, seq: u64) {
-        let failed = self.queue.borrow_mut().fail_active(seq);
-        if failed {
-            self.render_rev.set(self.render_rev.get_untracked() + 1);
+        let (failed, started) = {
+            let mut queue = self.queue.borrow_mut();
+            let failed = queue.fail_active(seq);
+            let started = if failed.is_some() {
+                queue.start_next()
+            } else {
+                false
+            };
+            (failed, started)
+        };
+        if started {
+            self.wake_render();
+            let seq = self.queue.borrow().active.as_ref().map(|active| active.seq);
+            if let Some(seq) = seq {
+                self.schedule_timeout(seq);
+            }
+        } else if failed.is_some() {
+            self.wake_render();
+        }
+        if failed == Some(true) {
             self.tick.set(self.tick.get_untracked() + 1);
         }
     }
@@ -310,7 +350,7 @@ impl MeasureCoordinator {
         lines: Option<Vec<Value>>,
         height: Option<f64>,
     ) {
-        let completed = {
+        let (finished, started) = {
             let mut queue = self.queue.borrow_mut();
             if let Some(active) = queue.active.as_mut() {
                 if active.job_id == job_id && active.expected.contains(id) {
@@ -323,10 +363,27 @@ impl MeasureCoordinator {
                     }
                 }
             }
-            queue.finish_active_if_ready()
+            let finished = queue.finish_active_if_ready();
+            let started = if finished.is_some() {
+                queue.start_next()
+            } else {
+                false
+            };
+            (finished, started)
         };
-        if completed {
-            self.render_rev.set(self.render_rev.get_untracked() + 1);
+        if started {
+            self.wake_render();
+            let seq = self.queue.borrow().active.as_ref().map(|active| active.seq);
+            if let Some(seq) = seq {
+                self.schedule_timeout(seq);
+            }
+        } else if finished.is_some() {
+            // The last batch finished: clear the hidden measurement views.
+            self.wake_render();
+        }
+        if finished == Some(true) {
+            // Only a completed chapter job wakes the reading view to rebuild;
+            // per-batch progress stays entirely inside the measurement layer.
             self.tick.set(self.tick.get_untracked() + 1);
         }
     }
@@ -383,6 +440,7 @@ impl MeasureCoordinator {
                 } else {
                     None
                 };
+                let palette = Palette::light();
                 let mut el = build_text_block(
                     style,
                     &styles,
@@ -391,6 +449,9 @@ impl MeasureCoordinator {
                     width,
                     &handlers,
                     0,
+                    &palette,
+                    None,
+                    &[],
                 );
                 let lines_coord = coordinator.clone();
                 let height_coord = coordinator.clone();

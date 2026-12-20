@@ -1,15 +1,18 @@
 //! Pure-Rust paged reading surface: chapter layout, page plans, input and
 //! native page rendering all stay in Rust.
 
-use crate::measure::{MeasureCoordinator, PendingLayout};
+use crate::chapter::{
+    chapter_title, ensure_chapter_loaded, parse_chapter_update, typography_key, ChapterStore,
+    EnsureOutcome,
+};
+use crate::measure::MeasureCoordinator;
 use crate::render::{
-    anchor_y, block_y, layout_page_ranges, num, render_page_content, PageHandlers, Palette,
+    anchor_y, block_y, num, render_page_content, PageHandlers, Palette, RenderIndex,
 };
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 use serde_json::{json, Value};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 #[derive(Clone, PartialEq, Props)]
@@ -18,22 +21,16 @@ pub struct PagedViewProps {
     pub title: Prop<SharedString>,
     /// Chapters metadata JSON.
     pub chapters_json: Prop<SharedString>,
-    /// Loaded chapter HTML keyed by chapter index JSON.
-    pub chapters_text_json: Prop<SharedString>,
+    /// Incrementally delivered chapter HTML: `{ seq, chapter, html }`.
+    pub chapter_update_json: Prop<SharedString>,
     /// Book format: txt or epub.
     pub format: Prop<SharedString>,
-    /// Chapter source revision.
-    pub revision: Prop<u32>,
     /// Reader settings JSON.
     pub settings_json: Prop<SharedString>,
     /// Reader palette JSON.
     pub palette_json: Prop<SharedString>,
     /// Annotations JSON.
     pub annotations_json: Prop<SharedString>,
-    /// Annotation revision.
-    pub annotation_revision: Prop<u32>,
-    /// Initial place JSON.
-    pub start_json: Prop<SharedString>,
     /// Latest jump request JSON.
     pub jump_json: Prop<SharedString>,
     /// Font registration revision.
@@ -66,40 +63,24 @@ pub enum PagedEvent {
     Chrome,
 }
 
-#[derive(Clone)]
-struct LoadedChapter {
-    raw: String,
-    layout: Rc<Value>,
-    pages: Vec<(f64, f64, f64)>,
-}
-
 #[derive(Clone, PartialEq)]
 struct PageEntry {
     chapter: u32,
     page_index: usize,
     page_count: usize,
     layout: Rc<Value>,
+    index: Rc<RenderIndex>,
     start: f64,
     end: f64,
 }
 
-
 struct State {
-    layouts: HashMap<u32, LoadedChapter>,
-    pending: HashMap<u32, PendingLayout>,
-    image_sizes: HashMap<String, (f64, f64)>,
-    size_loading: HashSet<String>,
     page: usize,
     chapter: u32,
     fraction: f64,
     pending_anchor: Option<String>,
     pending_target: Option<Value>,
     last_jump: i64,
-    last_metrics: String,
-    last_annotations: String,
-    last_annotation_revision: u32,
-    last_font_revision: u32,
-    last_image_rev: u64,
     suppress_until: f64,
 }
 
@@ -107,134 +88,6 @@ struct AnimState {
     token: u64,
     active: bool,
     dir: i32,
-}
-
-pub(super) fn decode_base64(data: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(data.len() * 3 / 4);
-    let mut buf = 0u32;
-    let mut bits = 0u32;
-    for byte in data.bytes() {
-        let value = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' | b'\r' | b'\n' | b' ' => continue,
-            _ => return None,
-        };
-        buf = (buf << 6) | value as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buf >> bits) as u8);
-        }
-    }
-    Some(out)
-}
-
-pub(super) fn unpack_chapter_css(html: &str) -> (String, Vec<String>) {
-    const MARK: &str = "quire-css:";
-    if !html.contains(MARK) {
-        return (html.to_string(), Vec::new());
-    }
-    let mut cleaned = String::with_capacity(html.len());
-    let mut sheets = Vec::new();
-    let mut rest = html;
-    while let Some(start) = rest.find("<!--") {
-        cleaned.push_str(&rest[..start]);
-        let after = &rest[start + 4..];
-        if let Some(trimmed) = after.trim_start().strip_prefix(MARK) {
-            if let Some(end) = trimmed.find("-->") {
-                let data = trimmed[..end].trim();
-                if let Some(bytes) = decode_base64(data) {
-                    if let Ok(css) = String::from_utf8(bytes) {
-                        if !css.is_empty() {
-                            sheets.push(css);
-                        }
-                    }
-                }
-                rest = &trimmed[end + 3..];
-                continue;
-            }
-        }
-        cleaned.push_str("<!--");
-        rest = after;
-    }
-    cleaned.push_str(rest);
-    (cleaned, sheets)
-}
-
-fn escape_html(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-fn extract_inline_styles(html: &str) -> (String, Vec<String>) {
-    let lower = html.to_ascii_lowercase();
-    let mut out = String::with_capacity(html.len());
-    let mut sheets = Vec::new();
-    let mut cursor = 0usize;
-    loop {
-        let Some(rel_start) = lower[cursor..].find("<style") else {
-            out.push_str(&html[cursor..]);
-            break;
-        };
-        let start = cursor + rel_start;
-        let Some(open_end_rel) = lower[start..].find('>') else {
-            out.push_str(&html[cursor..]);
-            break;
-        };
-        let content_start = start + open_end_rel + 1;
-        let Some(close_rel) = lower[content_start..].find("</style") else {
-            out.push_str(&html[cursor..]);
-            break;
-        };
-        let content_end = content_start + close_rel;
-        out.push_str(&html[cursor..start]);
-        let css = html[content_start..content_end].trim();
-        if !css.is_empty() {
-            sheets.push(css.to_string());
-        }
-        let Some(close_end_rel) = lower[content_end..].find('>') else {
-            out.push_str(&html[cursor..]);
-            break;
-        };
-        cursor = content_end + close_end_rel + 1;
-    }
-    (out, sheets)
-}
-
-pub(super) fn chapter_html(format: &str, title: &str, raw: &str) -> (String, Vec<String>) {
-    let (html, mut sheets) = unpack_chapter_css(raw);
-    let (html, inline_sheets) = extract_inline_styles(&html);
-    sheets.extend(inline_sheets);
-    if format != "txt" {
-        return (html, sheets);
-    }
-    sheets.push(
-        "body{margin:0}p{margin:0;text-indent:2em;text-align:justify}h2{margin:0 0 1em 0;text-align:left}"
-            .to_string(),
-    );
-    let body = format!("<h2>{}</h2>{html}", escape_html(title));
-    (body, sheets)
-}
-
-pub(super) fn chapter_title(chapters: &Value, index: u32) -> String {
-    chapters
-        .get(index as usize)
-        .and_then(|c| c.get("title"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string()
 }
 
 struct PageMetrics {
@@ -302,72 +155,16 @@ fn screen_radius(width: f64, height: f64) -> f32 {
     }
 }
 
-pub(super) fn layout_options(
-    settings: &Value,
-    palette: &Value,
-    annotations: &Value,
-    chapter: u32,
-    width: f64,
-    height: f64,
-    sheets: &[String],
-    image_sizes: &HashMap<String, (f64, f64)>,
-    paginate: bool,
-) -> String {
-    let mut highlights = Vec::new();
-    if let Some(list) = annotations.as_array() {
-        for item in list {
-            let ch = item.get("chapter").and_then(Value::as_u64).unwrap_or(u64::MAX) as u32;
-            if ch != chapter {
-                continue;
-            }
-            let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
-            if kind != "highlight" && kind != "note" {
-                continue;
-            }
-            let text = item.get("text").and_then(Value::as_str).unwrap_or("").trim();
-            if !text.is_empty() {
-                highlights.push(text.to_string());
-            }
-        }
-    }
-    let mut sizes = serde_json::Map::new();
-    for (src, (w, h)) in image_sizes {
-        sizes.insert(src.clone(), json!({"width": w, "height": h}));
-    }
-    let background = palette.get("background").and_then(Value::as_str).unwrap_or("#ffffff");
-    let highlight_color = if background.eq_ignore_ascii_case("#131316") {
-        "#facc1555"
-    } else {
-        "#fde68a"
-    };
-    json!({
-        "width": width,
-        "height": height,
-        "fontSize": num(settings, "fontSize", 18.0),
-        "lineHeight": num(settings, "lineHeight", 1.7),
-        "paragraphSpacing": num(settings, "paragraphSpacing", 0.0),
-        "fontFamily": settings.get("fontFamily").and_then(Value::as_str).unwrap_or("book"),
-        "palette": {
-            "foreground": palette.get("foreground").and_then(Value::as_str).unwrap_or("#1b1b1f"),
-            "background": background,
-            "accent": palette.get("accent").and_then(Value::as_str).unwrap_or("#2563eb"),
-            "card": palette.get("card").and_then(Value::as_str).unwrap_or("#f6f6f7"),
-        },
-        "sheets": sheets,
-        "paginate": paginate,
-        "highlights": highlights,
-        "highlightColor": highlight_color,
-        "imageSizes": sizes,
-    })
-    .to_string()
-}
-
 fn now_ms() -> f64 {
     nsh_core::time::unix_ms() as f64
 }
 
-fn chapter_page_entry(state: &Rc<RefCell<State>>, chapter: u32, last: bool) -> Option<PageEntry> {
-    let s = state.borrow();
+fn chapter_page_entry(
+    store: &Rc<RefCell<ChapterStore>>,
+    chapter: u32,
+    last: bool,
+) -> Option<PageEntry> {
+    let s = store.borrow();
     let loaded = s.layouts.get(&chapter)?;
     let count = loaded.pages.len().max(1);
     if loaded.pages.is_empty() {
@@ -380,6 +177,7 @@ fn chapter_page_entry(state: &Rc<RefCell<State>>, chapter: u32, last: bool) -> O
         page_index: p,
         page_count: count,
         layout: loaded.layout.clone(),
+        index: loaded.index.clone(),
         start: pg.0,
         end: pg.1,
     })
@@ -395,87 +193,6 @@ fn page_fraction(chapter: u32, chapter_count: u32, page_index: usize, page_count
     }
 }
 
-fn install_layout(
-    st: &Rc<RefCell<State>>,
-    image_rev: Signal<u64>,
-    chapter: u32,
-    raw: String,
-    html: &str,
-    raw_layout: String,
-) {
-    let parsed: Value = serde_json::from_str(&raw_layout).unwrap_or(Value::Null);
-    if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
-        return;
-    }
-    let rich = parsed.get("rich").and_then(Value::as_bool).unwrap_or(false);
-    let pages_list = parsed
-        .get("pages")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let pages = layout_page_ranges(&parsed)
-        .into_iter()
-        .enumerate()
-        .map(|(i, (start, end))| {
-            let p = pages_list.get(i);
-            let page_h = if rich {
-                p.map(|x| num(x, "height", end - start))
-                    .unwrap_or(end - start)
-            } else {
-                p.and_then(Value::as_array)
-                    .and_then(|t| t.get(2))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(end - start)
-            };
-            (start, end.max(start + 1.0), page_h)
-        })
-        .collect::<Vec<_>>();
-    let sources_raw = quire_layout::api::image_sources(html);
-    let sources: Vec<String> = serde_json::from_str(&sources_raw).unwrap_or_default();
-    let mut missing = Vec::new();
-    {
-        let mut s = st.borrow_mut();
-        for src in sources {
-            if !s.image_sizes.contains_key(&src) && s.size_loading.insert(src.clone()) {
-                missing.push(src);
-            }
-        }
-    }
-    if !missing.is_empty() {
-        let st2 = st.clone();
-        set_timeout(std::time::Duration::from_millis(0), move || {
-            for src in &missing {
-                let st3 = st2.clone();
-                let src = src.clone();
-                spawn(async move {
-                    let answer = nsh_core::element::image_size(src.clone());
-                    let size = answer.await.ok();
-                    let mut s = st3.borrow_mut();
-                    s.size_loading.remove(&src);
-                    s.image_sizes.insert(
-                        src,
-                        size.map(|z| (z.width.0 as f64, z.height.0 as f64))
-                            .unwrap_or((0.0, 0.0)),
-                    );
-                    let settled = s.size_loading.is_empty();
-                    drop(s);
-                    if settled {
-                        image_rev.set(image_rev.get_untracked() + 1);
-                    }
-                });
-            }
-        });
-    }
-    st.borrow_mut().layouts.insert(
-        chapter,
-        LoadedChapter {
-            raw,
-            layout: Rc::new(parsed),
-            pages,
-        },
-    );
-}
-
 /// Native paged reading surface.
 #[component]
 pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoElement {
@@ -486,36 +203,36 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
     let building = signal::<bool>(true);
     let image_rev = signal::<u64>(0);
     let measure = MeasureCoordinator::new();
+    let store = Rc::new(RefCell::new(ChapterStore::new()));
+    {
+        let raw = props.chapter_update_json.get_untracked();
+        if let Some((seq, chapter, html)) = parse_chapter_update(&raw) {
+            store.borrow_mut().apply_update(seq, chapter, html);
+        }
+    }
     let state = Rc::new(RefCell::new(State {
-        layouts: HashMap::new(),
-        pending: HashMap::new(),
-        image_sizes: HashMap::new(),
-        size_loading: HashSet::new(),
         page: usize::MAX,
         chapter: 0,
         fraction: 0.0,
         pending_anchor: None,
         pending_target: None,
         last_jump: 0,
-        last_metrics: String::new(),
-        last_annotations: String::new(),
-        last_annotation_revision: u32::MAX,
-        last_font_revision: u32::MAX,
-        last_image_rev: u64::MAX,
         suppress_until: 0.0,
     }));
 
-    let start: Value = serde_json::from_str(&props.start_json.get_untracked()).unwrap_or(Value::Null);
+    // The TSX shell seeds the opening place through the jump request too;
+    // there is no continuously changing start-place prop on the native view.
+    let jump: Value = serde_json::from_str(&props.jump_json.get_untracked()).unwrap_or(Value::Null);
     {
         let mut st = state.borrow_mut();
-        st.chapter = start.get("chapter").and_then(Value::as_u64).unwrap_or(0) as u32;
-        st.fraction = start.get("fraction").and_then(Value::as_f64).unwrap_or(0.0);
-        let jump: Value = serde_json::from_str(&props.jump_json.get_untracked()).unwrap_or(Value::Null);
+        st.chapter = jump.get("chapter").and_then(Value::as_u64).unwrap_or(0) as u32;
+        st.fraction = jump.get("fraction").and_then(Value::as_f64).unwrap_or(0.0);
         st.last_jump = jump.get("seq").and_then(Value::as_i64).unwrap_or(0);
     }
 
     let rebuild: Rc<dyn Fn()> = Rc::new({
         let st = state.clone();
+        let store = store.clone();
         let props = props.clone();
         let entries = entries;
         let index = index;
@@ -538,40 +255,21 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
             }
             let format = props.format.get_untracked().to_string();
             let settings_json = props.settings_json.get_untracked().to_string();
-            let palette_json = props.palette_json.get_untracked().to_string();
-            let annotations_json = props.annotations_json.get_untracked().to_string();
-            let annotation_revision = props.annotation_revision.get_untracked();
             let font_revision = props.font_revision.get_untracked();
             let img_rev = image_rev.get_untracked();
-            let metrics = format!("{settings_json}|{palette_json}|{w}|{h}");
-            let current_chapter = st.borrow().chapter.min(chapter_count - 1);
-            let reset_layouts = {
-                let mut s = st.borrow_mut();
-                let changed = s.last_metrics != metrics
-                    || s.last_annotations != annotations_json
-                    || s.last_annotation_revision != annotation_revision
-                    || s.last_font_revision != font_revision
-                    || s.last_image_rev != img_rev;
-                if changed {
-                    s.layouts.clear();
-                    s.pending.clear();
-                    s.last_metrics = metrics;
-                    s.last_annotations = annotations_json.clone();
-                    s.last_annotation_revision = annotation_revision;
-                    s.last_font_revision = font_revision;
-                    s.last_image_rev = img_rev;
-                }
-                changed
-            };
-            if reset_layouts {
-                measure.cancel_all();
-            }
             let settings: Value = serde_json::from_str(&settings_json).unwrap_or(Value::Null);
-            let palette: Value = serde_json::from_str(&palette_json).unwrap_or(Value::Null);
-            let annotations: Value = serde_json::from_str(&annotations_json).unwrap_or(Value::Null);
             let metrics = page_metrics(&settings, w, h);
             let content_width = metrics.content_width;
             let content_height = metrics.text_height;
+            {
+                let mut s = store.borrow_mut();
+                s.typography_changed(
+                    typography_key(&settings, content_width, content_height, font_revision, true),
+                    &measure,
+                );
+                s.image_changed(img_rev, &measure);
+            }
+            let current_chapter = st.borrow().chapter.min(chapter_count - 1);
             let mut chapters_to_load = vec![current_chapter];
             if current_chapter > 0 {
                 chapters_to_load.push(current_chapter - 1);
@@ -579,91 +277,28 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
             if current_chapter + 1 < chapter_count {
                 chapters_to_load.push(current_chapter + 1);
             }
-            let texts: Value = serde_json::from_str(&props.chapters_text_json.get_untracked()).unwrap_or(json!({}));
             for chapter in chapters_to_load {
-                let raw = texts
-                    .get(chapter.to_string())
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if raw.is_empty() {
-                    cx.emit(PagedEvent::NeedChapter { chapter });
-                    continue;
-                }
-                let need_layout = {
-                    let s = st.borrow();
-                    !s.layouts.get(&chapter).map(|c| c.raw == raw).unwrap_or(false)
-                };
-                if !need_layout {
-                    continue;
-                }
-                let pending = st.borrow().pending.get(&chapter).cloned();
-                if let Some(pending) = pending {
-                    if pending.raw != raw {
-                        st.borrow_mut().pending.remove(&chapter);
-                    } else if let Some(measurements) = measure.take_ready(pending.job_id) {
-                        let raw_layout = quire_layout::api::layout_html_measured(
-                            &pending.html,
-                            &pending.options,
-                            &measurements,
-                        );
-                        install_layout(&st, image_rev, chapter, raw, &pending.html, raw_layout);
-                        st.borrow_mut().pending.remove(&chapter);
-                        continue;
-                    } else {
-                        continue;
-                    }
-                }
-                let (html, sheets) = chapter_html(&format, &chapter_title(&chapters, chapter), &raw);
-                let sizes = st.borrow().image_sizes.clone();
-                let options = layout_options(
+                match ensure_chapter_loaded(
+                    &store,
+                    &measure,
+                    image_rev,
+                    &chapters,
+                    &format,
                     &settings,
-                    &palette,
-                    &annotations,
                     chapter,
                     content_width,
                     content_height,
-                    &sheets,
-                    &sizes,
                     true,
-                );
-                let request_raw = quire_layout::api::measure_html(&html, &options);
-                let request: Value = serde_json::from_str(&request_raw).unwrap_or(Value::Null);
-                if request.get("ok").and_then(Value::as_bool) == Some(true) {
-                    let has_requests = request
-                        .get("requests")
-                        .and_then(Value::as_array)
-                        .map(|items| !items.is_empty())
-                        .unwrap_or(false);
-                    if has_requests {
-                        let job_id = measure.enqueue(request);
-                        st.borrow_mut().pending.insert(
-                            chapter,
-                            PendingLayout {
-                                raw,
-                                html,
-                                options,
-                                job_id,
-                            },
-                        );
-                    } else {
-                        let raw_layout = quire_layout::api::layout_html_measured(
-                            &html,
-                            &options,
-                            "{}",
-                        );
-                        install_layout(&st, image_rev, chapter, raw, &html, raw_layout);
-                    }
-                } else {
-                    let raw_layout =
-                        quire_layout::api::layout_html_measured(&html, &options, "{}");
-                    install_layout(&st, image_rev, chapter, raw, &html, raw_layout);
+                ) {
+                    EnsureOutcome::NeedText => cx.emit(PagedEvent::NeedChapter { chapter }),
+                    EnsureOutcome::Waiting | EnsureOutcome::Ready => {}
                 }
             }
             measure.poll();
             let mut s = st.borrow_mut();
             let chapter = s.chapter.min(chapter_count - 1);
-            let Some(loaded) = s.layouts.get(&chapter).cloned() else {
+            let loaded = store.borrow().layouts.get(&chapter).cloned();
+            let Some(loaded) = loaded else {
                 return;
             };
             let count = loaded.pages.len().max(1);
@@ -700,6 +335,7 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                     page_index: p,
                     page_count: count,
                     layout: loaded.layout.clone(),
+                    index: loaded.index.clone(),
                     start: loaded.pages[p].0,
                     end: loaded.pages[p].1,
                 })
@@ -710,17 +346,12 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
             entries.set(list);
             index.set(page);
             building.set(false);
-            if chapter > 0 {
-                cx.emit(PagedEvent::NeedChapter { chapter: chapter - 1 });
-            }
-            if chapter + 1 < chapter_count {
-                cx.emit(PagedEvent::NeedChapter { chapter: chapter + 1 });
-            }
             cx.emit(PagedEvent::Position { chapter, fraction: current_fraction });
         }
     });
 
-    // Layout tracking.
+    // Layout tracking. The memo only changes when typography geometry changes,
+    // so changing theme or turning animation does not rebuild the pages.
     {
         let props = props.clone();
         let st = state.clone();
@@ -729,18 +360,22 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
         let index = index;
         let width = width;
         let height = height;
-        let image_rev = image_rev;
+        let layout_key = computed(move || {
+            let settings: Value = serde_json::from_str(&props.settings_json.get())
+                .unwrap_or(Value::Null);
+            let w = width.get();
+            let h = height.get();
+            let metrics = page_metrics(&settings, w, h);
+            typography_key(
+                &settings,
+                metrics.content_width,
+                metrics.text_height,
+                props.font_revision.get(),
+                true,
+            )
+        });
         effect(move || {
-            let _ = props.revision.get();
-            let _ = props.chapters_text_json.get();
-            let settings = props.settings_json.get();
-            let palette = props.palette_json.get();
-            let annotations = props.annotations_json.get();
-            let _ = props.annotation_revision.get();
-            let _ = props.font_revision.get();
-            let _ = width.get();
-            let _ = height.get();
-            let _ = image_rev.get();
+            let _ = layout_key.get();
             // A typography change keeps the currently visible page's place.
             if let Some(entry) = entries.get_untracked().get(index.get_untracked()).cloned() {
                 let chapter_count = serde_json::from_str::<Value>(&props.chapters_json.get_untracked())
@@ -758,7 +393,38 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                     );
                 }
             }
-            let _ = (&settings, &palette, &annotations);
+            rebuild();
+        });
+    }
+    // Image sizes arriving only invalidate the chapters that reference them.
+    {
+        let rebuild = rebuild.clone();
+        effect(move || {
+            let _ = image_rev.get();
+            rebuild();
+        });
+    }
+    // Incremental chapter delivery from the TSX shell.
+    {
+        let props = props.clone();
+        let store = store.clone();
+        let rebuild = rebuild.clone();
+        effect(move || {
+            let raw = props.chapter_update_json.get();
+            if let Some((seq, chapter, html)) = parse_chapter_update(&raw) {
+                if store.borrow_mut().apply_update(seq, chapter, html) {
+                    rebuild();
+                }
+            }
+        });
+    }
+    // Chapter metadata is static during one reading session, but the first
+    // delivery still needs a rebuild when it lands after mount.
+    {
+        let props = props.clone();
+        let rebuild = rebuild.clone();
+        effect(move || {
+            let _ = props.chapters_json.get();
             rebuild();
         });
     }
@@ -1161,6 +827,7 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                     let palette = palette.clone();
                     let props = props.clone();
                     let state = state.clone();
+                    let store = store.clone();
                     let fade_animation = fade_animation;
                     let pan_x = pan_x;
                     let fade_value = fade_value;
@@ -1185,6 +852,7 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                         let h = content_height.get().max(1.0);
                         let live_settings: Value = serde_json::from_str(&props.settings_json.get()).unwrap_or(Value::Null);
                         let palette = Palette::from_json(&serde_json::from_str(&props.palette_json.get()).unwrap_or(Value::Null));
+                        let annotations: Value = serde_json::from_str(&props.annotations_json.get()).unwrap_or(Value::Null);
                         let live_fade = live_settings
                             .get("pageAnimation")
                             .and_then(Value::as_str)
@@ -1201,14 +869,14 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                         let prev_entry = if i > 0 {
                             list.get(i - 1).cloned()
                         } else if entry.chapter > 0 {
-                            chapter_page_entry(&state, entry.chapter - 1, true)
+                            chapter_page_entry(&store, entry.chapter - 1, true)
                         } else {
                             None
                         };
                         let next_entry = if i + 1 < list.len() {
                             list.get(i + 1).cloned()
                         } else {
-                            chapter_page_entry(&state, entry.chapter + 1, false)
+                            chapter_page_entry(&store, entry.chapter + 1, false)
                         };
                         let active_x = pan_x.mul(if live_fade { 0.0 } else { 1.0 });
                         let active_opacity = fade_value.mul(1.0);
@@ -1270,12 +938,16 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                                     cx.emit(PagedEvent::Image { src: src.into(), alt: alt.into() });
                                 }),
                             };
+                            let visible = p.index.page(p.page_index, p.start, p.end);
                             let children = render_page_content(
                                 &p.layout,
+                                &visible,
                                 p.start,
                                 p.end,
                                 &handlers,
                                 p.chapter,
+                                &palette,
+                                &annotations,
                             );
                             if !children.is_empty() {
                                 let mut content = view()

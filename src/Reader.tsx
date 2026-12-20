@@ -110,7 +110,6 @@ export function Reader(props: ReaderProps) {
   const tocOpen = signal(false);
   const settingsOpen = signal(false);
   const annotations = signal<BookAnnotation[]>([]);
-  const annotationRevision = signal(0);
   const selection = signal<SelectionInfo | null>(null);
   const notesOpen = signal(false);
   const searchOpen = signal(false);
@@ -146,39 +145,47 @@ export function Reader(props: ReaderProps) {
   // A press on a link must not also turn the page or toggle the chrome.
   let tapSuppressedUntil = 0;
 
-  // Chapter text arrives on demand: a row asks for it when the list shows it.
+  // Chapter text arrives on demand: the native view asks for a chapter and
+  // the shell pushes only that one chapter (`{ seq, chapter, html }`), instead
+  // of re-serializing every loaded chapter on each load.
   const chapterTexts = new Map<number, string>();
   if (props.initialHtml !== undefined) chapterTexts.set(startChapter, props.initialHtml);
   const chapterPending = new Set<number>();
-  const chapterRevision = signal(0);
+  const chapterUpdate = signal<{ seq: number; chapter: number; html: string }>(
+    props.initialHtml !== undefined
+      ? { seq: 1, chapter: startChapter, html: props.initialHtml }
+      : { seq: 0, chapter: 0, html: "" },
+  );
+  let chapterSeq = chapterUpdate().seq;
+  function pushChapter(index: number, html: string) {
+    chapterSeq += 1;
+    chapterUpdate.set({ seq: chapterSeq, chapter: index, html });
+  }
   const source: ChapterSource = {
-    revision: chapterRevision,
-    text: (index) => chapterTexts.get(index),
     ensure: (index) => {
-      if (chapterTexts.has(index) || chapterPending.has(index)) return;
+      const cached = chapterTexts.get(index);
+      if (cached !== undefined) {
+        pushChapter(index, cached);
+        return;
+      }
+      if (chapterPending.has(index)) return;
       chapterPending.add(index);
       void loadChapter(props.meta.id, index)
         .then((html) => {
           chapterPending.delete(index);
           chapterTexts.set(index, html);
-          chapterRevision.set(chapterRevision() + 1);
+          pushChapter(index, html);
         })
         .catch(() => chapterPending.delete(index));
     },
   };
 
-  // Register the book's embedded @font-face fonts once; a font arriving late
-  // bumps the chapter source revision so layouts re-run with it.
+  // Register the book's embedded @font-face fonts once. `fontRevision` drives
+  // layout invalidation when a font becomes available.
   effect(() => {
     const fonts = props.content.fonts;
     if (!fonts || fonts.length === 0) return;
-    let cancelled = false;
-    void registerBookFonts(fonts, (key) => loadFontBytes(props.meta.id, key)).then(() => {
-      if (!cancelled) chapterRevision.set(chapterRevision() + 1);
-    });
-    return () => {
-      cancelled = true;
-    };
+    void registerBookFonts(fonts, (key) => loadFontBytes(props.meta.id, key));
   });
 
   const mode = computed(() => props.settings().mode);
@@ -258,13 +265,11 @@ export function Reader(props: ReaderProps) {
     return text;
   });
 
-  const chaptersTextJson = computed(() => {
-    chapterRevision();
-    const map: Record<string, string> = {};
-    for (const [index, html] of chapterTexts) map[String(index)] = html;
-    return JSON.stringify(map);
-  });
   const chaptersJson = computed(() => JSON.stringify(props.content.chapters));
+  const chapterUpdateJson = computed(() => {
+    const update = chapterUpdate();
+    return update.seq > 0 ? JSON.stringify(update) : "{}";
+  });
   const paletteJson = computed(() => JSON.stringify(palette()));
   const jumpJson = computed(() => JSON.stringify(jump()));
   const pagedTapJson = computed(() => JSON.stringify(pagedTap()));
@@ -349,7 +354,6 @@ export function Reader(props: ReaderProps) {
     void loadAnnotations(id).then((list) => {
       if (cancelled) return;
       annotations.set(list);
-      annotationRevision.set(annotationRevision() + 1);
     });
     return () => {
       cancelled = true;
@@ -401,7 +405,6 @@ export function Reader(props: ReaderProps) {
     const place = clamp(value, 0, 1);
     if (!searchTarget && searchMark()) {
       searchMark.set(null);
-      annotationRevision.set(annotationRevision() + 1);
     }
     const request: JumpRequest = {
       chapter: targetChapter,
@@ -512,7 +515,6 @@ export function Reader(props: ReaderProps) {
 
   function storeAnnotations(next: BookAnnotation[]) {
     annotations.set(next);
-    annotationRevision.set(annotationRevision() + 1);
     void saveAnnotations(props.meta.id, next);
   }
 
@@ -670,7 +672,6 @@ export function Reader(props: ReaderProps) {
     searchDisplayLimit.set(80);
     if (searchMark()) {
       searchMark.set(null);
-      annotationRevision.set(annotationRevision() + 1);
     }
     const apply = (snapshot: SearchSnapshot) => {
       if (token !== searchToken) return;
@@ -714,7 +715,6 @@ export function Reader(props: ReaderProps) {
       text: hit.matchText,
       createdAt: Date.now(),
     });
-    annotationRevision.set(annotationRevision() + 1);
     jumpTo(hit.chapter, hit.fraction, {
       blockId: hit.blockId,
       blockOffset: hit.blockOffset,
@@ -725,6 +725,12 @@ export function Reader(props: ReaderProps) {
   }
 
   function changeSettings(patch: Partial<ReaderSettings>) {
+    // A mode switch mounts the other native surface. Seed it with the
+    // current place through a jump request, so no continuously changing
+    // start-place prop has to cross the TSX/native boundary while scrolling.
+    if (patch.mode && patch.mode !== mode()) {
+      jump.set({ chapter: chapter(), fraction: fraction(), seq: jump().seq + 1 });
+    }
     props.onSettings({ ...props.settings(), ...patch });
   }
 
@@ -765,14 +771,11 @@ export function Reader(props: ReaderProps) {
             <PagedView
               title={props.meta.title}
               chaptersJson={chaptersJson()}
-              chaptersTextJson={chaptersTextJson()}
+              chapterUpdateJson={chapterUpdateJson()}
               format={props.content.format}
-              revision={chapterRevision()}
               settingsJson={settingsJson()}
               paletteJson={paletteJson()}
               annotationsJson={annotationsJson()}
-              annotationRevision={annotationRevision()}
-              startJson={JSON.stringify({ chapter: chapter(), fraction: fraction() })}
               jumpJson={jumpJson()}
               fontRevision={fontRevision()}
               tapJson={pagedTapJson()}
@@ -794,14 +797,11 @@ export function Reader(props: ReaderProps) {
         >
           <ScrollView
             chaptersJson={chaptersJson()}
-            chaptersTextJson={chaptersTextJson()}
+            chapterUpdateJson={chapterUpdateJson()}
             format={props.content.format}
-            revision={chapterRevision()}
             settingsJson={settingsJson()}
             paletteJson={paletteJson()}
             annotationsJson={annotationsJson()}
-            annotationRevision={annotationRevision()}
-            startJson={JSON.stringify({ chapter: chapter(), fraction: fraction() })}
             jumpJson={jumpJson()}
             fontRevision={fontRevision()}
             onNeedChapter={({ chapter: index }) => source.ensure(index)}

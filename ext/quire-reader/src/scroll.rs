@@ -1,40 +1,41 @@
 //! Pure-Rust seamless scrolling view: chapters sit in a native scroll view;
-//! each chapter is laid out once and only the visible primitive range is
+//! each chapter is laid out once and only the visible primitive chunk is
 //! mounted, so a huge chapter stays virtual without any TSX in the loop.
 
-use crate::measure::{MeasureCoordinator, PendingLayout};
-use crate::paged::{chapter_html, chapter_title, layout_options};
-use crate::render::{anchor_y, block_y, layout_page_ranges, num, render_page_content, PageHandlers, Palette};
+use crate::chapter::{
+    ensure_chapter_loaded, parse_chapter_update, typography_key, ChapterStore, EnsureOutcome,
+};
+use crate::measure::MeasureCoordinator;
+use crate::render::{
+    anchor_y, block_y, num, render_page_content, PageHandlers, Palette, RenderIndex,
+};
 use nsh_core::prelude::*;
 use serde_json::{json, Value};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 const ROW_PADDING_TOP: f64 = 24.0;
 const ROW_PADDING_BOTTOM: f64 = 40.0;
 const DEFAULT_LAYOUT_HEIGHT: f64 = 800.0;
+/// Scroll frames reuse the same rendered chunk until the viewport crosses a
+/// chunk boundary; native scrolling itself never rebuilds the text.
+const RENDER_CHUNK: f64 = 512.0;
+const RENDER_OVERSCAN: f64 = 500.0;
 
 #[derive(Clone, PartialEq, Props)]
 pub struct ScrollViewProps {
     /// Chapters metadata JSON.
     pub chapters_json: Prop<SharedString>,
-    /// Loaded chapter HTML keyed by chapter index JSON.
-    pub chapters_text_json: Prop<SharedString>,
+    /// Incrementally delivered chapter HTML: `{ seq, chapter, html }`.
+    pub chapter_update_json: Prop<SharedString>,
     /// Book format: txt or epub.
     pub format: Prop<SharedString>,
-    /// Chapter source revision.
-    pub revision: Prop<u32>,
     /// Reader settings JSON.
     pub settings_json: Prop<SharedString>,
     /// Reader palette JSON.
     pub palette_json: Prop<SharedString>,
     /// Annotations JSON.
     pub annotations_json: Prop<SharedString>,
-    /// Annotation revision.
-    pub annotation_revision: Prop<u32>,
-    /// Initial place JSON.
-    pub start_json: Prop<SharedString>,
     /// Latest jump request JSON.
     pub jump_json: Prop<SharedString>,
     /// Font registration revision.
@@ -65,22 +66,12 @@ pub enum ScrollViewEvent {
 struct ScrollRow {
     chapter: u32,
     layout: Rc<Value>,
+    index: Rc<RenderIndex>,
     height: f64,
     offset: f64,
 }
 
-struct ScrollChapter {
-    raw: String,
-    layout: Rc<Value>,
-    height: f64,
-}
-
-
 struct ScrollState {
-    layouts: HashMap<u32, ScrollChapter>,
-    pending: HashMap<u32, PendingLayout>,
-    image_sizes: HashMap<String, (f64, f64)>,
-    size_loading: HashSet<String>,
     chapter: u32,
     fraction: f64,
     window_lo: u32,
@@ -92,11 +83,6 @@ struct ScrollState {
     pending_anchor: Option<String>,
     pending_target: Option<Value>,
     last_jump: i64,
-    last_metrics: String,
-    last_annotations: String,
-    last_annotation_revision: u32,
-    last_font_revision: u32,
-    last_image_rev: u64,
     scroll_y: f64,
     last_scroll_y: f64,
     viewport_h: f64,
@@ -113,63 +99,20 @@ fn now_ms() -> f64 {
     nsh_core::time::unix_ms() as f64
 }
 
-fn install_layout(
-    st: &Rc<RefCell<ScrollState>>,
-    image_rev: Signal<u64>,
-    ch: u32,
-    raw: String,
-    html: &str,
-    raw_layout: String,
+fn update_render_window(
+    render_lo: Signal<f64>,
+    render_hi: Signal<f64>,
+    y: f64,
+    viewport: f64,
 ) {
-    let parsed: Value = serde_json::from_str(&raw_layout).unwrap_or(Value::Null);
-    if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
-        return;
+    let lo = ((y - RENDER_OVERSCAN).max(0.0) / RENDER_CHUNK).floor() * RENDER_CHUNK;
+    let hi = ((y + viewport.max(1.0) + RENDER_OVERSCAN) / RENDER_CHUNK).ceil() * RENDER_CHUNK;
+    if (render_lo.get_untracked() - lo).abs() > 0.5 {
+        render_lo.set(lo);
     }
-    let height = num(&parsed, "height", 1.0).max(1.0);
-    let sources_raw = quire_layout::api::image_sources(html);
-    let sources: Vec<String> = serde_json::from_str(&sources_raw).unwrap_or_default();
-    let mut missing = Vec::new();
-    {
-        let mut s = st.borrow_mut();
-        for src in sources {
-            if !s.image_sizes.contains_key(&src) && s.size_loading.insert(src.clone()) {
-                missing.push(src);
-            }
-        }
+    if (render_hi.get_untracked() - hi).abs() > 0.5 {
+        render_hi.set(hi);
     }
-    if !missing.is_empty() {
-        let st2 = st.clone();
-        set_timeout(std::time::Duration::from_millis(0), move || {
-            for src in &missing {
-                let st3 = st2.clone();
-                let src = src.clone();
-                spawn(async move {
-                    let answer = nsh_core::element::image_size(src.clone());
-                    let size = answer.await.ok();
-                    let mut s = st3.borrow_mut();
-                    s.size_loading.remove(&src);
-                    s.image_sizes.insert(
-                        src,
-                        size.map(|z| (z.width.0 as f64, z.height.0 as f64))
-                            .unwrap_or((0.0, 0.0)),
-                    );
-                    let settled = s.size_loading.is_empty();
-                    drop(s);
-                    if settled {
-                        image_rev.set(image_rev.get_untracked() + 1);
-                    }
-                });
-            }
-        });
-    }
-    st.borrow_mut().layouts.insert(
-        ch,
-        ScrollChapter {
-            raw,
-            layout: Rc::new(parsed),
-            height,
-        },
-    );
 }
 
 /// Native seamless scrolling reading surface.
@@ -177,17 +120,20 @@ fn install_layout(
 pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl IntoElement {
     let rows = signal::<Vec<ScrollRow>>(Vec::new());
     let list_width = signal::<f64>(0.0);
-    let scroll_y = signal::<f64>(0.0);
-    let viewport_sig = signal::<f64>(0.0);
+    let render_lo = signal::<f64>(0.0);
+    let render_hi = signal::<f64>(0.0);
     let rebuild_tick = signal::<u64>(0);
     let image_rev = signal::<u64>(0);
     let measure = MeasureCoordinator::new();
     let scroller = element_ref();
+    let store = Rc::new(RefCell::new(ChapterStore::new()));
+    {
+        let raw = props.chapter_update_json.get_untracked();
+        if let Some((seq, chapter, html)) = parse_chapter_update(&raw) {
+            store.borrow_mut().apply_update(seq, chapter, html);
+        }
+    }
     let state = Rc::new(RefCell::new(ScrollState {
-        layouts: HashMap::new(),
-        pending: HashMap::new(),
-        image_sizes: HashMap::new(),
-        size_loading: HashSet::new(),
         chapter: 0,
         fraction: 0.0,
         window_lo: 0,
@@ -199,11 +145,6 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         pending_anchor: None,
         pending_target: None,
         last_jump: 0,
-        last_metrics: String::new(),
-        last_annotations: String::new(),
-        last_annotation_revision: u32::MAX,
-        last_font_revision: u32::MAX,
-        last_image_rev: 0,
         scroll_y: 0.0,
         last_scroll_y: 0.0,
         viewport_h: 0.0,
@@ -214,30 +155,32 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         scroll_target: None,
     }));
     {
-        let start: Value =
-            serde_json::from_str(&props.start_json.get_untracked()).unwrap_or(Value::Null);
         let jump: Value =
             serde_json::from_str(&props.jump_json.get_untracked()).unwrap_or(Value::Null);
         let mut s = state.borrow_mut();
-        s.chapter = start.get("chapter").and_then(Value::as_u64).unwrap_or(0) as u32;
-        s.fraction = start.get("fraction").and_then(Value::as_f64).unwrap_or(0.0);
+        s.chapter = jump.get("chapter").and_then(Value::as_u64).unwrap_or(0) as u32;
+        s.fraction = jump.get("fraction").and_then(Value::as_f64).unwrap_or(0.0);
         s.window_lo = s.chapter;
         s.window_hi = s.chapter;
         s.pending_scroll = Some(s.fraction);
+        s.pending_anchor = jump.get("anchor").and_then(Value::as_str).map(str::to_string);
+        s.pending_target = jump.get("target").cloned();
         s.last_jump = jump.get("seq").and_then(Value::as_i64).unwrap_or(0);
     }
 
     let rebuild: Rc<dyn Fn()> = Rc::new({
         let st = state.clone();
+        let store = store.clone();
         let props = props.clone();
         let rows = rows;
         let list_width = list_width;
         let image_rev = image_rev;
         let rebuild_tick = rebuild_tick;
+        let render_lo = render_lo;
+        let render_hi = render_hi;
         let measure = measure.clone();
         let cx = cx;
         let scroller = scroller;
-        let scroll_y = scroll_y;
         move || {
             let chapters: Value =
                 serde_json::from_str(&props.chapters_json.get_untracked()).unwrap_or(json!([]));
@@ -251,56 +194,38 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             }
             let format = props.format.get_untracked().to_string();
             let settings_json = props.settings_json.get_untracked().to_string();
-            let palette_json = props.palette_json.get_untracked().to_string();
-            let annotations_json = props.annotations_json.get_untracked().to_string();
-            let annotation_revision = props.annotation_revision.get_untracked();
             let font_revision = props.font_revision.get_untracked();
             let img_rev = image_rev.get_untracked();
             let settings: Value = serde_json::from_str(&settings_json).unwrap_or(Value::Null);
-            let palette: Value = serde_json::from_str(&palette_json).unwrap_or(Value::Null);
-            let annotations: Value =
-                serde_json::from_str(&annotations_json).unwrap_or(Value::Null);
             let margin = num(&settings, "pageMargin", 20.0).clamp(8.0, 48.0);
             let content_width = (w - margin * 2.0).max(1.0);
             let layout_height = {
                 let h = st.borrow().viewport_h;
                 if h > 1.0 { h.round() } else { DEFAULT_LAYOUT_HEIGHT }
             };
-            let metrics = format!("{settings_json}|{palette_json}|{content_width}|{layout_height}");
-            let reset_layouts = {
-                let mut s = st.borrow_mut();
-                let changed = s.last_metrics != metrics
-                    || s.last_annotations != annotations_json
-                    || s.last_annotation_revision != annotation_revision
-                    || s.last_font_revision != font_revision
-                    || s.last_image_rev != img_rev;
-                if changed {
-                    let focus = s.chapter;
-                    s.layouts.clear();
-                    s.pending.clear();
-                    s.window_lo = focus;
-                    s.window_hi = focus;
-                    s.want_next = false;
-                    s.want_prev = false;
-                    s.pending_scroll = Some(s.fraction);
-                    s.pending_anchor = None;
-                    s.pending_target = None;
-                    s.scroll_seq = s.scroll_seq.wrapping_add(1);
-                    s.scroll_target = None;
-                    s.last_metrics = metrics;
-                    s.last_annotations = annotations_json.clone();
-                    s.last_annotation_revision = annotation_revision;
-                    s.last_font_revision = font_revision;
-                    s.last_image_rev = img_rev;
-                }
-                changed
+            let typo_changed = {
+                let mut cache = store.borrow_mut();
+                cache.typography_changed(
+                    typography_key(&settings, content_width, layout_height, font_revision, false),
+                    &measure,
+                )
             };
-            if reset_layouts {
-                measure.cancel_all();
+            if typo_changed {
+                // A typography change keeps the current chapter at the same
+                // fraction and rebuilds the scroll window around it.
+                let mut s = st.borrow_mut();
+                let focus = s.chapter;
+                s.window_lo = focus;
+                s.window_hi = focus;
+                s.want_next = false;
+                s.want_prev = false;
+                s.pending_scroll = Some(s.fraction);
+                s.pending_anchor = None;
+                s.pending_target = None;
+                s.scroll_seq = s.scroll_seq.wrapping_add(1);
+                s.scroll_target = None;
             }
-            let texts: Value =
-                serde_json::from_str(&props.chapters_text_json.get_untracked())
-                    .unwrap_or(json!({}));
+            store.borrow_mut().image_changed(img_rev, &measure);
             st.borrow_mut().chapter_count = chapter_count;
             let (chapter, lo_now, hi_now) = {
                 let s = st.borrow();
@@ -331,90 +256,29 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             }
             let mut missing_any = false;
             for ch in to_load {
-                let raw = texts
-                    .get(ch.to_string())
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if raw.is_empty() {
-                    cx.emit(ScrollViewEvent::NeedChapter { chapter: ch });
-                    missing_any = true;
-                    continue;
-                }
-                let need = {
-                    let s = st.borrow();
-                    !s.layouts.get(&ch).map(|c| c.raw == raw).unwrap_or(false)
-                };
-                if !need {
-                    continue;
-                }
-                let pending = st.borrow().pending.get(&ch).cloned();
-                if let Some(pending) = pending {
-                    if pending.raw != raw {
-                        st.borrow_mut().pending.remove(&ch);
-                    } else if let Some(measurements) = measure.take_ready(pending.job_id) {
-                        let raw_layout = quire_layout::api::layout_html_measured(
-                            &pending.html,
-                            &pending.options,
-                            &measurements,
-                        );
-                        install_layout(&st, image_rev, ch, raw, &pending.html, raw_layout);
-                        st.borrow_mut().pending.remove(&ch);
-                        continue;
-                    } else {
-                        continue;
-                    }
-                }
-                let (html, sheets) = chapter_html(&format, &chapter_title(&chapters, ch), &raw);
-                let sizes = st.borrow().image_sizes.clone();
-                let options = layout_options(
+                match ensure_chapter_loaded(
+                    &store,
+                    &measure,
+                    image_rev,
+                    &chapters,
+                    &format,
                     &settings,
-                    &palette,
-                    &annotations,
                     ch,
                     content_width,
                     layout_height,
-                    &sheets,
-                    &sizes,
                     false,
-                );
-                let request_raw = quire_layout::api::measure_html(&html, &options);
-                let request: Value = serde_json::from_str(&request_raw).unwrap_or(Value::Null);
-                if request.get("ok").and_then(Value::as_bool) == Some(true) {
-                    let has_requests = request
-                        .get("requests")
-                        .and_then(Value::as_array)
-                        .map(|items| !items.is_empty())
-                        .unwrap_or(false);
-                    if has_requests {
-                        let job_id = measure.enqueue(request);
-                        st.borrow_mut().pending.insert(
-                            ch,
-                            PendingLayout {
-                                raw,
-                                html,
-                                options,
-                                job_id,
-                            },
-                        );
-                    } else {
-                        let raw_layout = quire_layout::api::layout_html_measured(
-                            &html,
-                            &options,
-                            "{}",
-                        );
-                        install_layout(&st, image_rev, ch, raw, &html, raw_layout);
+                ) {
+                    EnsureOutcome::NeedText => {
+                        cx.emit(ScrollViewEvent::NeedChapter { chapter: ch });
+                        missing_any = true;
                     }
-                } else {
-                    let raw_layout =
-                        quire_layout::api::layout_html_measured(&html, &options, "{}");
-                    install_layout(&st, image_rev, ch, raw, &html, raw_layout);
+                    EnsureOutcome::Waiting | EnsureOutcome::Ready => {}
                 }
             }
             measure.poll();
             let focus = st.borrow().chapter.min(chapter_count - 1);
             // Focus's layout must exist before rows can be placed.
-            if !st.borrow().layouts.contains_key(&focus) {
+            if !store.borrow().layouts.contains_key(&focus) {
                 return;
             }
             let viewport_now = st.borrow().viewport_h.max(1.0);
@@ -441,8 +305,12 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                 let near_top = s.scroll_y <= 32.0 || s.want_prev;
                 if s.window_lo > 0 && (pending_now || near_top) {
                     let prev = s.window_lo - 1;
-                    if let Some(loaded) = s.layouts.get(&prev) {
-                        let h = loaded.height + ROW_PADDING_TOP + ROW_PADDING_BOTTOM;
+                    let prev_height = store
+                        .borrow()
+                        .layouts
+                        .get(&prev)
+                        .map(|l| l.height + ROW_PADDING_TOP + ROW_PADDING_BOTTOM);
+                    if let Some(h) = prev_height {
                         if !pending_now {
                             preserve_target = Some(s.scroll_y + h);
                         }
@@ -461,15 +329,20 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                 };
                 if pending_now {
                     let focus_offset: f64 = (s.window_lo..focus)
-                        .filter_map(|ch| s.layouts.get(&ch))
+                        .filter_map(|ch| store.borrow().layouts.get(&ch).cloned())
                         .map(|l| l.height + ROW_PADDING_TOP + ROW_PADDING_BOTTOM)
                         .sum();
-                    let focus_height = s
+                    let focus_height = store
+                        .borrow()
                         .layouts
                         .get(&focus)
                         .map(|l| l.height + ROW_PADDING_TOP + ROW_PADDING_BOTTOM)
                         .unwrap_or(0.0);
-                    let focus_layout = s.layouts.get(&focus).map(|l| l.layout.clone());
+                    let focus_layout = store
+                        .borrow()
+                        .layouts
+                        .get(&focus)
+                        .map(|l| l.layout.clone());
                     let mut placed = None;
                     if let Some(target) = s.pending_target.as_ref() {
                         if let (Some(layout), Some(block)) =
@@ -505,14 +378,19 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                 let target = planned_y + viewport_now + 600.0;
                 let mut total = 0.0;
                 for ch in s.window_lo..=s.window_hi {
-                    if let Some(loaded) = s.layouts.get(&ch) {
+                    if let Some(loaded) = store.borrow().layouts.get(&ch) {
                         total += loaded.height + ROW_PADDING_TOP + ROW_PADDING_BOTTOM;
                     }
                 }
                 while s.window_hi + 1 < chapter_count && total < target {
                     let next = s.window_hi + 1;
-                    if let Some(loaded) = s.layouts.get(&next) {
-                        total += loaded.height + ROW_PADDING_TOP + ROW_PADDING_BOTTOM;
+                    let next_height = store
+                        .borrow()
+                        .layouts
+                        .get(&next)
+                        .map(|l| l.height + ROW_PADDING_TOP + ROW_PADDING_BOTTOM);
+                    if let Some(h) = next_height {
+                        total += h;
                         s.window_hi = next;
                         s.want_next = false;
                     } else {
@@ -525,17 +403,10 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                 cx.emit(ScrollViewEvent::NeedChapter { chapter: prev });
             }
             if let Some(next) = next_missing {
-                let ready = texts
-                    .get(next.to_string())
-                    .and_then(Value::as_str)
-                    .map(|raw| !raw.is_empty())
-                    .unwrap_or(false);
-                if !ready {
+                let has_text = store.borrow().texts.contains_key(&next);
+                if !has_text {
                     cx.emit(ScrollViewEvent::NeedChapter { chapter: next });
-                } else if !st.borrow().pending.contains_key(&next) {
-                    // The raw chapter just became available after the load
-                    // pass above: rebuild once more to lay it out and extend.
-                    // A pending native measurement wakes us through `tick`.
+                } else if !store.borrow().pending.contains_key(&next) {
                     schedule_more = true;
                 }
             }
@@ -548,13 +419,15 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             let mut list = Vec::new();
             let mut offset = 0.0;
             for ch in lo..=hi {
-                let Some(loaded) = s.layouts.get(&ch) else {
+                let loaded = store.borrow().layouts.get(&ch).cloned();
+                let Some(loaded) = loaded else {
                     break;
                 };
                 let height = loaded.height + ROW_PADDING_TOP + ROW_PADDING_BOTTOM;
                 list.push(ScrollRow {
                     chapter: ch,
                     layout: loaded.layout.clone(),
+                    index: loaded.index.clone(),
                     height,
                     offset,
                 });
@@ -654,7 +527,8 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                         s.scroll_y = y;
                         s.scroll_seq
                     };
-                    scroll_y.set(y);
+                    let _ = seq;
+                    update_render_window(render_lo, render_hi, y, viewport_now);
                     // Send the target in the same commit that mounts the rows.
                     // If the rows are not measured yet the scroll view reports
                     // it through `on_scroll`, which chases `scroll_target`
@@ -668,15 +542,15 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             // `on_scroll` reports it landed.
             if let Some(target) = st.borrow().scroll_target {
                 scroller.scroll_to(Point::new(px(0.0), px(target as f32)), false);
+            } else {
+                let sy = st.borrow().scroll_y;
+                update_render_window(render_lo, render_hi, sy, viewport_now);
             }
-            if missing_any {
-                // Missing neighbours will trigger another revision pass.
-            }
-            let _ = (&annotations, &layout_page_ranges);
+            let _ = missing_any;
         }
     });
 
-    // Native measurement progress wakes layout again.
+    // Native measurement progress wakes layout once per completed chapter job.
     {
         let rebuild = rebuild.clone();
         let measure = measure.clone();
@@ -696,27 +570,69 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         });
     }
 
-    // Layout/reactive effects.
+    // Typography tracking. Theme, animation and annotations are deliberately
+    // absent so they never invalidate measured layout.
     {
         let props = props.clone();
         let rebuild = rebuild.clone();
-        let width = list_width;
-        let image_rev = image_rev;
-        let st = state.clone();
+        let layout_state = state.clone();
+        let layout_key = computed(move || {
+            let settings: Value = serde_json::from_str(&props.settings_json.get())
+                .unwrap_or(Value::Null);
+            let margin = num(&settings, "pageMargin", 20.0).clamp(8.0, 48.0);
+            let w = list_width.get();
+            let content_width = (w - margin * 2.0).max(1.0);
+            let height = {
+                let h = layout_state.borrow().viewport_h;
+                if h > 1.0 { h.round() } else { DEFAULT_LAYOUT_HEIGHT }
+            };
+            typography_key(
+                &settings,
+                content_width,
+                height,
+                props.font_revision.get(),
+                false,
+            )
+        });
         effect(move || {
-            let _ = props.revision.get();
-            let _ = props.chapters_text_json.get();
-            let _ = props.settings_json.get();
-            let _ = props.palette_json.get();
-            let _ = props.annotations_json.get();
-            let _ = props.annotation_revision.get();
-            let _ = props.font_revision.get();
-            let _ = width.get();
-            let _ = image_rev.get();
-            let _ = st.borrow().chapter;
+            let _ = layout_key.get();
             rebuild();
         });
     }
+    // Image sizes arriving only invalidate the chapters that reference them.
+    {
+        let rebuild = rebuild.clone();
+        effect(move || {
+            let _ = image_rev.get();
+            rebuild();
+        });
+    }
+    // Incremental chapter delivery from the TSX shell.
+    {
+        let props = props.clone();
+        let store = store.clone();
+        let rebuild = rebuild.clone();
+        effect(move || {
+            let raw = props.chapter_update_json.get();
+            if let Some((seq, chapter, html)) = parse_chapter_update(&raw) {
+                if store.borrow_mut().apply_update(seq, chapter, html) {
+                    rebuild();
+                }
+            }
+        });
+    }
+    // Chapter metadata is static during one reading session, but the first
+    // delivery still needs a rebuild when it lands after mount.
+    {
+        let props = props.clone();
+        let rebuild = rebuild.clone();
+        effect(move || {
+            let _ = props.chapters_json.get();
+            rebuild();
+        });
+    }
+
+    // Jump requests.
     {
         let props = props.clone();
         let st = state.clone();
@@ -751,28 +667,26 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         });
     }
 
-    let palette = Palette::from_json(
-        &serde_json::from_str(&props.palette_json.get_untracked()).unwrap_or(Value::Null),
-    );
     // Scroll handler: update place and ask for the next chapter near the end.
     let on_scroll = {
         let st = state.clone();
         let scroller = scroller;
         let rows = rows;
-        let scroll_y = scroll_y;
+        let render_lo = render_lo;
+        let render_hi = render_hi;
         let rebuild = rebuild.clone();
         let cx = cx;
         move |event: &ScrollEvent| {
             let y = event.offset.y.0 as f64;
             let content_h = event.content_size.height.0 as f64;
             let viewport_event = event.size.height.0 as f64;
-            scroll_y.set(y);
             let list = rows.get_untracked();
             if list.is_empty() {
                 return;
             }
             let total: f64 = list.last().map(|r| r.offset + r.height).unwrap_or(0.0);
             let viewport = st.borrow().viewport_h.max(1.0).max(viewport_event);
+            update_render_window(render_lo, render_hi, y, viewport);
             // A programmatic scroll scheduled before the rows committed: once
             // the scroll view reports enough content, keep chasing the target
             // until it is actually reached.
@@ -856,12 +770,19 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             let want = near_bottom && hi + 1 < count;
             let want_prev = near_top && lo > 0;
             drop(s);
-            if want {
-                st.borrow_mut().want_next = true;
-                rebuild();
+            let mut need_rebuild = false;
+            {
+                let mut s = st.borrow_mut();
+                if want && !s.want_next {
+                    s.want_next = true;
+                    need_rebuild = true;
+                }
+                if want_prev && !s.want_prev {
+                    s.want_prev = true;
+                    need_rebuild = true;
+                }
             }
-            if want_prev {
-                st.borrow_mut().want_prev = true;
+            if need_rebuild {
                 rebuild();
             }
         }
@@ -885,15 +806,17 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         .on_scroll(on_scroll)
         .on_layout({
             let width = list_width;
-            let viewport_sig = viewport_sig;
             let st = state.clone();
             let rebuild = rebuild.clone();
             move |bounds: &Bounds<Points>| {
                 let w = bounds.size.width.0 as f64;
                 let h = bounds.size.height.0 as f64;
-                st.borrow_mut().viewport_h = h;
-                let old_h = viewport_sig.get_untracked();
-                viewport_sig.set(h);
+                let old_h = {
+                    let mut s = st.borrow_mut();
+                    let old = s.viewport_h;
+                    s.viewport_h = h;
+                    old
+                };
                 let width_changed = (w - width.get_untracked()).abs() > 0.5 && w > 1.0;
                 if width_changed {
                     width.set(w);
@@ -908,9 +831,8 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                 .flex_col()
                 .child(dynamic({
                     let rows = rows;
-                    let scroll_y = scroll_y;
-                    let viewport_sig = viewport_sig;
-                    let palette = palette.clone();
+                    let render_lo = render_lo;
+                    let render_hi = render_hi;
                     let props = props.clone();
                     let state = state.clone();
                     let cx = cx;
@@ -919,31 +841,37 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                         let palette = Palette::from_json(
                             &serde_json::from_str(&props.palette_json.get()).unwrap_or(Value::Null),
                         );
-                        let live_settings: Value = serde_json::from_str(&props.settings_json.get()).unwrap_or(Value::Null);
+                        let annotations: Value =
+                            serde_json::from_str(&props.annotations_json.get())
+                                .unwrap_or(Value::Null);
+                        let live_settings: Value =
+                            serde_json::from_str(&props.settings_json.get()).unwrap_or(Value::Null);
                         let margin = num(&live_settings, "pageMargin", 20.0).clamp(8.0, 48.0);
                         let mut out: Vec<AnyElement> = Vec::new();
                         for row in list {
                             let layout_height = (row.height - ROW_PADDING_TOP - ROW_PADDING_BOTTOM)
                                 .max(1.0);
                             let layout_width = num(&row.layout, "width", 1.0).max(1.0);
-                            let palette = palette.clone();
-                            let props = props.clone();
+                            let row_palette = palette.clone();
+                            let row_annotations = annotations.clone();
                             let state = state.clone();
                             let cx = cx;
                             let visible = dynamic({
                                 let row = row.clone();
-                                let palette = palette.clone();
-                                let props = props.clone();
+                                let palette = row_palette;
+                                let annotations = row_annotations;
                                 let state = state.clone();
-                                let viewport_sig = viewport_sig;
-                                let scroll_y = scroll_y;
                                 let cx = cx;
                                 move || {
-                                    let y = scroll_y.get();
-                                    let viewport = viewport_sig.get().max(1.0);
-                                    let local_top = y - row.offset - ROW_PADDING_TOP;
-                                    let top = (local_top - 500.0).max(0.0);
-                                    let bottom = (local_top + viewport + 500.0).min(layout_height);
+                                    // This closure only tracks chunk-aligned
+                                    // bounds, not the scroll offset itself:
+                                    // native scrolling within a chunk mounts
+                                    // nothing new.
+                                    let abs_lo = render_lo.get();
+                                    let abs_hi = render_hi.get();
+                                    let content_abs = row.offset + ROW_PADDING_TOP;
+                                    let top = (abs_lo - content_abs).max(0.0);
+                                    let bottom = (abs_hi - content_abs).min(layout_height);
                                     if bottom <= top {
                                         return view().into_element();
                                     }
@@ -975,12 +903,16 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                                             });
                                         }),
                                     };
+                                    let visible = row.index.range(top, bottom);
                                     let children = render_page_content(
                                         &row.layout,
+                                        &visible,
                                         top,
                                         bottom,
                                         &handlers,
                                         row.chapter,
+                                        &palette,
+                                        &annotations,
                                     );
                                     let mut content = view()
                                         .absolute()

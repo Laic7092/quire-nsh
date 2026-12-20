@@ -1,7 +1,6 @@
 // What both reading modes share: chapter formatting, position messages and
 // link/position helpers.
 
-import type { Accessor } from "nsh";
 import { decodeComponent, escapeHtml, resolvePath } from "./text";
 import type { BookFormat, ChapterInfo, ReaderSettings } from "./types";
 
@@ -53,12 +52,8 @@ export interface PagedApi {
   prev(): boolean;
 }
 
-/** The chapters' text as the reading views see it: loaded on demand, cached. */
+/** Delivers chapters to the native reading view on demand. */
 export interface ChapterSource {
-  /** Grows when a chapter's text arrives, so a view re-renders. */
-  readonly revision: Accessor<number>;
-  /** The chapter's HTML, once loaded. */
-  text(index: number): string | undefined;
   /** Asks for the text of a chapter the view is about to show. */
   ensure(index: number): void;
 }
