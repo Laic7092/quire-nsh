@@ -10,11 +10,15 @@ import {
   Text,
   token,
   View,
+  type Accessor,
+  type HeaderItem,
 } from "nsh";
-import { Input } from "nsh/base";
-import checkIcon from "../icons/check.svg";
+import { Input, MenuButton, type MenuButtonItem } from "nsh/base";
+import type { MenuItem as SystemMenuItem } from "nsh/desktop";
 import closeIcon from "../icons/close.svg";
+import filterIcon from "../icons/filter.svg";
 import searchIcon from "../icons/search.svg";
+import { findDuplicateBook } from "../dedupe";
 import stopIcon from "../icons/stop.svg";
 import { engineAvailable } from "../legado/engine";
 import {
@@ -31,10 +35,12 @@ import { hapticImpact, hapticSelection } from "../ui/haptics";
 import { IconButton } from "../ui/IconButton";
 import { LoadingBar } from "../ui/Loading";
 import { Page } from "../ui/Page";
+import type { BookMeta } from "../types";
 import { SearchHitCard } from "./cards";
 import { ListNote } from "./ListStatus";
 
 export interface SearchPageProps {
+  books: Accessor<BookMeta[]>;
   onOpenDetail: (hit: SourceSearchHit) => void;
   onBack: () => void;
 }
@@ -55,6 +61,9 @@ export function SearchPage(props: SearchPageProps) {
   const searchFocused = signal(false);
   const searchedQuery = signal("");
   const exactOnly = signal(false);
+  const matchScope = signal<"all" | "title" | "author">("all");
+  const coverOnly = signal(false);
+  const hideAdded = signal(false);
   const searching = signal(false);
   const stopped = signal(false);
   const refreshing = signal(false);
@@ -63,11 +72,44 @@ export function SearchPage(props: SearchPageProps) {
   let cancelled = false;
 
   const rankedHits = computed(() => rankSearchHits(hits(), searchedQuery()));
+  const filtersActive = computed(
+    () =>
+      exactOnly() ||
+      matchScope() !== "all" ||
+      coverOnly() ||
+      hideAdded(),
+  );
   const visibleHits = computed(() => {
-    const list = rankedHits();
-    if (!exactOnly()) return list;
     const key = normalizeSearchText(searchedQuery());
-    return list.filter((hit) => isExactHit(hit, key));
+    const scope = matchScope();
+    let list = rankedHits();
+    if (exactOnly()) {
+      if (scope === "title") {
+        list = list.filter((hit) => normalizeSearchText(hit.name) === key);
+      } else if (scope === "author") {
+        list = list.filter((hit) => normalizeSearchText(hit.author) === key);
+      } else {
+        list = list.filter((hit) => isExactHit(hit, key));
+      }
+    } else if (key) {
+      if (scope === "title") {
+        list = list.filter((hit) => normalizeSearchText(hit.name).includes(key));
+      } else if (scope === "author") {
+        list = list.filter((hit) => normalizeSearchText(hit.author).includes(key));
+      }
+    }
+    if (coverOnly()) list = list.filter((hit) => !!hit.coverUrl);
+    if (hideAdded()) {
+      list = list.filter(
+        (hit) =>
+          !findDuplicateBook(props.books(), {
+            title: hit.name,
+            author: hit.author,
+            online: { sourceId: hit.sourceId, bookUrl: hit.bookUrl },
+          }),
+      );
+    }
+    return list;
   });
 
   effect(() => {
@@ -177,11 +219,156 @@ export function SearchPage(props: SearchPageProps) {
     }
   }
 
+  const toggleExact = () => {
+    hapticSelection();
+    exactOnly.set(!exactOnly());
+  };
+
+  const setMatchScope = (scope: "all" | "title" | "author") => {
+    hapticSelection();
+    matchScope.set(scope);
+  };
+
+  const toggleCoverOnly = () => {
+    hapticSelection();
+    coverOnly.set(!coverOnly());
+  };
+
+  const toggleHideAdded = () => {
+    hapticSelection();
+    hideAdded.set(!hideAdded());
+  };
+
+  const chooseFilter = (id: string) => {
+    if (id === "exact") toggleExact();
+    else if (id === "scope-all") setMatchScope("all");
+    else if (id === "scope-title") setMatchScope("title");
+    else if (id === "scope-author") setMatchScope("author");
+    else if (id === "cover") toggleCoverOnly();
+    else if (id === "hide") toggleHideAdded();
+  };
+
+  const filterItems = (): MenuButtonItem[] => [
+    {
+      id: "exact",
+      label: "精确匹配",
+      checked: exactOnly(),
+    },
+    {
+      id: "scope",
+      label: "匹配范围",
+      inline: true,
+      singleSelection: true,
+      items: [
+        {
+          id: "scope-all",
+          label: "书名或作者",
+          checked: matchScope() === "all",
+        },
+        {
+          id: "scope-title",
+          label: "仅书名",
+          checked: matchScope() === "title",
+        },
+        {
+          id: "scope-author",
+          label: "仅作者",
+          checked: matchScope() === "author",
+        },
+      ],
+    },
+    {
+      id: "cover",
+      label: "只看有封面",
+      checked: coverOnly(),
+    },
+    {
+      id: "hide",
+      label: "隐藏已在书架",
+      checked: hideAdded(),
+    },
+  ];
+
+  const nativeFilterItems = (): SystemMenuItem[] => [
+    {
+      label: "精确匹配",
+      checked: exactOnly(),
+      onSelect: toggleExact,
+    },
+    {
+      label: "匹配范围",
+      inline: true,
+      submenu: [
+        {
+          label: "书名或作者",
+          checked: matchScope() === "all",
+          onSelect: () => setMatchScope("all"),
+        },
+        {
+          label: "仅书名",
+          checked: matchScope() === "title",
+          onSelect: () => setMatchScope("title"),
+        },
+        {
+          label: "仅作者",
+          checked: matchScope() === "author",
+          onSelect: () => setMatchScope("author"),
+        },
+      ],
+    },
+    {
+      label: "只看有封面",
+      checked: coverOnly(),
+      onSelect: toggleCoverOnly,
+    },
+    {
+      label: "隐藏已在书架",
+      checked: hideAdded(),
+      onSelect: toggleHideAdded,
+    },
+  ];
+
+  const filterButton = (
+    <MenuButton
+      testID="discover-exact"
+      items={filterItems()}
+      title="筛选"
+      accessibilityLabel="筛选"
+      onSelect={(event) => chooseFilter(event.id)}
+      class="items-center justify-center rounded-full active:opacity-60"
+      style={{ width: 44, height: 44, borderRadius: 22 }}
+    >
+      <Image
+        src={filterIcon}
+        accessibilityElementsHidden
+        style={{
+          width: 22,
+          height: 22,
+          tintColor: filtersActive() ? token("primary") : token("foreground"),
+        }}
+        fadeDuration={0}
+      />
+    </MenuButton>
+  );
+
+  const iosHeaderItems = (): HeaderItem[] => [
+    {
+      key: "discover-exact",
+      symbol: filtersActive()
+        ? "line.3.horizontal.decrease.circle.fill"
+        : "line.3.horizontal.decrease.circle",
+      label: filtersActive() ? "筛选：已启用" : "筛选",
+      menu: nativeFilterItems(),
+    },
+  ];
+
   return (
     <Page
       title="搜索"
       largeTitle={false}
       testID="discover-search-page"
+      iosHeaderItems={iosHeaderItems()}
+      actions={filterButton}
       desktopBack={{ label: "返回发现", testID: "discover-search-back", onPress: props.onBack }}
       desktopSubtitle="搜索网络书源"
     >
@@ -221,42 +408,6 @@ export function SearchPage(props: SearchPageProps) {
                 onSubmit={() => void search()}
                 class="flex-1 bg-transparent py-1.5 text-sm text-foreground"
               />
-              <View
-                testID="discover-exact"
-                role="checkbox"
-                accessibilityLabel="精确匹配"
-                accessibilityState={{ checked: exactOnly() }}
-                onPress={() => {
-                  hapticSelection();
-                  exactOnly.set(!exactOnly());
-                }}
-                hitSlop={6}
-                class="flex-row items-center gap-1 rounded-full active:opacity-60"
-                style={{
-                  paddingHorizontal: 7,
-                  paddingVertical: 3,
-                  borderWidth: exactOnly() ? 0 : 1,
-                  borderColor: token("border"),
-                  backgroundColor: exactOnly() ? token("primary") : "transparent",
-                }}
-              >
-                <If when={exactOnly()}>
-                  <Image
-                    src={checkIcon}
-                    accessibilityElementsHidden
-                    style={{ width: 10, height: 10, tintColor: token("primary-foreground") }}
-                    fadeDuration={0}
-                  />
-                </If>
-                <Text
-                  class="text-xs font-medium"
-                  style={{
-                    color: exactOnly() ? token("primary-foreground") : token("muted-foreground"),
-                  }}
-                >
-                  精确
-                </Text>
-              </View>
               <If when={query().length > 0}>
                 <IconButton
                   testID="discover-search-clear"
@@ -319,11 +470,17 @@ export function SearchPage(props: SearchPageProps) {
             />
           }
           footer={
-            <If when={hits().length > 0 && exactOnly() && visibleHits().length === 0}>
+            <If
+              when={
+                hits().length > 0 &&
+                filtersActive() &&
+                visibleHits().length === 0
+              }
+            >
               <EmptyState
-                testID="discover-exact-empty"
+                testID="discover-filter-empty"
                 style={{ paddingVertical: 32 }}
-                note="没有精确匹配书名或作者的结果，关闭「精确匹配」可查看全部"
+                note="当前筛选没有匹配结果，调整右上角筛选可查看全部"
               />
             </If>
           }

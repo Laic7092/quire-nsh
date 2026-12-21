@@ -1,9 +1,7 @@
 import { Keyboard, signal, Text, View, type Accessor } from "nsh";
 import { Input } from "nsh/base";
-import checkIcon from "../icons/check.svg";
 import { importBookSources } from "../legado/sources";
 import { messageOf } from "../theme";
-import { IconButton } from "../ui/IconButton";
 import { Sheet } from "../ui/Sheet";
 
 export function SourceImportDialog(props: {
@@ -19,26 +17,27 @@ export function SourceImportDialog(props: {
     if (busy()) return;
     const value = text().trim();
     if (!value) {
-      note.set("先粘贴书源/订阅源 JSON 或分享链接");
+      props.onOpenChange(false);
       return;
     }
     busy.set(true);
     note.set("");
     try {
       const result = await importBookSources(value);
-      if (result.added > 0 || result.rssAdded > 0) props.onImported();
-      const parts: string[] = [];
-      if (result.added > 0) parts.push(`${result.added} 个书源`);
-      if (result.rssAdded > 0) parts.push(`${result.rssAdded} 个订阅源`);
-      const skipped = result.skipped + result.rssSkipped;
-      note.set(
-        parts.length > 0
-          ? `导入 ${parts.join("、")}${skipped > 0 ? `，跳过 ${skipped} 个已有` : ""}`
-          : skipped > 0
+      const imported = result.added > 0 || result.rssAdded > 0;
+      if (imported) {
+        text.set("");
+        note.set("");
+        props.onImported();
+        props.onOpenChange(false);
+      } else {
+        const skipped = result.skipped + result.rssSkipped;
+        note.set(
+          skipped > 0
             ? `这 ${skipped} 个来源已经导入过了`
             : "没有找到书源或订阅源规则",
-      );
-      if (result.added > 0 || result.rssAdded > 0) text.set("");
+        );
+      }
     } catch (error) {
       note.set(messageOf(error));
     }
@@ -53,6 +52,12 @@ export function SourceImportDialog(props: {
       closeLabel="关闭"
       closeTestID="source-import-close"
       onClose={() => props.onOpenChange(false)}
+      onConfirm={() => void submit()}
+      confirmLabel={busy() ? "正在导入" : "导入"}
+      confirmTestID="source-import-save"
+      confirmDisabled={busy()}
+      detents={["medium", "large"]}
+      defaultDetent="medium"
     >
       <View testID="source-import-sheet" class="gap-3 p-4" onPress={() => Keyboard.dismiss()}>
         <Input
@@ -62,21 +67,11 @@ export function SourceImportDialog(props: {
           multiline
           onChange={(event: { value: string }) => text.set(event.value)}
           class="rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground"
-          style={{ minHeight: 140 }}
+          style={{ minHeight: 140, maxHeight: 240 }}
         />
         <Text testID="source-import-note" class="text-xs text-muted-foreground">
           {note() || "支持书源、订阅源、数组和带 src 的分享链接"}
         </Text>
-        <View class="flex-row items-center justify-end gap-2">
-          <IconButton
-            testID="source-import-save"
-            icon={checkIcon}
-            label={busy() ? "正在导入" : "导入"}
-            tone="primary"
-            disabled={busy()}
-            onPress={() => void submit()}
-          />
-        </View>
       </View>
     </Sheet>
   );

@@ -1,6 +1,6 @@
 use nsh_core::EllipsizeMode;
 use nsh_core::LineHeight;
-use nsh_base::{context_menu, menu_item, MenuButtonItem};
+use nsh_base::{context_menu, menu_item, submenu, MenuButtonItem};
 use nsh_core::prelude::*;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -49,7 +49,7 @@ pub struct PageHandlers {
     pub link: Rc<dyn Fn(u32, String)>,
     pub link_action: Rc<dyn Fn(u32, String, String)>,
     pub image: Rc<dyn Fn(String, String)>,
-    pub annotation: Rc<dyn Fn(String)>,
+    pub annotation_action: Rc<dyn Fn(String, String)>,
 }
 
 impl PageHandlers {
@@ -58,7 +58,7 @@ impl PageHandlers {
             link: Rc::new(|_, _| {}),
             link_action: Rc::new(|_, _, _| {}),
             image: Rc::new(|_, _| {}),
-            annotation: Rc::new(|_| {}),
+            annotation_action: Rc::new(|_, _| {}),
         }
     }
 }
@@ -125,6 +125,109 @@ fn link_context_menu(
         .into_element()
 }
 
+fn annotation_label(text: &str) -> String {
+    let trimmed = text.trim();
+    let mut out = String::new();
+    for (index, ch) in trimmed.chars().enumerate() {
+        if index >= 14 {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[allow(clippy::type_complexity)]
+fn annotation_action_items(
+    id: &str,
+    has_note: bool,
+    handlers: &PageHandlers,
+    seq: &mut usize,
+    lookup: &mut HashMap<String, (String, String)>,
+) -> (Vec<MenuButtonItem>, Vec<AnyElement>) {
+    let actions = [
+        ("copy", "复制"),
+        ("note", if has_note { "编辑笔记" } else { "添加笔记" }),
+        ("delete", "删除"),
+    ];
+    let mut system_items = Vec::new();
+    let mut drawn_items = Vec::new();
+    for (action, label) in actions {
+        let menu_id = seq.to_string();
+        *seq += 1;
+        lookup.insert(menu_id.clone(), (id.to_string(), action.to_string()));
+        let destructive = action == "delete";
+        let item = if destructive {
+            MenuButtonItem::new(menu_id, label).destructive(true)
+        } else {
+            MenuButtonItem::new(menu_id, label)
+        };
+        system_items.push(item);
+        let handler = handlers.clone();
+        let item_id = id.to_string();
+        let action_name = action.to_string();
+        let class = if destructive {
+            "rounded-lg px-3 py-2 text-destructive active:bg-muted"
+        } else {
+            "rounded-lg px-3 py-2 active:bg-muted"
+        };
+        let test_id = format!("annotation-menu-{action}");
+        drawn_items.push(
+            menu_item()
+                .test_id(test_id.as_str())
+                .app_class(Some(SharedString::from(class)))
+                .on_select(move || {
+                    (handler.annotation_action)(item_id.clone(), action_name.clone());
+                })
+                .child(text(label))
+                .into_element(),
+        );
+    }
+    (system_items, drawn_items)
+}
+
+fn annotation_context_menu(
+    trigger: impl IntoElement + 'static,
+    annotations: &[(String, String, bool)],
+    handlers: &PageHandlers,
+) -> AnyElement {
+    let mut system_items = Vec::new();
+    let mut drawn_items = Vec::new();
+    let mut lookup: HashMap<String, (String, String)> = HashMap::new();
+    let mut seq = 0usize;
+    for (id, snippet, has_note) in annotations {
+        let (items, children) =
+            annotation_action_items(id, *has_note, handlers, &mut seq, &mut lookup);
+        if annotations.len() == 1 {
+            system_items.extend(items);
+            drawn_items.extend(children);
+        } else {
+            let label = annotation_label(snippet);
+            system_items.push(MenuButtonItem::submenu(label.clone(), items));
+            let mut sub = submenu().trigger(text(label));
+            for child in children {
+                sub = sub.child(child);
+            }
+            drawn_items.push(sub.into_element());
+        }
+    }
+    let handler = handlers.clone();
+    context_menu()
+        .trigger(trigger)
+        .popup_class(Some(SharedString::from(
+            "min-w-40 rounded-xl border border-border bg-card p-1 shadow-lg",
+        )))
+        .items(system_items)
+        .on_select(move |id: &SharedString| {
+            if let Some((annotation_id, action)) = lookup.get(id.as_ref()) {
+                (handler.annotation_action)(annotation_id.clone(), action.clone());
+            }
+        })
+        .children(drawn_items)
+        .into_element()
+}
+
 pub fn num(v: &Value, key: &str, fallback: f64) -> f64 {
     v.get(key).and_then(Value::as_f64).unwrap_or(fallback)
 }
@@ -154,6 +257,8 @@ pub(crate) struct HighlightRange {
     start: usize,
     end: usize,
     id: String,
+    text: String,
+    has_note: bool,
 }
 
 #[derive(Clone)]
@@ -206,6 +311,8 @@ fn push_range(
     start: usize,
     end: usize,
     id: &str,
+    text: &str,
+    has_note: bool,
 ) {
     if block_id.is_empty() || end <= start {
         return;
@@ -221,6 +328,8 @@ fn push_range(
         start,
         end,
         id: id.to_string(),
+        text: text.to_string(),
+        has_note,
     });
 }
 
@@ -269,6 +378,11 @@ impl ChapterHighlights {
                     continue;
                 }
                 let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+                let has_note = item
+                    .get("note")
+                    .and_then(Value::as_str)
+                    .map(|note| !note.trim().is_empty())
+                    .unwrap_or(false);
                 let start = match (
                     item.get("blockId").and_then(Value::as_str),
                     parse_offset(item.get("blockOffset")),
@@ -304,13 +418,13 @@ impl ChapterHighlights {
                             && *end_off <= len
                             && slice_utf16(start_plain, *start_off, *end_off) == text
                         {
-                            push_range(&mut ranges, start_id, *start_off, *end_off, id);
+                            push_range(&mut ranges, start_id, *start_off, *end_off, id, text, has_note);
                             continue;
                         }
                         let mut found = Vec::new();
                         find_text_range(start_plain, text, &mut found);
                         if let Some((a, b)) = found.first() {
-                            push_range(&mut ranges, start_id, *a, *b, id);
+                            push_range(&mut ranges, start_id, *a, *b, id, text, has_note);
                         }
                         continue;
                     }
@@ -318,12 +432,20 @@ impl ChapterHighlights {
                         let start_len = utf16_len(start_plain);
                         let end_len = utf16_len(end_plain);
                         if *start_off <= start_len && *end_off <= end_len {
-                            push_range(&mut ranges, start_id, *start_off, start_len, id);
+                            push_range(&mut ranges, start_id, *start_off, start_len, id, text, has_note);
                             for middle in (si + 1)..ei {
                                 let (mid_id, mid_plain) = entries[middle];
-                                push_range(&mut ranges, mid_id, 0, utf16_len(mid_plain), id);
+                                push_range(
+                                &mut ranges,
+                                mid_id,
+                                0,
+                                utf16_len(mid_plain),
+                                id,
+                                text,
+                                has_note,
+                            );
                             }
-                            push_range(&mut ranges, end_id, 0, *end_off, id);
+                            push_range(&mut ranges, end_id, 0, *end_off, id, text, has_note);
                             continue;
                         }
                     }
@@ -342,13 +464,15 @@ impl ChapterHighlights {
                             *start_off,
                             *start_off + text_len,
                             id,
+                            text,
+                            has_note,
                         );
                         continue;
                     }
                     let mut found = Vec::new();
                     find_text_range(plain, text, &mut found);
                     if let Some((a, b)) = found.first() {
-                        push_range(&mut ranges, start_id, *a, *b, id);
+                        push_range(&mut ranges, start_id, *a, *b, id, text, has_note);
                     }
                     continue;
                 }
@@ -359,7 +483,7 @@ impl ChapterHighlights {
                     let mut found = Vec::new();
                     find_text_range(plain, text, &mut found);
                     if let Some((a, b)) = found.first() {
-                        push_range(&mut ranges, block_id, *a, *b, id);
+                        push_range(&mut ranges, block_id, *a, *b, id, text, has_note);
                     }
                 }
             }
@@ -379,6 +503,20 @@ impl ChapterHighlights {
             .map(Vec::as_slice)
             .unwrap_or(&[])
     }
+}
+
+fn block_annotations(ranges: &[HighlightRange]) -> Vec<(String, String, bool)> {
+    let mut out: Vec<(String, String, bool)> = Vec::new();
+    for range in ranges {
+        if range.id.is_empty() || range.id == "__search-mark" {
+            continue;
+        }
+        if out.iter().any(|(id, _, _)| id == &range.id) {
+            continue;
+        }
+        out.push((range.id.clone(), range.text.clone(), range.has_note));
+    }
+    out
 }
 
 fn utf16_len(text: &str) -> usize {
@@ -857,7 +995,6 @@ fn push_text_piece(
     content: &str,
     params: &InlineParams,
     background: Option<Hsla>,
-    interaction: Option<(&PageHandlers, &str)>,
 ) {
     if content.is_empty() {
         return;
@@ -865,11 +1002,6 @@ fn push_text_piece(
     let mut el = apply_style(text(content.to_string()), params, false);
     if let Some(color) = background {
         el = el.bg(color);
-    }
-    if let Some((handlers, id)) = interaction {
-        let handler = handlers.annotation.clone();
-        let id = id.to_string();
-        el = el.on_press(move || handler(id.clone()));
     }
     out.push(el.into_element());
 }
@@ -916,13 +1048,7 @@ fn render_inline(
                     .filter(|range| range.start < end && range.end > start)
                     .collect();
                 if overlapping.is_empty() {
-                    push_text_piece(
-                        &mut out,
-                        content,
-                        &params,
-                        base_highlight,
-                        None,
-                    );
+                    push_text_piece(&mut out, content, &params, base_highlight);
                     continue;
                 }
                 let mut local = 0usize;
@@ -934,7 +1060,7 @@ fn render_inline(
                     }
                     if from > local {
                         let piece = slice_utf16(content, local, from);
-                        push_text_piece(&mut out, &piece, &params, base_highlight, None);
+                        push_text_piece(&mut out, &piece, &params, base_highlight);
                     }
                     let inner = slice_utf16(content, from, to);
                     push_text_piece(
@@ -942,13 +1068,12 @@ fn render_inline(
                         &inner,
                         &params,
                         base_highlight.or(range_color),
-                        Some((handlers, range.id.as_str())),
                     );
                     local = to;
                 }
                 if local < len {
                     let piece = slice_utf16(content, local, len);
-                    push_text_piece(&mut out, &piece, &params, base_highlight, None);
+                    push_text_piece(&mut out, &piece, &params, base_highlight);
                 }
             }
             "br" => {
@@ -1377,7 +1502,7 @@ pub fn render_page_content(
             } else {
                 Some(highlights.color)
             };
-            let mut el = build_text_block(
+            let block_el = build_text_block(
                 style,
                 styles,
                 Some(nodes),
@@ -1388,13 +1513,7 @@ pub fn render_page_content(
                 palette,
                 ranges,
                 range_color,
-            )
-            .absolute()
-            .left(px(x as f32))
-            .top(px((y - page_start) as f32));
-            if hidden {
-                el = el.opacity(0.0);
-            }
+            );
             if let Some(marker) = block.get("marker").filter(|marker| !marker.is_null()) {
                 let my = num(marker, "y", 0.0);
                 let mi = marker.get("style").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -1421,7 +1540,28 @@ pub fn render_page_content(
                     out.push(marker_el.into_element());
                 }
             }
-            out.push(el.into_element());
+            let annotations = block_annotations(ranges);
+            if annotations.is_empty() {
+                let mut el = block_el
+                    .absolute()
+                    .left(px(x as f32))
+                    .top(px((y - page_start) as f32));
+                if hidden {
+                    el = el.opacity(0.0);
+                }
+                out.push(el.into_element());
+            } else {
+                let mut holder = view()
+                    .absolute()
+                    .left(px(x as f32))
+                    .top(px((y - page_start) as f32))
+                    .w(px(width as f32));
+                if hidden {
+                    holder = holder.opacity(0.0);
+                }
+                holder = holder.child(annotation_context_menu(block_el, &annotations, handlers));
+                out.push(holder.into_element());
+            }
         }
     }
     out

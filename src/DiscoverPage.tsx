@@ -19,12 +19,12 @@ import {
   type MenuButtonItem,
 } from "nsh/base";
 import type { MenuItem as SystemMenuItem } from "nsh/desktop";
+import filterIcon from "./icons/filter.svg";
 import moreIcon from "./icons/more.svg";
 import searchIcon from "./icons/search.svg";
 import { MENU_POPUP, SearchHitCard } from "./discover/cards";
 import { ListNote, LoadMoreFooter } from "./discover/ListStatus";
 import { hapticImpact, hapticSelection } from "./ui/haptics";
-import { PickerMenu } from "./discover/PickerMenu";
 import { SourceImportDialog } from "./discover/SourceImportDialog";
 import { SourceManageDialog } from "./discover/SourceManageDialog";
 import { categoriesFor, loadExplorePage } from "./legado/explore";
@@ -321,12 +321,62 @@ export function DiscoverPage(props: DiscoverPageProps) {
     },
   ];
 
+  const chooseExploreSource = (id: string) => {
+    const source = exploreSources().find((item) => item.id === id);
+    if (source) selectExploreSource(source);
+  };
+
+  const sourceMenuItems = (): MenuButtonItem[] =>
+    exploreSources().map((source) => ({
+      id: source.id,
+      label: source.name,
+      checked: source.id === exploreSourceId(),
+    }));
+
+  const sourceHeaderButton = (
+    <MenuButton
+      testID="explore-source-menu"
+      items={sourceMenuItems()}
+      title="选择书源"
+      accessibilityLabel={
+        exploreSource() ? `选择书源：${exploreSource()?.name ?? ""}` : "选择书源"
+      }
+      disabled={exploreSources().length === 0}
+      onSelect={(event) => chooseExploreSource(event.id)}
+      class="items-center justify-center rounded-full active:opacity-70"
+      style={{ width: 44, height: 44, borderRadius: 22 }}
+    >
+      <Image
+        src={filterIcon}
+        accessibilityElementsHidden
+        style={{ width: 22, height: 22, tintColor: token("foreground") }}
+        fadeDuration={0}
+      />
+    </MenuButton>
+  );
+
+  const iosHeaderLeftItems = (): HeaderItem[] => [
+    {
+      key: "explore-source-menu",
+      symbol: "line.3.horizontal.decrease",
+      label: exploreSource() ? `选择书源：${exploreSource()?.name ?? ""}` : "选择书源",
+      disabled: exploreSources().length === 0,
+      menu: exploreSources().map((source) => ({
+        label: source.name,
+        checked: source.id === exploreSourceId(),
+        onSelect: () => selectExploreSource(source),
+      })),
+    },
+  ];
+
   return (
     <Page
       title="发现"
-      largeTitle
+      largeTitle={false}
       animation="none"
+      iosHeaderLeftItems={iosHeaderLeftItems()}
       iosHeaderItems={iosHeaderItems()}
+      leading={sourceHeaderButton}
       actions={headerActions}
       desktopSubtitle={subtitle}
     >
@@ -344,61 +394,43 @@ export function DiscoverPage(props: DiscoverPageProps) {
           separator={<View class="ml-20 h-px bg-border" />}
           header={
             <View class="gap-1.5">
-              <View class="flex-row items-center gap-2 px-4 py-2">
-                <PickerMenu
-                  compact
-                  testID="explore-source-menu"
-                  label="书源"
-                  value={exploreSourceId()}
-                  options={exploreSources().map((source) => ({
-                    id: source.id,
-                    label: source.name,
-                  }))}
-                  placeholder="没有可用书源"
-                  disabled={exploreSources().length === 0}
-                  onChange={(id) => {
-                    const source = exploreSources().find((item) => item.id === id);
-                    if (source) selectExploreSource(source);
-                  }}
-                />
-                <View class="flex-1">
-                  <Scroll horizontal scrollbar={false} class="w-full">
-                    <View class="flex-row items-center gap-2">
-                      <Each of={exploreCategories()} key={(category) => category.url}>
-                        {(category) => (
-                          <View
-                            testID={`discover-category-${category().url}`}
-                            role="button"
-                            accessibilityLabel={category().title}
-                            accessibilityState={{
-                              selected: category().url === exploreCategoryUrl(),
-                            }}
-                            onPress={() => selectExploreCategory(category())}
-                            class="rounded-full px-3 py-1.5 active:opacity-70"
+              <View class="px-4 py-2">
+                <Scroll horizontal scrollbar={false} class="w-full">
+                  <View class="flex-row items-center gap-2">
+                    <Each of={exploreCategories()} key={(category) => category.url}>
+                      {(category) => (
+                        <View
+                          testID={`discover-category-${category().url}`}
+                          role="button"
+                          accessibilityLabel={category().title}
+                          accessibilityState={{
+                            selected: category().url === exploreCategoryUrl(),
+                          }}
+                          onPress={() => selectExploreCategory(category())}
+                          class="rounded-full px-3 py-1.5 active:opacity-70"
+                          style={{
+                            backgroundColor:
+                              category().url === exploreCategoryUrl()
+                                ? token("primary")
+                                : token("muted"),
+                          }}
+                        >
+                          <Text
+                            class="text-sm font-medium"
                             style={{
-                              backgroundColor:
+                              color:
                                 category().url === exploreCategoryUrl()
-                                  ? token("primary")
-                                  : token("muted"),
+                                  ? token("primary-foreground")
+                                  : token("foreground"),
                             }}
                           >
-                            <Text
-                              class="text-sm font-medium"
-                              style={{
-                                color:
-                                  category().url === exploreCategoryUrl()
-                                    ? token("primary-foreground")
-                                    : token("foreground"),
-                              }}
-                            >
-                              {category().title}
-                            </Text>
-                          </View>
-                        )}
-                      </Each>
-                    </View>
-                  </Scroll>
-                </View>
+                            {category().title}
+                          </Text>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                </Scroll>
               </View>
               <ListNote
                 testID="discover-explore-note"

@@ -26,6 +26,8 @@ export function Page(props: {
   headerVisible?: boolean;
   animation?: ScreenAnimation;
   iosHeaderItems?: HeaderItem[];
+  iosHeaderLeftItems?: HeaderItem[];
+  leading?: JSX.Element;
   actions?: JSX.Element;
   desktopSubtitle?: Accessor<string> | string;
   desktopTitle?: string;
@@ -52,6 +54,7 @@ export function Page(props: {
             class="flex-row items-center gap-2 border-b border-border px-5"
             style={{ minHeight: 44, paddingVertical: 6 }}
           >
+            {props.leading}
             <If when={!!props.desktopBack}>
               <IconButton
                 testID={props.desktopBack?.testID}
@@ -79,6 +82,17 @@ export function Page(props: {
         : undefined;
   const hasNativeHeaderItems = () =>
     isIOS() && (props.iosHeaderItems?.length ?? 0) > 0;
+  const hasNativeHeaderLeftItems = () =>
+    isIOS() && (props.iosHeaderLeftItems?.length ?? 0) > 0;
+  const iosHost = () =>
+    hasNativeHeaderItems() || hasNativeHeaderLeftItems()
+      ? {
+          ...(hasNativeHeaderLeftItems()
+            ? { headerLeftItems: props.iosHeaderLeftItems }
+            : {}),
+          ...(hasNativeHeaderItems() ? { headerRightItems: props.iosHeaderItems } : {}),
+        }
+      : undefined;
   return (
     <NavPage
       title={props.title}
@@ -87,7 +101,8 @@ export function Page(props: {
       headerVisible={props.headerVisible ?? true}
       headerShadowVisible={false}
       animation={props.animation}
-      ios={hasNativeHeaderItems() ? { headerRightItems: props.iosHeaderItems } : undefined}
+      ios={iosHost()}
+      headerLeft={mobile && !hasNativeHeaderLeftItems() ? props.leading : undefined}
       headerRight={mobile && !hasNativeHeaderItems() ? props.actions : undefined}
       header={header}
       onDismiss={props.onDismiss}

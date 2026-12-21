@@ -1,6 +1,7 @@
 import {
   Clipboard,
   effect,
+  Image,
   List,
   safeAreaInsets,
   signal,
@@ -24,7 +25,7 @@ import { fetchSourceDetail } from "../legado/search";
 import { loadSources } from "../legado/sources";
 import type { SourceDetail, SourceDownloadOption, SourceSearchHit } from "../legado/types";
 import { DuplicateBookError, importBook, saveOnlineBook } from "../store";
-import { messageOf } from "../theme";
+import { COVER_SHADOW, messageOf } from "../theme";
 import { htmlSummary } from "../text";
 import type { BookMeta } from "../types";
 import { BookCover } from "../ui/BookCover";
@@ -51,8 +52,14 @@ export function BookDetailPage(props: {
   const error = signal("");
   const actionNote = signal("");
   const added = signal(false);
+  const failedCover = signal<string | null>(null);
   const insets = safeAreaInsets();
   const web = signal<WebPage | null>(null);
+
+  const coverSrc = () => {
+    const url = props.hit.coverUrl || detail()?.book.coverUrl || "";
+    return url && failedCover() !== url ? url : "";
+  };
 
   effect(() => {
     let active = true;
@@ -97,19 +104,32 @@ export function BookDetailPage(props: {
       return;
     }
     busy.set(true);
-    actionNote.set("正在加入书架…");
     error.set("");
     try {
+      const coverUrl = hit.coverUrl || info.book.coverUrl || "";
+      let cover: { mime: string; bytes: Uint8Array } | undefined;
+      if (coverUrl) {
+        try {
+          const response = await fetch(coverUrl);
+          if (response.ok) {
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            if (bytes.length > 0) {
+              const header = response.headers.get("content-type") ?? "";
+              const mime = header.split(";")[0].trim() || "image/jpeg";
+              cover = { mime, bytes };
+            }
+          }
+        } catch {
+        }
+      }
       const book = await saveOnlineBook({
         name: info.book.name || hit.name,
         author: info.book.author || hit.author,
         online: {
           sourceId: hit.sourceId,
           bookUrl,
+          ...(cover && coverUrl ? { coverUrl } : {}),
           ...(info.book.tocUrl ? { tocUrl: info.book.tocUrl } : {}),
-          ...(info.book.coverUrl || hit.coverUrl
-            ? { coverUrl: (info.book.coverUrl || hit.coverUrl) ?? undefined }
-            : {}),
           ...(info.book.intro || hit.intro
             ? { intro: info.book.intro || hit.intro || undefined }
             : {}),
@@ -118,6 +138,7 @@ export function BookDetailPage(props: {
           title: chapter.title || "未命名章节",
           url: chapter.url,
         })),
+        ...(cover ? { cover } : {}),
       });
       added.set(true);
       hapticResult(true);
@@ -126,7 +147,6 @@ export function BookDetailPage(props: {
       hapticResult(false);
       error.set(messageOf(reason));
     }
-    actionNote.set("");
     busy.set(false);
   }
 
@@ -223,12 +243,14 @@ export function BookDetailPage(props: {
               <Text class="text-sm text-muted-foreground">正在读取详情…</Text>
             </View>
           </If>
-          <If when={busy() && detail() !== null}>
-            <View class="flex-row items-center gap-2">
-              <LoadingBar label="正在处理" width={72} />
-              <Text testID="book-detail-action" class="flex-1 text-sm text-muted-foreground">
-                {actionNote() || "正在处理…"}
-              </Text>
+          <If when={detail() !== null}>
+            <View class="flex-row items-center gap-2" style={{ minHeight: 24 }}>
+              <If when={busy() && actionNote().length > 0}>
+                <LoadingBar label="正在处理" width={72} />
+                <Text testID="book-detail-action" class="flex-1 text-sm text-muted-foreground">
+                  {actionNote()}
+                </Text>
+              </If>
             </View>
           </If>
           <If when={error().length > 0}>
@@ -241,14 +263,44 @@ export function BookDetailPage(props: {
               <View
                 class="flex-row gap-3 rounded-xl border border-border bg-card p-3"
               >
-                <BookCover
-                  title={detail()?.book.name || props.hit.name || "书"}
-                  src={detail()?.book.coverUrl ?? props.hit.coverUrl ?? undefined}
-                  width={68}
-                  height={92}
-                  titleSize={10}
-                  pad={6}
-                />
+                <If
+                  when={coverSrc()}
+                  else={
+                    <BookCover
+                      title={detail()?.book.name || props.hit.name || "书"}
+                      width={68}
+                      height={92}
+                      titleSize={10}
+                      pad={6}
+                    />
+                  }
+                >
+                  {(src) => (
+                    <View
+                      class="overflow-hidden"
+                      style={{
+                        width: 68,
+                        height: 92,
+                        borderRadius: 8,
+                        backgroundColor: "transparent",
+                        boxShadow: COVER_SHADOW,
+                      }}
+                    >
+                      <Image
+                        testID="book-detail-cover"
+                        src={src()}
+                        fadeDuration={0}
+                        onError={() => failedCover.set(src())}
+                        style={{
+                          width: 68,
+                          height: 92,
+                          backgroundColor: "transparent",
+                          objectFit: "cover",
+                        }}
+                      />
+                    </View>
+                  )}
+                </If>
                 <View class="flex-1 gap-1.5">
                   <Text class="text-base font-medium text-foreground" style={{ numberOfLines: 2 }}>
                     {detail()?.book.name || props.hit.name || "未命名"}
@@ -385,7 +437,7 @@ export function BookDetailPage(props: {
               surface={glassSurface(true)}
               size={56}
               iconSize={26}
-              disabled={added() || busy()}
+              disabled={added()}
               onPress={() => void addBook()}
             />
           </If>

@@ -1,5 +1,6 @@
 import { Text, token, View, type ColorValue, type JSX, type ViewStyle } from "nsh";
 import { Dialog } from "nsh/base";
+import checkIcon from "../icons/check.svg";
 import closeIcon from "../icons/close.svg";
 import { IconButton } from "./IconButton";
 import { glassSurface, isIOS } from "./surface";
@@ -11,6 +12,10 @@ export function Sheet(props: {
   closeLabel?: string;
   closeTestID?: string;
   onClose?: () => void;
+  onConfirm?: () => void;
+  confirmLabel?: string;
+  confirmTestID?: string;
+  confirmDisabled?: boolean;
   detents?: ("medium" | "large")[];
   defaultDetent?: "medium" | "large";
   height?: "auto" | "tall";
@@ -78,14 +83,29 @@ export function Sheet(props: {
         >
           {props.title}
         </Text>
-        <IconButton
-          testID={props.closeTestID}
-          icon={closeIcon}
-          label={props.closeLabel ?? "关闭"}
-          color={foreground}
-          surface={props.closeSurface ?? glassSurface(true)}
-          onPress={close}
-        />
+        <If
+          when={!!props.onConfirm}
+          else={
+            <IconButton
+              testID={props.closeTestID}
+              icon={closeIcon}
+              label={props.closeLabel ?? "关闭"}
+              color={foreground}
+              surface={props.closeSurface ?? glassSurface(true)}
+              onPress={close}
+            />
+          }
+        >
+          <IconButton
+            testID={props.confirmTestID ?? props.closeTestID}
+            icon={checkIcon}
+            label={props.confirmLabel ?? "完成"}
+            color={token("primary")}
+            surface={props.closeSurface ?? glassSurface(true)}
+            disabled={props.confirmDisabled}
+            onPress={() => props.onConfirm?.()}
+          />
+        </If>
       </View>
       {props.children}
     </Dialog>

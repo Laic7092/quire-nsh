@@ -29,7 +29,6 @@ import { glassSurface, isMobile } from "./ui/surface";
 import { ReaderBottomChrome, ReaderTopChrome } from "./reader/ReaderChrome";
 import { ReaderSettingsPanel } from "./reader/ReaderSettings";
 import {
-  AnnotationSheet,
   AnnotationsSheet,
   ImagePreview,
   NoteSheet,
@@ -122,6 +121,7 @@ export function Reader(props: ReaderProps) {
   const annotations = signal<BookAnnotation[]>([]);
   const selection = signal<SelectionInfo | null>(null);
   const notesOpen = signal(false);
+  const searchOpen = signal(false);
   const search = signal<ReaderSearchState>({ ...INITIAL_SEARCH_STATE });
   let searchToken = 0;
   let searchTimer: number | undefined;
@@ -133,7 +133,6 @@ export function Reader(props: ReaderProps) {
   const noteDraft = signal("");
   const noteTarget = signal<SelectionInfo | null>(null);
   const noteEditing = signal<string | null>(null);
-  const activeAnnotation = signal<string | null>(null);
   const preview = signal<{ src: string; alt?: string } | null>(null);
   const viewerHeight = signal(0);
   const linkNotice = signal<string | null>(null);
@@ -199,10 +198,6 @@ export function Reader(props: ReaderProps) {
       .filter((item) => item.kind === "highlight" || item.kind === "note")
       .sort((a, b) => a.chapter - b.chapter || a.fraction - b.fraction),
   );
-  const activeAnnotationItem = computed(() => {
-    const id = activeAnnotation();
-    return id ? annotations().find((item) => item.id === id) ?? null : null;
-  });
   const bookmarkHere = computed(() =>
     annotations().some(
       (item) =>
@@ -609,16 +604,21 @@ export function Reader(props: ReaderProps) {
     noteTarget.set(null);
   }
 
-  function handleAnnotation(id: string) {
+  function handleAnnotationAction(id: string, action: string) {
     tapSuppressedUntil = Date.now() + 350;
     const item = annotations().find((entry) => entry.id === id);
     if (!item) return;
     if (isMobile()) Haptics.selection();
-    activeAnnotation.set(id);
+    if (action === "copy") {
+      copyAnnotationText(item);
+    } else if (action === "note") {
+      editAnnotationNote(item);
+    } else if (action === "delete") {
+      removeAnnotation(item.id);
+    }
   }
 
   function editAnnotationNote(item: BookAnnotation) {
-    activeAnnotation.set(null);
     noteEditing.set(item.id);
     noteTarget.set(selectionOfAnnotation(item));
     noteDraft.set(item.note ?? "");
@@ -631,7 +631,6 @@ export function Reader(props: ReaderProps) {
         if (status === "failed") linkNotice.set("复制文字失败");
       })
       .catch(() => linkNotice.set("复制文字失败"));
-    activeAnnotation.set(null);
   }
 
   function stopSearchWork(markStopped: boolean) {
@@ -698,7 +697,7 @@ export function Reader(props: ReaderProps) {
   }
 
   function closeSearch() {
-    updateSearch({ open: false });
+    searchOpen.set(false);
     cancelSearch(false);
   }
 
@@ -716,7 +715,7 @@ export function Reader(props: ReaderProps) {
       text: hit.matchText,
       createdAt: Date.now(),
     };
-    updateSearch({ open: false });
+    searchOpen.set(false);
     cancelSearch(false);
     jumpTo(hit.chapter, hit.fraction, {
       searchTarget: {
@@ -809,7 +808,7 @@ export function Reader(props: ReaderProps) {
               onSelection={(info) => reportSelection(info)}
               onHighlight={({ chapter: index }) => addHighlight(index)}
               onNote={({ chapter: index }) => startNote(index)}
-              onAnnotation={({ id }) => handleAnnotation(id)}
+              onAnnotationAction={({ id, action }) => handleAnnotationAction(id, action)}
               onTurn={() => {
                 chrome.set(false);
                 statPages += 1;
@@ -835,7 +834,7 @@ export function Reader(props: ReaderProps) {
             onSelection={(info) => reportSelection(info)}
             onHighlight={({ chapter: index }) => addHighlight(index)}
             onNote={({ chapter: index }) => startNote(index)}
-            onAnnotation={({ id }) => handleAnnotation(id)}
+            onAnnotationAction={({ id, action }) => handleAnnotationAction(id, action)}
           />
         </If>
       </View>
@@ -847,7 +846,7 @@ export function Reader(props: ReaderProps) {
         historyCanForward={historyCanForward}
         search={search}
         onBack={handleBack}
-        onOpenSearch={() => updateSearch({ open: true })}
+        onOpenSearch={() => searchOpen.set(true)}
         onOpenNotes={() => notesOpen.set(true)}
         onOpenToc={() => tocOpen.set(true)}
         onOpenSettings={() => settingsOpen.set(true)}
@@ -912,13 +911,13 @@ export function Reader(props: ReaderProps) {
       />
 
       <SearchSheet
-        open={() => search().open}
+        open={searchOpen}
         search={search}
         results={visibleSearchResults}
         summary={searchSummary}
         palette={palette}
         onOpenChange={(open) => {
-          updateSearch({ open });
+          searchOpen.set(open);
           if (!open) cancelSearch(false);
         }}
         onClose={closeSearch}
@@ -938,21 +937,6 @@ export function Reader(props: ReaderProps) {
         onStep={stepSearchHit}
         onJump={jumpToSearchHit}
         onShowMore={() => search.set(showMoreSearchResults(search()))}
-      />
-
-      <AnnotationSheet
-        item={activeAnnotationItem}
-        palette={palette}
-        onOpenChange={(open) => {
-          if (!open) activeAnnotation.set(null);
-        }}
-        onClose={() => activeAnnotation.set(null)}
-        onCopy={copyAnnotationText}
-        onEdit={editAnnotationNote}
-        onDelete={(item) => {
-          removeAnnotation(item.id);
-          activeAnnotation.set(null);
-        }}
       />
 
       <NoteSheet

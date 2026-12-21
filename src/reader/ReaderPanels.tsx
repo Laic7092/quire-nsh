@@ -1,17 +1,18 @@
 import {
+  effect,
   Image,
   Keyboard,
   List,
   safeArea,
   Scroll,
+  signal,
   Text,
+  untracked,
   View,
   type Accessor,
 } from "nsh";
-import { Input } from "nsh/base";
-import checkIcon from "../icons/check.svg";
+import { Input, Tab, Tabs } from "nsh/base";
 import closeIcon from "../icons/close.svg";
-import plusIcon from "../icons/plus.svg";
 import searchIcon from "../icons/search.svg";
 import type { BookAnnotation } from "../annotations";
 import type { SearchHit } from "../search";
@@ -21,6 +22,7 @@ import { IconButton } from "../ui/IconButton";
 import { CenterDialog, FullscreenDialog } from "../ui/Overlay";
 import { Sheet } from "../ui/Sheet";
 import { glassSurface, glassTintSurface } from "../ui/surface";
+import { TextButton } from "../ui/TextButton";
 import type { ReaderSearchState } from "./searchState";
 
 function snippetParts(hit: SearchHit): { text: string; match: boolean }[] {
@@ -125,6 +127,21 @@ export function AnnotationsSheet(props: {
   onJump: (chapter: number, fraction: number) => void;
 }) {
   const p = () => props.palette();
+  const tab = signal<"bookmarks" | "marks">("bookmarks");
+  let wasOpen = false;
+  effect(() => {
+    const open = props.open();
+    if (open && !wasOpen) {
+      untracked(() => {
+        tab.set(
+          props.bookmarks().length === 0 && props.marks().length > 0
+            ? "marks"
+            : "bookmarks",
+        );
+      });
+    }
+    wasOpen = open;
+  });
   return (
     <Sheet
       open={props.open()}
@@ -141,135 +158,172 @@ export function AnnotationsSheet(props: {
       closeSurface={glassSurface(true, p())}
     >
       <If when={props.open()}>
-        <Scroll class="flex-1" keyboardDismissMode="interactive">
-          <View testID="notes-sheet" style={{ padding: 16, gap: 12 }}>
-            <View class="flex-row" style={{ justifyContent: "flex-end" }}>
-              <IconButton
-                testID="bookmark-add"
-                icon={plusIcon}
-                label={props.bookmarkHere() ? "当前页已加书签" : "添加书签"}
-                color={p().accentForeground}
-                onPress={props.onAddBookmark}
-                disabled={props.bookmarkHere()}
-                surface={glassTintSurface(p().accent, true, p())}
-              />
-            </View>
-
-            <If when={props.bookmarks().length > 0}>
-              <Text class="text-xs font-medium" style={{ color: p().muted }}>
-                书签
-              </Text>
-              <Each of={props.bookmarks()} key={(item) => item.id}>
-                {(item) => (
-                  <View
-                    class="flex-row items-center"
-                    style={{
-                      gap: 8,
-                      paddingVertical: 8,
-                      borderBottomWidth: 1,
-                      borderColor: p().border,
-                    }}
-                  >
-                    <View
-                      testID={`annotation-${item().id}`}
-                      role="button"
-                      accessibilityLabel="书签"
-                      onPress={() => {
-                        props.onClose();
-                        props.onJump(item().chapter, item().fraction);
-                      }}
-                      class="flex-1 active:opacity-70"
-                      style={{ gap: 2 }}
-                    >
-                      <Text
-                        class="text-sm"
-                        style={{ color: p().foreground, numberOfLines: 1 }}
-                      >
-                        {props.chapters[item().chapter]?.title ||
-                          `第 ${item().chapter + 1} 章`}
-                      </Text>
-                      <Text class="text-xs" style={{ color: p().muted }}>
-                        {`${Math.round(item().fraction * 100)}%`}
-                      </Text>
-                    </View>
-                    <IconButton
-                      testID={`annotation-delete-${item().id}`}
-                      icon={closeIcon}
-                      label="删除书签"
-                      color={p().muted}
-                      onPress={() => props.onRemove(item().id)}
-                      size={32}
-                    />
-                  </View>
-                )}
-              </Each>
-            </If>
-
-            <If when={props.marks().length > 0}>
-              <Text class="text-xs font-medium" style={{ color: p().muted }}>
-                高亮与笔记
-              </Text>
-              <Each of={props.marks()} key={(item) => item.id}>
-                {(item) => (
-                  <View
-                    class="flex-row"
-                    style={{
-                      gap: 8,
-                      paddingVertical: 8,
-                      borderBottomWidth: 1,
-                      borderColor: p().border,
-                    }}
-                  >
-                    <View
-                      testID={`annotation-${item().id}`}
-                      role="button"
-                      accessibilityLabel={item().kind === "note" ? "笔记" : "高亮"}
-                      onPress={() => {
-                        props.onClose();
-                        props.onJump(item().chapter, item().fraction);
-                      }}
-                      class="flex-1 active:opacity-70"
-                      style={{ gap: 3 }}
-                    >
-                      <Text class="text-xs" style={{ color: p().accent }}>
-                        {item().kind === "note" ? "笔记" : "高亮"}
-                      </Text>
-                      <Text
-                        class="text-sm"
-                        style={{ color: p().foreground, numberOfLines: 3 }}
-                      >
-                        {item().text}
-                      </Text>
-                      <If when={!!item().note}>
-                        <Text
-                          testID={`annotation-note-${item().id}`}
-                          class="text-xs"
-                          style={{ color: p().muted, numberOfLines: 3 }}
-                        >
-                          {item().note ?? ""}
-                        </Text>
-                      </If>
-                    </View>
-                    <IconButton
-                      testID={`annotation-delete-${item().id}`}
-                      icon={closeIcon}
-                      label="删除标注"
-                      color={p().muted}
-                      onPress={() => props.onRemove(item().id)}
-                      size={32}
-                    />
-                  </View>
-                )}
-              </Each>
-            </If>
-
-            <If when={props.bookmarks().length === 0 && props.marks().length === 0}>
-              <Text class="text-sm" style={{ color: p().muted }}>
-                还没有书签或笔记
-              </Text>
-            </If>
+        <View testID="notes-sheet" class="flex-1">
+          <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
+            <Tabs
+              orientation="horizontal"
+              class="flex-row rounded-xl border border-border bg-muted p-1"
+              indicatorClass="inset-y-1 rounded-lg bg-card"
+              accessibilityLabel="书签与笔记"
+            >
+              <Tab
+                testID="notes-tab-bookmarks"
+                selected={tab() === "bookmarks"}
+                onPress={() => tab.set("bookmarks")}
+                class="flex-1 items-center justify-center rounded-lg py-1.5"
+              >
+                <Text class="text-sm font-medium text-foreground">
+                  {`书签 ${props.bookmarks().length}`}
+                </Text>
+              </Tab>
+              <Tab
+                testID="notes-tab-marks"
+                selected={tab() === "marks"}
+                onPress={() => tab.set("marks")}
+                class="flex-1 items-center justify-center rounded-lg py-1.5"
+              >
+                <Text class="text-sm font-medium text-foreground">
+                  {`高亮与笔记 ${props.marks().length}`}
+                </Text>
+              </Tab>
+            </Tabs>
           </View>
-        </Scroll>
+          <Scroll class="flex-1" keyboardDismissMode="interactive">
+            <View style={{ padding: 16, gap: 12 }}>
+              <If when={tab() === "bookmarks"}>
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-xs text-muted-foreground">
+                    {props.bookmarkHere() ? "当前页已添加书签" : "给当前页添加书签"}
+                  </Text>
+                  <TextButton
+                    testID="bookmark-add"
+                    label={props.bookmarkHere() ? "已添加" : "添加书签"}
+                    color={p().accent}
+                    disabled={props.bookmarkHere()}
+                    onPress={props.onAddBookmark}
+                  />
+                </View>
+                <If
+                  when={props.bookmarks().length > 0}
+                  else={
+                    <Text class="text-sm" style={{ color: p().muted }}>
+                      还没有书签
+                    </Text>
+                  }
+                >
+                  <Each of={props.bookmarks()} key={(item) => item.id}>
+                    {(item) => (
+                      <View
+                        class="flex-row items-center"
+                        style={{
+                          gap: 8,
+                          paddingVertical: 8,
+                          borderBottomWidth: 1,
+                          borderColor: p().border,
+                        }}
+                      >
+                        <View
+                          testID={`annotation-${item().id}`}
+                          role="button"
+                          accessibilityLabel="书签"
+                          onPress={() => {
+                            props.onClose();
+                            props.onJump(item().chapter, item().fraction);
+                          }}
+                          class="flex-1 active:opacity-70"
+                          style={{ gap: 2 }}
+                        >
+                          <Text
+                            class="text-sm"
+                            style={{ color: p().foreground, numberOfLines: 1 }}
+                          >
+                            {props.chapters[item().chapter]?.title ||
+                              `第 ${item().chapter + 1} 章`}
+                          </Text>
+                          <Text class="text-xs" style={{ color: p().muted }}>
+                            {`${Math.round(item().fraction * 100)}%`}
+                          </Text>
+                        </View>
+                        <IconButton
+                          testID={`annotation-delete-${item().id}`}
+                          icon={closeIcon}
+                          label="删除书签"
+                          color={p().muted}
+                          onPress={() => props.onRemove(item().id)}
+                          size={32}
+                        />
+                      </View>
+                    )}
+                  </Each>
+                </If>
+              </If>
+
+              <If when={tab() === "marks"}>
+                <If
+                  when={props.marks().length > 0}
+                  else={
+                    <Text class="text-sm" style={{ color: p().muted }}>
+                      还没有高亮或笔记
+                    </Text>
+                  }
+                >
+                  <Each of={props.marks()} key={(item) => item.id}>
+                    {(item) => (
+                      <View
+                        class="flex-row"
+                        style={{
+                          gap: 8,
+                          paddingVertical: 8,
+                          borderBottomWidth: 1,
+                          borderColor: p().border,
+                        }}
+                      >
+                        <View
+                          testID={`annotation-${item().id}`}
+                          role="button"
+                          accessibilityLabel={item().kind === "note" ? "笔记" : "高亮"}
+                          onPress={() => {
+                            props.onClose();
+                            props.onJump(item().chapter, item().fraction);
+                          }}
+                          class="flex-1 active:opacity-70"
+                          style={{ gap: 3 }}
+                        >
+                          <Text class="text-xs" style={{ color: p().accent }}>
+                            {item().kind === "note" ? "笔记" : "高亮"}
+                          </Text>
+                          <Text
+                            class="text-sm"
+                            style={{ color: p().foreground, numberOfLines: 3 }}
+                          >
+                            {item().text}
+                          </Text>
+                          <If when={!!item().note}>
+                            <Text
+                              testID={`annotation-note-${item().id}`}
+                              class="text-xs"
+                              style={{ color: p().muted, numberOfLines: 3 }}
+                            >
+                              {item().note ?? ""}
+                            </Text>
+                          </If>
+                        </View>
+                        <IconButton
+                          testID={`annotation-delete-${item().id}`}
+                          icon={closeIcon}
+                          label="删除标注"
+                          color={p().muted}
+                          onPress={() => props.onRemove(item().id)}
+                          size={32}
+                        />
+                      </View>
+                    )}
+                  </Each>
+                </If>
+              </If>
+            </View>
+          </Scroll>
+        </View>
       </If>
     </Sheet>
   );
@@ -295,7 +349,7 @@ export function SearchSheet(props: {
   const s = () => props.search();
   return (
     <Sheet
-      open={s().open}
+      open={props.open()}
       onOpenChange={(open) => {
         props.onOpenChange(open);
       }}
@@ -310,7 +364,7 @@ export function SearchSheet(props: {
       overlay={p().overlay}
       closeSurface={glassSurface(true, p())}
     >
-      <If when={s().open}>
+      <If when={props.open()}>
         <View testID="search-sheet" style={{ flex: 1 }}>
           <View
             style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 8 }}
@@ -468,103 +522,6 @@ export function SearchSheet(props: {
   );
 }
 
-export function AnnotationSheet(props: {
-  item: Accessor<BookAnnotation | null>;
-  palette: Accessor<Palette>;
-  onOpenChange: (open: boolean) => void;
-  onClose: () => void;
-  onCopy: (item: BookAnnotation) => void;
-  onEdit: (item: BookAnnotation) => void;
-  onDelete: (item: BookAnnotation) => void;
-}) {
-  const p = () => props.palette();
-  return (
-    <Sheet
-      open={props.item() !== null}
-      onOpenChange={props.onOpenChange}
-      title={props.item()?.kind === "note" ? "笔记" : "高亮"}
-      closeLabel="关闭标注"
-      closeTestID="annotation-close"
-      onClose={props.onClose}
-      detents={["medium"]}
-      defaultDetent="medium"
-      background={p().bar}
-      foreground={p().foreground}
-      border={p().border}
-      overlay={p().overlay}
-      closeSurface={glassSurface(true, p())}
-    >
-      <If when={props.item() !== null}>
-        <View testID="annotation-sheet" style={{ padding: 16, gap: 12 }}>
-          <Text
-            testID="annotation-quote"
-            class="text-sm"
-            style={{ color: p().foreground, numberOfLines: 5 }}
-          >
-            {props.item()?.text ?? ""}
-          </Text>
-          <If when={!!props.item()?.note}>
-            <Text
-              testID="annotation-detail-note"
-              class="text-sm"
-              style={{ color: p().muted }}
-            >
-              {props.item()?.note ?? ""}
-            </Text>
-          </If>
-          <View class="flex-row" style={{ gap: 8, justifyContent: "flex-end" }}>
-            <View
-              testID="annotation-copy"
-              role="button"
-              accessibilityLabel="复制文字"
-              onPress={() => {
-                const item = props.item();
-                if (item) props.onCopy(item);
-              }}
-              class="rounded-lg px-4 py-2 active:opacity-70"
-              style={{ backgroundColor: p().card }}
-            >
-              <Text class="text-sm" style={{ color: p().foreground }}>
-                复制
-              </Text>
-            </View>
-            <View
-              testID="annotation-edit-note"
-              role="button"
-              accessibilityLabel="编辑笔记"
-              onPress={() => {
-                const item = props.item();
-                if (item) props.onEdit(item);
-              }}
-              class="rounded-lg px-4 py-2 active:opacity-70"
-              style={{ backgroundColor: p().card }}
-            >
-              <Text class="text-sm" style={{ color: p().foreground }}>
-                {props.item()?.note ? "编辑笔记" : "添加笔记"}
-              </Text>
-            </View>
-            <View
-              testID="annotation-delete-detail"
-              role="button"
-              accessibilityLabel="删除标注"
-              onPress={() => {
-                const item = props.item();
-                if (item) props.onDelete(item);
-              }}
-              class="rounded-lg px-4 py-2 active:opacity-70"
-              style={{ backgroundColor: p().accent }}
-            >
-              <Text class="text-sm font-medium" style={{ color: p().accentForeground }}>
-                删除
-              </Text>
-            </View>
-          </View>
-        </View>
-      </If>
-    </Sheet>
-  );
-}
-
 export function NoteSheet(props: {
   open: Accessor<boolean>;
   target: Accessor<{ text: string } | null>;
@@ -584,6 +541,12 @@ export function NoteSheet(props: {
       closeLabel="关闭笔记"
       closeTestID="note-close"
       onClose={props.onClose}
+      onConfirm={() => {
+        if (props.draft().trim().length === 0) props.onClose();
+        else props.onSave();
+      }}
+      confirmLabel="保存笔记"
+      confirmTestID="note-save"
       detents={["medium", "large"]}
       background={p().bar}
       foreground={p().foreground}
@@ -616,25 +579,7 @@ export function NoteSheet(props: {
                 backgroundColor: p().card,
               }}
             />
-            <View class="flex-row justify-end" style={{ gap: 8 }}>
-              <IconButton
-                testID="note-cancel"
-                icon={closeIcon}
-                label="取消"
-                color={p().foreground}
-                onPress={props.onClose}
-                surface={glassSurface(true, p())}
-              />
-              <IconButton
-                testID="note-save"
-                icon={checkIcon}
-                label="保存笔记"
-                color={p().accentForeground}
-                onPress={props.onSave}
-                disabled={props.draft().trim().length === 0}
-                surface={glassTintSurface(p().accent, true, p())}
-              />
-            </View>
+
           </View>
         </View>
       </If>

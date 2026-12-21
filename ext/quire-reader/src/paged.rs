@@ -48,7 +48,7 @@ pub enum PagedEvent {
     },
     Highlight { chapter: u32 },
     Note { chapter: u32 },
-    Annotation { id: SharedString },
+    AnnotationAction { id: SharedString, action: SharedString },
     Turn,
     Chrome,
 }
@@ -886,8 +886,8 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                                     ReaderAction::Image { src, alt } => {
                                         cx.emit(PagedEvent::Image { src, alt });
                                     }
-                                    ReaderAction::Annotation { id } => {
-                                        cx.emit(PagedEvent::Annotation { id });
+                                    ReaderAction::AnnotationAction { id, action } => {
+                                        cx.emit(PagedEvent::AnnotationAction { id, action });
                                     }
                                 },
                             );

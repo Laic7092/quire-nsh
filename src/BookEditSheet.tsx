@@ -1,12 +1,10 @@
 import { effect, Picker, signal, Text, token, untracked, View, type Accessor } from "nsh";
-import checkIcon from "./icons/check.svg";
 import { loadCover, type BookMetadataEdit } from "./store";
 import { messageOf } from "./theme";
 import { toBase64 } from "./text";
 import type { BookMeta } from "./types";
 import { BookCover } from "./ui/BookCover";
 import { Field } from "./ui/Field";
-import { IconButton } from "./ui/IconButton";
 import { Sheet } from "./ui/Sheet";
 import { TextButton } from "./ui/TextButton";
 
@@ -122,6 +120,12 @@ export function BookEditSheet(props: {
       closeLabel="取消"
       closeTestID="book-edit-close"
       onClose={props.onClose}
+      onConfirm={() => void save()}
+      confirmLabel={busy() ? "正在保存" : "保存"}
+      confirmTestID="book-edit-save"
+      confirmDisabled={busy()}
+      detents={["medium", "large"]}
+      defaultDetent="medium"
     >
       <View testID="book-edit-sheet" class="gap-4 p-4" onPress={() => {}}>
         <View class="flex-row gap-4">
@@ -180,16 +184,6 @@ export function BookEditSheet(props: {
         <Text testID="book-edit-note" class="text-xs text-muted-foreground">
           {note() || "修改只影响书架上的信息和封面，不会改动正文内容"}
         </Text>
-        <View class="flex-row items-center justify-end gap-2">
-          <IconButton
-            testID="book-edit-save"
-            icon={checkIcon}
-            label={busy() ? "正在保存" : "保存"}
-            tone="primary"
-            disabled={busy()}
-            onPress={() => void save()}
-          />
-        </View>
       </View>
     </Sheet>
   );

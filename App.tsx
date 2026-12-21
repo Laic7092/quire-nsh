@@ -684,6 +684,7 @@ function App() {
                   if (route.name === "discover-search") {
                     return (
                       <SearchPage
+                        books={books}
                         onOpenDetail={(hit) => discoverNav.push({ name: "book-detail", hit })}
                         onBack={() => discoverNav.pop()}
                       />

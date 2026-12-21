@@ -1,5 +1,5 @@
 import { Image, Text, token, View } from "nsh";
-import { Select } from "nsh/base";
+import { MenuButton, Select, type MenuButtonItem } from "nsh/base";
 import chevronDownIcon from "../icons/chevron-down.svg";
 import { isMobile } from "../ui/surface";
 
@@ -55,6 +55,28 @@ export function PickerMenu(props: {
       </Text>
     </View>
   );
+
+  if (isMobile()) {
+    const items = (): MenuButtonItem[] =>
+      props.options.map((option) => ({
+        id: option.id,
+        label: option.label,
+        checked: option.id === props.value,
+      }));
+    return (
+      <MenuButton
+        testID={props.testID}
+        items={items()}
+        title={props.label}
+        accessibilityLabel={`${props.label}：${selectedLabel()}`}
+        disabled={props.disabled || props.options.length === 0}
+        class={props.compact ? "" : "flex-1"}
+        onSelect={(event) => props.onChange(event.id)}
+      >
+        {trigger}
+      </MenuButton>
+    );
+  }
 
   return (
     <Select

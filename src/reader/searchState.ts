@@ -7,7 +7,6 @@ export interface ReaderSearchProgress {
 }
 
 export interface ReaderSearchState {
-  open: boolean;
   query: string;
   results: SearchHit[];
   searching: boolean;
@@ -25,7 +24,6 @@ export interface ReaderSearchState {
 }
 
 export const INITIAL_SEARCH_STATE: ReaderSearchState = {
-  open: false,
   query: "",
   results: [],
   searching: false,
@@ -45,7 +43,6 @@ export const INITIAL_SEARCH_STATE: ReaderSearchState = {
 export function clearSearchResults(state: ReaderSearchState): ReaderSearchState {
   return {
     ...INITIAL_SEARCH_STATE,
-    open: state.open,
     query: state.query,
   };
 }

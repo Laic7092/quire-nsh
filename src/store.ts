@@ -146,8 +146,25 @@ export async function loadCover(id: string): Promise<string | null> {
     }
     if (url) return url;
   }
-  if (book?.online?.coverUrl) return book.online.coverUrl;
-  return (await Storage.getItem(COVER_CACHE_PREFIX + id)) || null;
+  const cached = await Storage.getItem(COVER_CACHE_PREFIX + id);
+  if (cached) return cached;
+  if (book?.online?.coverUrl) {
+    try {
+      const response = await fetch(book.online.coverUrl);
+      if (response.ok) {
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (bytes.length > 0) {
+          const header = response.headers.get("content-type") ?? "";
+          const mime = header.split(";")[0].trim() || "image/jpeg";
+          await saveCachedCover(id, mime, bytes);
+          return dataUrlOf(mime, bytes);
+        }
+      }
+    } catch {
+    }
+    return book.online.coverUrl;
+  }
+  return null;
 }
 
 async function writeRawChapter(id: string, index: number, html: string): Promise<void> {
@@ -525,18 +542,27 @@ export async function saveOnlineBook(input: {
   author: string;
   online: OnlineBookRef;
   chapters: { title: string; url: string }[];
+  cover?: { mime: string; bytes: Uint8Array };
 }): Promise<BookMeta> {
   const id = newId();
+  const storage = bookStorage(id);
+  let cover: BookCover | undefined;
+  if (input.cover) {
+    const key = `cover-${Date.now().toString(36)}`;
+    cover = { key, mime: input.cover.mime };
+    await storage.writeBytes("img", key, input.cover.bytes, input.cover.mime);
+  }
   const metaJson = encodeStoredMeta({
     title: input.name,
     author: input.author,
     format: "txt",
     toc: input.chapters.map((chapter, index) => ({ title: chapter.title, chapter: index })),
     chapters: input.chapters.map((chapter) => ({ title: chapter.title, src: chapter.url })),
-    images: [],
+    images: cover ? [{ key: cover.key, mime: cover.mime }] : [],
+    ...(cover ? { cover } : {}),
     online: input.online,
   });
-  await bookStorage(id).writeMeta(metaJson);
+  await storage.writeMeta(metaJson);
   open.delete(id);
   return {
     id,
@@ -549,6 +575,7 @@ export async function saveOnlineBook(input: {
     percent: 0,
     local: true,
     cloud: false,
+    ...(cover ? { cover } : {}),
     online: input.online,
   };
 }

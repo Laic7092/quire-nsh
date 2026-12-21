@@ -1,4 +1,4 @@
-import { Image, Text, token, View } from "nsh";
+import { Image, signal, Text, token, View } from "nsh";
 import { ContextMenu, MenuItem, type MenuButtonItem } from "nsh/base";
 import globeIcon from "../icons/globe.svg";
 import type { RssArticle, SourceSearchHit } from "../legado/types";
@@ -35,6 +35,11 @@ export function SearchHitCard(props: {
 }) {
   const items = () => hitMenuItems();
   const run = (id: string) => props.onAction(id, props.hit);
+  const failedCover = signal<string | null>(null);
+  const coverSrc = () => {
+    const url = props.hit.coverUrl ?? undefined;
+    return url && failedCover() !== url ? url : undefined;
+  };
   return (
     <ContextMenu
       items={items()}
@@ -54,7 +59,7 @@ export function SearchHitCard(props: {
             style={{ width: 44, height: 60 }}
           >
             <If
-              when={props.hit.coverUrl ?? undefined}
+              when={coverSrc()}
               else={
                 <Image
                   src={globeIcon}
@@ -67,6 +72,7 @@ export function SearchHitCard(props: {
                 <Image
                   src={src()}
                   fadeDuration={0}
+                  onError={() => failedCover.set(src())}
                   style={{ width: 44, height: 60, objectFit: "cover" }}
                 />
               )}

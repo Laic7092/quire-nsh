@@ -94,8 +94,9 @@ pub(crate) enum ReaderAction {
         src: SharedString,
         alt: SharedString,
     },
-    Annotation {
+    AnnotationAction {
         id: SharedString,
+        action: SharedString,
     },
 }
 
@@ -109,6 +110,7 @@ where
     let mark_link = mark.clone();
     let emit_link = emit.clone();
     let mark_action = mark.clone();
+    let mark_annotation = mark.clone();
     let emit_action = emit.clone();
     let emit_image = emit.clone();
     let emit_annotation = emit;
@@ -134,8 +136,12 @@ where
                 alt: alt.into(),
             });
         }),
-        annotation: Rc::new(move |id| {
-            emit_annotation(ReaderAction::Annotation { id: id.into() });
+        annotation_action: Rc::new(move |id, action| {
+            (mark_annotation)();
+            emit_annotation(ReaderAction::AnnotationAction {
+                id: id.into(),
+                action: action.into(),
+            });
         }),
     }
 }

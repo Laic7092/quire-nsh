@@ -51,7 +51,7 @@ pub enum ScrollViewEvent {
     },
     Highlight { chapter: u32 },
     Note { chapter: u32 },
-    Annotation { id: SharedString },
+    AnnotationAction { id: SharedString, action: SharedString },
 }
 
 #[derive(Clone, PartialEq)]
@@ -796,8 +796,11 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                                             ReaderAction::Image { src, alt } => {
                                                 cx.emit(ScrollViewEvent::Image { src, alt });
                                             }
-                                            ReaderAction::Annotation { id } => {
-                                                cx.emit(ScrollViewEvent::Annotation { id });
+                                            ReaderAction::AnnotationAction { id, action } => {
+                                                cx.emit(ScrollViewEvent::AnnotationAction {
+                                                    id,
+                                                    action,
+                                                });
                                             }
                                         },
                                     );

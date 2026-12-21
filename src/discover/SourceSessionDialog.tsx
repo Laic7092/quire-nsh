@@ -1,6 +1,5 @@
 import { effect, Scroll, signal, Text, token, untracked, View, type Accessor } from "nsh";
 import { Input } from "nsh/base";
-import checkIcon from "../icons/check.svg";
 import closeIcon from "../icons/close.svg";
 import {
   clearSourceCookies,
@@ -238,7 +237,13 @@ export function SourceSessionDialog(props: {
       closeLabel="关闭"
       closeTestID="source-session-close"
       onClose={() => props.onOpenChange(false)}
+      onConfirm={() => void save()}
+      confirmLabel={busy() ? "正在保存" : "保存"}
+      confirmTestID="source-session-save"
+      confirmDisabled={busy()}
       height="tall"
+      detents={["medium", "large"]}
+      defaultDetent="medium"
     >
       <View testID="source-session-sheet" class="flex-1">
         <Scroll class="flex-1" keyboardDismissMode="interactive">
@@ -401,23 +406,11 @@ export function SourceSessionDialog(props: {
                 </View>
               </View>
             </If>
+            <Text testID="source-session-note" class="text-xs text-muted-foreground">
+              {note() || "修改只影响当前书源"}
+            </Text>
           </View>
         </Scroll>
-        <View class="gap-2 border-t border-border p-4">
-          <Text testID="source-session-note" class="text-xs text-muted-foreground">
-            {note() || "修改只影响当前书源"}
-          </Text>
-          <View class="flex-row items-center justify-end">
-            <IconButton
-              testID="source-session-save"
-              icon={checkIcon}
-              label={busy() ? "正在保存" : "保存"}
-              tone="primary"
-              disabled={busy()}
-              onPress={() => void save()}
-            />
-          </View>
-        </View>
       </View>
     </Sheet>
     <SourceWebView page={web} onClose={() => web.set(null)} />

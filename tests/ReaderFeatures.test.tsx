@@ -51,7 +51,7 @@ test("adds, lists, jumps to and removes bookmarks", async () => {
   const app = await openReader(seedStorage());
   await app.press("id:reader-notes");
   await app.waitFor("id:notes-sheet");
-  expect(app.texts().join("\n")).toContain("还没有书签或笔记");
+  expect(app.texts().join("\n")).toContain("还没有书签");
   await app.press("id:bookmark-add");
   await app.waitUntil(() => {
     const saved = JSON.parse(app.storage()["quire.annotations.seed1"] ?? "[]") as BookAnnotation[];
@@ -556,11 +556,9 @@ test("renders cross-block highlights and opens annotation actions", async () => 
   expect(app.spanStyle("id:chapter-row-0 >> text:他合").backgroundColor).toBeTruthy();
   expect(app.spanStyle("id:chapter-row-0 >> text:风从").backgroundColor).toBeFalsy();
 
-  await app.press("text:海上来。");
-  await app.waitFor("id:annotation-sheet");
-  expect(app.texts().join("\n")).toContain("海上来。");
-
-  await app.press("id:annotation-edit-note");
+  await app.longPress("text:风从海上来。");
+  await app.waitFor("id:annotation-menu-note");
+  await app.press("id:annotation-menu-note");
   await app.waitFor("id:note-sheet");
   await app.type("id:note-input", "记住这句");
   await app.press("id:note-save");
@@ -571,14 +569,14 @@ test("renders cross-block highlights and opens annotation actions", async () => 
     );
   });
 
-  await app.press("text:海上来。");
-  await app.waitFor("id:annotation-sheet");
-  await app.press("id:annotation-copy");
+  await app.longPress("text:风从海上来。");
+  await app.waitFor("id:annotation-menu-copy");
+  await app.press("id:annotation-menu-copy");
   await app.waitUntil(() => app.clipboard() === "海上来。\n他合");
 
-  await app.press("text:海上来。");
-  await app.waitFor("id:annotation-sheet");
-  await app.press("id:annotation-delete-detail");
+  await app.longPress("text:风从海上来。");
+  await app.waitFor("id:annotation-menu-delete");
+  await app.press("id:annotation-menu-delete");
   await app.waitUntil(() => {
     const saved = JSON.parse(app.storage()["quire.annotations.seed1"] ?? "[]") as BookAnnotation[];
     return saved.length === 0;
