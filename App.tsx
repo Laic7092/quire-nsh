@@ -6,6 +6,8 @@ import { CenterDialog } from "./src/ui/Overlay";
 import { Page } from "./src/ui/Page";
 import { DiscoverPage } from "./src/DiscoverPage";
 import { BookDetailPage } from "./src/discover/BookDetailPage";
+import { RssPage } from "./src/discover/RssPage";
+import { SearchPage } from "./src/discover/SearchPage";
 import { SourceBrowserHost } from "./src/discover/SourceBrowserHost";
 import type { SourceSearchHit } from "./src/legado/types";
 import { pickImportBatch, readDroppedItems, readOpenedPaths } from "./src/importing";
@@ -75,6 +77,8 @@ type Route =
   | { name: "reader"; id: string }
   | { name: "sync" }
   | { name: "discover" }
+  | { name: "discover-search" }
+  | { name: "discover-rss" }
   | { name: "book-detail"; hit: SourceSearchHit }
   | { name: "stats" };
 
@@ -682,10 +686,22 @@ function App() {
                   if (route.name === "discover") {
                     return (
                       <DiscoverPage
-                        onAdded={handleOnlineBookAdded}
                         onOpenDetail={(hit) => discoverNav.push({ name: "book-detail", hit })}
+                        onOpenSearch={() => discoverNav.push({ name: "discover-search" })}
+                        onOpenRss={() => discoverNav.push({ name: "discover-rss" })}
                       />
                     );
+                  }
+                  if (route.name === "discover-search") {
+                    return (
+                      <SearchPage
+                        onOpenDetail={(hit) => discoverNav.push({ name: "book-detail", hit })}
+                        onBack={() => discoverNav.pop()}
+                      />
+                    );
+                  }
+                  if (route.name === "discover-rss") {
+                    return <RssPage onBack={() => discoverNav.pop()} />;
                   }
                   if (route.name === "book-detail") {
                     return (

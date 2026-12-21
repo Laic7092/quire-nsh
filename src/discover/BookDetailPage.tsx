@@ -1,4 +1,21 @@
-import { effect, List, safeAreaInsets, signal, Text, token, View, type Accessor } from "nsh";
+import {
+  Clipboard,
+  effect,
+  List,
+  safeAreaInsets,
+  signal,
+  Text,
+  token,
+  View,
+  type Accessor,
+} from "nsh";
+import {
+  ContextMenu,
+  MenuItem,
+  Progress,
+  type MenuButtonItem,
+} from "nsh/base";
+import { Haptics } from "nsh/mobile";
 import { readFile, unlink } from "fs/promises";
 import checkIcon from "../icons/check.svg";
 import globeIcon from "../icons/globe.svg";
@@ -14,10 +31,22 @@ import { htmlSummary } from "../text";
 import type { BookMeta } from "../types";
 import { BookCover } from "../ui/BookCover";
 import { IconButton } from "../ui/IconButton";
-import { glassSurface } from "../ui/surface";
+import { glassSurface, isMobile } from "../ui/surface";
 import { Page } from "../ui/Page";
 import { TextButton } from "../ui/TextButton";
 import { SourceWebView, type WebPage } from "./SourceWebView";
+
+function hapticImpact() {
+  if (isMobile()) Haptics.impact("light");
+}
+
+function hapticResult(success: boolean) {
+  if (isMobile()) Haptics.notification(success ? "success" : "error");
+}
+
+function chapterMenuItems(): MenuButtonItem[] {
+  return [{ id: "copy", label: "复制章节标题", icon: "doc.on.doc" }];
+}
 
 export function BookDetailPage(props: {
   hit: SourceSearchHit;
@@ -64,6 +93,7 @@ export function BookDetailPage(props: {
     const hit = props.hit;
     const info = detail();
     if (!info || added() || busy()) return;
+    hapticImpact();
     const bookUrl = info.book.bookUrl || hit.bookUrl;
     const duplicate = findDuplicateBook(props.books(), {
       title: info.book.name || hit.name,
@@ -98,8 +128,10 @@ export function BookDetailPage(props: {
         })),
       });
       added.set(true);
+      hapticResult(true);
       props.onAdded(book);
     } catch (reason) {
+      hapticResult(false);
       error.set(messageOf(reason));
     }
     actionNote.set("");
@@ -109,6 +141,7 @@ export function BookDetailPage(props: {
   async function downloadBook(option: SourceDownloadOption, index: number) {
     const info = detail();
     if (!info || busy()) return;
+    hapticImpact();
     const dir = process.dataDir;
     if (!dir) {
       error.set("当前环境没有可用的数据目录，无法保存下载文件");
@@ -130,8 +163,10 @@ export function BookDetailPage(props: {
         `${title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 80) || "book"}.txt`;
       const book = await importBook(filename, bytes, props.books(), { title, author });
       added.set(true);
+      hapticResult(true);
       props.onAdded(book);
     } catch (reason) {
+      hapticResult(false);
       if (reason instanceof DuplicateBookError) {
         added.set(true);
         error.set("这本书已经在书架里了");
@@ -145,9 +180,15 @@ export function BookDetailPage(props: {
     }
   }
 
+  function copyChapterTitle(title: string) {
+    hapticImpact();
+    void Clipboard.writeText(title || "未命名章节").catch(() => {});
+  }
+
   function openWeb() {
     const url = detail()?.book.bookUrl || props.hit.bookUrl;
     if (!url) return;
+    hapticImpact();
     web.set({
       url,
       title: detail()?.book.name || props.hit.name || "书源页面",
@@ -183,14 +224,34 @@ export function BookDetailPage(props: {
       style={{ flex: 1 }}
     >
       <View class="flex-1 bg-background" testID="book-detail">
-        <View class="gap-2 p-4 pb-3">
+        <View class="gap-3 px-4 pb-3 pt-4">
           <If when={busy() && detail() === null}>
-            <Text class="text-sm text-muted-foreground">正在读取详情…</Text>
+            <View class="items-center gap-3 py-8">
+              <Progress
+                indeterminate
+                accessibilityLabel="正在读取详情"
+                style={{ height: 3, width: 160 }}
+                trackStyle={{ height: 3, borderRadius: 2, backgroundColor: token("muted") }}
+                indicatorClass="w-1/3 animate-pulse"
+                indicatorStyle={{ height: 3, borderRadius: 2, backgroundColor: token("primary") }}
+              />
+              <Text class="text-sm text-muted-foreground">正在读取详情…</Text>
+            </View>
           </If>
           <If when={busy() && detail() !== null}>
-            <Text testID="book-detail-action" class="text-sm text-muted-foreground">
-              {actionNote() || "正在处理…"}
-            </Text>
+            <View class="flex-row items-center gap-2">
+              <Progress
+                indeterminate
+                accessibilityLabel="正在处理"
+                style={{ height: 3, width: 72 }}
+                trackStyle={{ height: 3, borderRadius: 2, backgroundColor: token("muted") }}
+                indicatorClass="w-1/3 animate-pulse"
+                indicatorStyle={{ height: 3, borderRadius: 2, backgroundColor: token("primary") }}
+              />
+              <Text testID="book-detail-action" class="flex-1 text-sm text-muted-foreground">
+                {actionNote() || "正在处理…"}
+              </Text>
+            </View>
           </If>
           <If when={error().length > 0}>
             <Text testID="book-detail-error" class="text-sm text-destructive">
@@ -198,8 +259,10 @@ export function BookDetailPage(props: {
             </Text>
           </If>
           <If when={detail()}>
-            <View class="gap-2">
-              <View class="flex-row gap-3">
+            <View class="gap-3">
+              <View
+                class="flex-row gap-3 rounded-xl border border-border bg-card p-3"
+              >
                 <BookCover
                   title={detail()?.book.name || props.hit.name || "书"}
                   src={detail()?.book.coverUrl ?? props.hit.coverUrl ?? undefined}
@@ -208,20 +271,23 @@ export function BookDetailPage(props: {
                   titleSize={10}
                   pad={6}
                 />
-                <View class="flex-1 gap-1">
+                <View class="flex-1 gap-1.5">
+                  <Text class="text-base font-medium text-foreground" style={{ numberOfLines: 2 }}>
+                    {detail()?.book.name || props.hit.name || "未命名"}
+                  </Text>
                   <Text class="text-sm text-muted-foreground">
                     {detail()?.book.author || props.hit.author || "佚名"}
                   </Text>
                   <Text class="text-xs text-muted-foreground">
                     {summaryLine()}
                   </Text>
-                  <Text class="text-xs leading-5 text-foreground" style={{ numberOfLines: 3 }}>
+                  <Text class="text-xs leading-5 text-muted-foreground" style={{ numberOfLines: 2 }}>
                     {htmlSummary(detail()?.book.intro || props.hit.intro || "") || "没有简介"}
                   </Text>
                 </View>
               </View>
               <If when={(detail()?.downloads.length ?? 0) > 0}>
-                <View class="gap-1.5 pt-1">
+                <View class="gap-2 rounded-xl border border-border bg-card p-3">
                   <Text class="text-sm font-medium text-foreground">下载全本</Text>
                   <Text class="text-xs text-muted-foreground">
                     TXT 下载完成后会自动导入书架并分章，可直接离线阅读。
@@ -245,7 +311,7 @@ export function BookDetailPage(props: {
                 </View>
               </If>
               <If when={!isDownloadOnly()}>
-                <View class="flex-row items-center justify-between gap-2 pt-1">
+                <View class="flex-row items-center justify-between gap-2 px-1 pt-1">
                   <Text class="text-sm font-medium text-foreground">章节列表</Text>
                   <Text class="text-xs text-muted-foreground">
                     {detail()?.chapters.length ?? 0} 章
@@ -272,18 +338,36 @@ export function BookDetailPage(props: {
             }
           >
             {(chapter, index) => (
-              <View
-                testID={`book-detail-chapter-${index()}`}
-                class="flex-row items-center gap-2 px-4 py-2.5"
+              <ContextMenu
+                items={chapterMenuItems()}
+                onSelect={() => copyChapterTitle(chapter().title)}
+                popupClass="min-w-44 rounded-xl border border-border bg-card p-1 shadow-lg"
+                trigger={
+                  <View
+                    testID={`book-detail-chapter-${index()}`}
+                    class="flex-row items-center gap-2 px-4 py-2.5 active:bg-muted"
+                  >
+                    <Text class="w-8 text-xs text-muted-foreground">{index() + 1}</Text>
+                    <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
+                      {chapter().title || "未命名章节"}
+                    </Text>
+                    <If when={chapter().isVip || chapter().isPay}>
+                      <Text class="text-xs text-muted-foreground">VIP</Text>
+                    </If>
+                  </View>
+                }
               >
-                <Text class="w-8 text-xs text-muted-foreground">{index() + 1}</Text>
-                <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
-                  {chapter().title || "未命名章节"}
-                </Text>
-                <If when={chapter().isVip || chapter().isPay}>
-                  <Text class="text-xs text-muted-foreground">VIP</Text>
-                </If>
-              </View>
+                <Each of={chapterMenuItems()} key={(item) => item.id}>
+                  {(item) => (
+                    <MenuItem
+                      onSelect={() => copyChapterTitle(chapter().title)}
+                      class="rounded-lg px-3 py-2 active:bg-muted"
+                    >
+                      <Text class="text-sm text-foreground">{item().label}</Text>
+                    </MenuItem>
+                  )}
+                </Each>
+              </ContextMenu>
             )}
           </List>
         </If>

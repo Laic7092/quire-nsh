@@ -1,0 +1,175 @@
+import { Image, Text, token, View } from "nsh";
+import { ContextMenu, MenuItem, type MenuButtonItem } from "nsh/base";
+import { Haptics } from "nsh/mobile";
+import globeIcon from "../icons/globe.svg";
+import type { RssArticle, SourceSearchHit } from "../legado/types";
+import { htmlSummary } from "../text";
+import { isMobile } from "../ui/surface";
+
+export const MENU_POPUP = "min-w-44 rounded-xl border border-border bg-card p-1 shadow-lg";
+
+export function hapticSelection() {
+  if (isMobile()) Haptics.selection();
+}
+
+export function hapticImpact() {
+  if (isMobile()) Haptics.impact("light");
+}
+
+export function hapticResult(success: boolean) {
+  if (isMobile()) Haptics.notification(success ? "success" : "error");
+}
+
+function hitMenuItems(): MenuButtonItem[] {
+  return [
+    { id: "open", label: "查看详情", icon: "chevron.right" },
+    { id: "copyTitle", label: "复制书名", icon: "doc.on.doc" },
+    { id: "copyUrl", label: "复制链接", icon: "link" },
+  ];
+}
+
+function rssMenuItems(hasLink: boolean): MenuButtonItem[] {
+  return [
+    { id: "open", label: "阅读文章", icon: "book" },
+    ...(hasLink
+      ? [
+          { id: "openWeb", label: "在网页中打开", icon: "safari" },
+          { id: "copyLink", label: "复制链接", icon: "link" },
+        ]
+      : []),
+  ];
+}
+
+export function SearchHitCard(props: {
+  hit: SourceSearchHit;
+  testID: string;
+  onPress: () => void;
+  onAction: (id: string, hit: SourceSearchHit) => void;
+}) {
+  const items = () => hitMenuItems();
+  const run = (id: string) => props.onAction(id, props.hit);
+  return (
+    <ContextMenu
+      items={items()}
+      onSelect={(event) => run(event.id)}
+      popupClass={MENU_POPUP}
+      trigger={
+        <View
+          testID={props.testID}
+          role="button"
+          accessibilityLabel={`查看《${props.hit.name}》`}
+          onPress={props.onPress}
+          class="w-full flex-row items-center active:bg-muted"
+          style={{ gap: 12, paddingHorizontal: 16, paddingVertical: 10 }}
+        >
+          <View
+            class="items-center justify-center overflow-hidden rounded-lg bg-muted"
+            style={{ width: 44, height: 60 }}
+          >
+            <If
+              when={props.hit.coverUrl ?? undefined}
+              else={
+                <Image
+                  src={globeIcon}
+                  style={{ width: 20, height: 20, tintColor: token("muted-foreground") }}
+                  fadeDuration={0}
+                />
+              }
+            >
+              {(src) => (
+                <Image
+                  src={src()}
+                  fadeDuration={0}
+                  style={{ width: 44, height: 60, objectFit: "cover" }}
+                />
+              )}
+            </If>
+          </View>
+          <View class="flex-1 gap-1">
+            <Text class="text-base font-medium text-foreground" style={{ numberOfLines: 1 }}>
+              {props.hit.name}
+            </Text>
+            <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+              {props.hit.author || "佚名"} · {props.hit.sourceName}
+            </Text>
+            <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>
+              {htmlSummary(props.hit.intro || props.hit.lastChapter || "") || "没有简介"}
+            </Text>
+          </View>
+        </View>
+      }
+    >
+      <Each of={items()} key={(item) => item.id}>
+        {(item) => (
+          <MenuItem
+            onSelect={() => run(item().id)}
+            class="rounded-lg px-3 py-2 active:bg-muted"
+          >
+            <Text class="text-sm text-foreground">{item().label}</Text>
+          </MenuItem>
+        )}
+      </Each>
+    </ContextMenu>
+  );
+}
+
+export function RssArticleCard(props: {
+  article: RssArticle;
+  testID: string;
+  onPress: () => void;
+  onAction: (id: string, article: RssArticle) => void;
+}) {
+  const items = () => rssMenuItems((props.article.link ?? "").length > 0);
+  const run = (id: string) => props.onAction(id, props.article);
+  return (
+    <ContextMenu
+      items={items()}
+      onSelect={(event) => run(event.id)}
+      popupClass={MENU_POPUP}
+      trigger={
+        <View
+          testID={props.testID}
+          role="button"
+          accessibilityLabel={`阅读 ${props.article.title}`}
+          onPress={props.onPress}
+          class="w-full flex-row active:bg-muted"
+          style={{ gap: 12, paddingHorizontal: 16, paddingVertical: 10 }}
+        >
+          <View class="flex-1 gap-1">
+            <Text class="text-base font-medium text-foreground" style={{ numberOfLines: 2 }}>
+              {props.article.title || "未命名文章"}
+            </Text>
+            <If when={(props.article.description ?? "").length > 0}>
+              <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>
+                {props.article.description ?? ""}
+              </Text>
+            </If>
+            <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+              {props.article.pubDate || props.article.sort || "订阅文章"}
+            </Text>
+          </View>
+          <If when={props.article.image ?? undefined}>
+            {(src) => (
+              <Image
+                src={src()}
+                fadeDuration={0}
+                style={{ width: 56, height: 56, borderRadius: 8, objectFit: "cover" }}
+              />
+            )}
+          </If>
+        </View>
+      }
+    >
+      <Each of={items()} key={(item) => item.id}>
+        {(item) => (
+          <MenuItem
+            onSelect={() => run(item().id)}
+            class="rounded-lg px-3 py-2 active:bg-muted"
+          >
+            <Text class="text-sm text-foreground">{item().label}</Text>
+          </MenuItem>
+        )}
+      </Each>
+    </ContextMenu>
+  );
+}

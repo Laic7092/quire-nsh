@@ -64,7 +64,11 @@ export function Page(props: {
             </If>
             <View class="flex-1">
               <If when={!!desktopTitle} else={
-                <Text class="text-xs text-muted-foreground">{subtitle}</Text>
+                <Text class="text-xs text-muted-foreground">
+                  {typeof props.desktopSubtitle === "function"
+                    ? props.desktopSubtitle()
+                    : subtitle}
+                </Text>
               }>
                 <Text class="text-base font-semibold text-foreground">{desktopTitle}</Text>
               </If>
