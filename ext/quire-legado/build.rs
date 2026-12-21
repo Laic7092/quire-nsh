@@ -5,9 +5,13 @@ use std::process::Command;
 
 const VERSION: &str = "v0.6.1";
 
+#[path = "windows_prebuilt.rs"]
+mod windows_prebuilt;
+
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(legado_prebuilt)");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=windows_prebuilt.rs");
     println!("cargo:rerun-if-env-changed=LEGADO_ENGINE_LIB");
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
@@ -48,7 +52,7 @@ fn main() {
             println!("cargo:rustc-link-lib=framework=SystemConfiguration");
         }
         "windows" => {
-            for name in ["advapi32", "bcrypt", "ntdll", "userenv", "ws2_32", "unwind"] {
+            for name in ["advapi32", "bcrypt", "ntdll", "userenv", "ws2_32"] {
                 println!("cargo:rustc-link-lib={name}");
             }
         }
@@ -62,6 +66,14 @@ fn cache_dir(artifact: &str) -> PathBuf {
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
         .unwrap_or_else(|| env::temp_dir());
     base.join("quire-legado").join(VERSION).join(artifact)
+}
+
+fn static_lib_name(artifact: &str) -> &'static str {
+    if artifact == "windows-x64" {
+        "legado_engine.lib"
+    } else {
+        "liblegado_engine.a"
+    }
 }
 
 fn find_or_fetch(artifact: &str, out: &Path) -> PathBuf {
@@ -85,7 +97,8 @@ fn find_or_fetch(artifact: &str, out: &Path) -> PathBuf {
         }
     }
     let dir = cache_dir(artifact);
-    let raw = dir.join("liblegado_engine_raw.a");
+    let lib_name = static_lib_name(artifact);
+    let raw = dir.join(format!("raw-{lib_name}"));
     if raw.is_file() {
         return raw;
     }
@@ -111,7 +124,7 @@ fn find_or_fetch(artifact: &str, out: &Path) -> PathBuf {
             .arg("--strip-components=1")
             .status();
         let _ = fs::remove_file(&archive);
-        let extracted = extract.join("liblegado_engine.a");
+        let extracted = extract.join(lib_name);
         if extracted.is_file() {
             let _ = fs::copy(&extracted, &raw);
         }
@@ -128,11 +141,29 @@ fn find_or_fetch(artifact: &str, out: &Path) -> PathBuf {
 
 fn localize_quickjs(raw: &Path, artifact: &str, out: &Path) -> PathBuf {
     let cache = cache_dir(artifact);
-    let renamed = cache.join("liblegado_engine.a");
+    let renamed = cache.join(static_lib_name(artifact));
     if !matches!(artifact, "linux-x64" | "macos-x64" | "macos-arm64") {
-        if raw != renamed {
+        let marker = cache.join("quickjs-symbols-v3");
+        let fresh = renamed.is_file()
+            && marker.is_file()
+            && match (fs::metadata(raw), fs::metadata(&renamed)) {
+                (Ok(raw_meta), Ok(renamed_meta)) => match (raw_meta.modified(), renamed_meta.modified()) {
+                    (Ok(raw_time), Ok(renamed_time)) => renamed_time >= raw_time,
+                    _ => false,
+                },
+                _ => false,
+            };
+        if !fresh {
             let _ = fs::create_dir_all(&cache);
-            let _ = fs::copy(raw, &renamed);
+            if let Err(error) = fs::copy(raw, &renamed) {
+                panic!("failed to cache legado-engine {}: {error}", artifact);
+            }
+            if artifact == "windows-x64" {
+                if let Err(error) = windows_prebuilt::prepare(&renamed) {
+                    panic!("failed to prepare legado-engine {}: {error}", artifact);
+                }
+            }
+            let _ = fs::write(&marker, "rename+weak\n");
         }
         return cache;
     }

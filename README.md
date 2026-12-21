@@ -42,7 +42,7 @@ Quire 是一个用 [nsh](https://nsh.dev)（当前 0.10.1）编写的原生 **EP
 
 ### 书源、发现与订阅
 
-- 通过 `quire-legado` 接入 Legado（阅读 3.0）书源引擎：链接预编译的 `legado-engine` v0.6.1 静态库（`build.rs` 首次构建时下载到 `~/.cache/quire-legado`，也可用 `LEGADO_ENGINE_LIB` 或同级仓库产物），引擎支持的目标上自动启用；Web 等无引擎目标会禁用搜索并提示。
+- 通过 `quire-legado` 接入 Legado（阅读 3.0）书源引擎：链接预编译的 `legado-engine` v0.6.1 静态库（`build.rs` 首次构建时下载到 `~/.cache/quire-legado`，也可用 `LEGADO_ENGINE_LIB` 或同级仓库产物），引擎支持的目标上自动启用；Web 等无引擎目标会禁用搜索并提示。Windows 的预编译 `.lib` 由 `ext/quire-legado/windows_prebuilt.rs` 在本地处理：弱化与当前 Rust std 冲突的 `rust_eh_personality`，并把 QuickJS 相关 C 符号重命名为 `legado_qjs_*`，避免和 nsh 自带的 `rquickjs_sys` 冲突；处理结果以 `quickjs-symbols-v3` 标记缓存在同一目录，缓存损坏或升级库版本时删掉该目录或设置 `LEGADO_ENGINE_LIB` 即可。
 - 导入书源 / 订阅源：粘贴 JSON、数组、带 `src=` 的分享链接或 Base64；引擎不可用时退回 JS 解析。管理面板可启用/停用、删除；需要变量或 Cookie 的书源可编辑变量键值/原文、编辑或清除 Cookie、打开内置 WebView 完成网页登录并回传登录状态。
 - **发现**页三模式：
   - 搜索：并发 4 个启用书源（单次引擎调用 20s 超时），按 `bookUrl` 去重，书名/作者精确命中排在前面，可选“精确”过滤；渐进显示各源结果、进度与失败数，可停止。
@@ -167,7 +167,7 @@ src/icons/*.svg               界面图标
 ext/quire-layout/             原生排版引擎：lib.rs（模块导出 + Rust API）、richflow.rs（解析/CSS/布局/分页/搜索抽取）、measure.rs（测量结果解析）
 ext/quire-reader/             纯 Rust 阅读视图：lib.rs、chapter.rs（章节缓存/失效）、measure.rs（批量测量层）、paged.rs、scroll.rs、render.rs（绘制与 RenderIndex）
 ext/quire-epub/               原生文件与 ZIP 访问：流式导入、按需解压、图片尺寸、SHA-256
-ext/quire-legado/             Legado 引擎 FFI：lib.rs（模块接口）、build.rs（下载/链接预编译库）
+ext/quire-legado/             Legado 引擎 FFI：lib.rs（模块接口）、build.rs（下载/链接预编译库）、windows_prebuilt.rs（Windows 预编译 `.lib` 符号修补）
 tests/                        界面/端到端测试：App、ReaderFeatures、ReaderScrollStability、ReaderPerformance、Shelf、Stats、Sync 与 testStorage.ts
 src/**/*.test.ts              src 下的单元测试（导入、存储、搜索、同步、WebDAV、书源规则等）
 src/fixtures/sample-epub.ts   测试用 EPUB 夹具
