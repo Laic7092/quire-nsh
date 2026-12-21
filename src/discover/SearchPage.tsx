@@ -11,7 +11,7 @@ import {
   token,
   View,
 } from "nsh";
-import { Input, Progress } from "nsh/base";
+import { Input } from "nsh/base";
 import checkIcon from "../icons/check.svg";
 import closeIcon from "../icons/close.svg";
 import searchIcon from "../icons/search.svg";
@@ -27,13 +27,12 @@ import { loadSources, seedSourceVariable } from "../legado/sources";
 import type { BookSourceEntry, SourceSearchHit } from "../legado/types";
 import { messageOf } from "../theme";
 import { EmptyState } from "../ui/EmptyState";
+import { hapticImpact, hapticSelection } from "../ui/haptics";
 import { IconButton } from "../ui/IconButton";
+import { LoadingBar } from "../ui/Loading";
 import { Page } from "../ui/Page";
-import {
-  hapticImpact,
-  hapticSelection,
-  SearchHitCard,
-} from "./cards";
+import { SearchHitCard } from "./cards";
+import { ListNote } from "./ListStatus";
 
 export interface SearchPageProps {
   onOpenDetail: (hit: SourceSearchHit) => void;
@@ -311,27 +310,13 @@ export function SearchPage(props: SearchPageProps) {
           contentStyle={{ paddingBottom: insets().bottom + 32 }}
           separator={<View class="ml-20 h-px bg-border" />}
           header={
-            <If when={(hits().length > 0 || searching()) && searchNote().length > 0}>
-              <View class="gap-1.5 px-4 pb-2 pt-1">
-                <Text
-                  testID="discover-search-note"
-                  class="text-xs text-muted-foreground"
-                  style={{ numberOfLines: 1 }}
-                >
-                  {searchNote()}
-                </Text>
-                <If when={searching()}>
-                  <Progress
-                    indeterminate
-                    accessibilityLabel="正在搜索"
-                    style={{ height: 3 }}
-                    trackStyle={{ height: 3, borderRadius: 2, backgroundColor: token("muted") }}
-                    indicatorClass="w-1/3 animate-pulse"
-                    indicatorStyle={{ height: 3, borderRadius: 2, backgroundColor: token("primary") }}
-                  />
-                </If>
-              </View>
-            </If>
+            <ListNote
+              testID="discover-search-note"
+              note={searchNote}
+              busy={searching}
+              hasItems={() => hits().length > 0}
+              loadingLabel="正在搜索"
+            />
           }
           footer={
             <If when={hits().length > 0 && exactOnly() && visibleHits().length === 0}>
@@ -348,14 +333,7 @@ export function SearchPage(props: SearchPageProps) {
               style={{ paddingVertical: 40 }}
               action={
                 <If when={searching()}>
-                  <Progress
-                    indeterminate
-                    accessibilityLabel="正在搜索"
-                    style={{ height: 3, width: 140 }}
-                    trackStyle={{ height: 3, borderRadius: 2, backgroundColor: token("muted") }}
-                    indicatorClass="w-1/3 animate-pulse"
-                    indicatorStyle={{ height: 3, borderRadius: 2, backgroundColor: token("primary") }}
-                  />
+                  <LoadingBar label="正在搜索" width={140} />
                 </If>
               }
               note={

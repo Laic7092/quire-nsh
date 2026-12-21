@@ -1,15 +1,18 @@
 import { Storage } from "nsh";
-import { exists, mkdir, readFile, readdir, rmdir, unlink, writeFile } from "fs/promises";
+import { exists, readFile } from "fs/promises";
 import { QuireEpub } from "quire-epub";
 import { parseEpub } from "./epub";
 import { prepareChapter } from "./chapterPipeline";
 import { extractEpubImages, importEpubFiles, nativeEpubAvailable } from "./nativeEpub";
-import { decodeBytes, fromBase64, toBase64 } from "./text";
+import { decodeBytes } from "./text";
+import { bookStorage, bytesFromDataUrl, dataUrlOf } from "./bookStorage";
 import { sha256Hex } from "./hash";
 import { packBook } from "./pack";
 import { findDuplicateBook } from "./dedupe";
 import { parseTxt } from "./txt";
 import { fetchOnlineChapterHtml } from "./legado/search";
+import { encodeStoredMeta, parseBookMeta, parseReadingProgress, parseStoredMeta, storedMetaOfBook } from "./bookModel";
+import { normalizeSettings } from "./settings";
 import {
   DEFAULT_SETTINGS,
   DEFAULT_SHELF_VIEW,
@@ -21,10 +24,8 @@ import {
   type BookImageInfo,
   type BookMeta,
   type BookText,
-  type PageAnimation,
-  type ReaderMode,
+  type ChapterPayload,
   type ReaderSettings,
-  type ReaderTheme,
   type ReadingProgress,
   type OnlineBookRef,
   type ShelfView,
@@ -36,34 +37,6 @@ const SHELF_VIEW_KEY = "quire.shelf.view";
 const PROGRESS_PREFIX = "quire.progress.";
 const COVER_CACHE_PREFIX = "quire.cover.";
 
-interface StoredImage {
-  key: string;
-  mime: string;
-  width?: number;
-  height?: number;
-  path?: string;
-}
-
-interface StoredFont {
-  key: string;
-  mime: string;
-  family: string;
-  weight: string;
-  style: string;
-}
-
-interface StoredMeta {
-  title: string;
-  author: string;
-  format: BookFormat;
-  toc: BookText["toc"];
-  chapters: { title: string; src?: string }[];
-  images?: StoredImage[];
-  fonts?: StoredFont[];
-  cover?: StoredImage;
-  online?: OnlineBookRef;
-}
-
 export interface StoredSearchChapter {
   version: number;
   plain: string;
@@ -72,41 +45,16 @@ export interface StoredSearchChapter {
 
 const open = new Map<string, BookText>();
 const images = new Map<string, string>();
+const IMAGE_CACHE_LIMIT = 96;
 
-function bookDir(id: string): string | null {
-  const dir = process.dataDir;
-  return dir ? `${dir}/books/${id}` : null;
-}
-
-function contentKey(id: string, part: string): string {
-  return `quire.book.${id}.${part}`;
-}
-
-async function tryReadFile(path: string): Promise<string | null> {
-  try {
-    return await readFile(path, "utf8");
-  } catch {
-    return null;
+function cacheImage(key: string, url: string): void {
+  if (images.has(key)) images.delete(key);
+  images.set(key, url);
+  while (images.size > IMAGE_CACHE_LIMIT) {
+    const oldest = images.keys().next().value;
+    if (oldest === undefined) break;
+    images.delete(oldest);
   }
-}
-
-async function removeDir(path: string): Promise<void> {
-  let names: string[];
-  try {
-    names = await readdir(path);
-  } catch {
-    return;
-  }
-  for (const name of names) {
-    const full = `${path}/${name}`;
-    try {
-      await readdir(full);
-      await removeDir(full);
-    } catch {
-      await unlink(full).catch(() => {});
-    }
-  }
-  await rmdir(path).catch(() => {});
 }
 
 export async function loadLibrary(): Promise<BookMeta[]> {
@@ -115,10 +63,9 @@ export async function loadLibrary(): Promise<BookMeta[]> {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter((book): book is BookMeta => {
-      const item = book as Partial<BookMeta> | null;
-      return typeof item?.id === "string" && typeof item.title === "string";
-    });
+    return parsed
+      .map(parseBookMeta)
+      .filter((book): book is BookMeta => book !== null);
   } catch {
     return [];
   }
@@ -127,7 +74,6 @@ export async function loadLibrary(): Promise<BookMeta[]> {
 export async function saveLibrary(books: BookMeta[]): Promise<void> {
   await Storage.setItem(INDEX_KEY, JSON.stringify(books));
 }
-
 
 async function writeInBatches<T>(
   items: readonly T[],
@@ -143,76 +89,36 @@ async function writeInBatches<T>(
 }
 
 export async function saveBook(id: string, content: BookContent): Promise<void> {
-  const meta: StoredMeta = {
+  const storage = bookStorage(id);
+  const metaJson = encodeStoredMeta({
     title: content.title,
     author: content.author,
     format: content.format,
     toc: content.toc,
-    chapters: content.chapters.map((chapter) => ({ title: chapter.title, src: chapter.src })),
+    chapters: content.chapters,
     images: (content.images ?? []).map((image) => ({
       key: image.key,
       mime: image.mime,
       ...(image.width ? { width: image.width } : {}),
       ...(image.height ? { height: image.height } : {}),
     })),
-    ...(content.fonts && content.fonts.length > 0
-      ? {
-          fonts: content.fonts.map((font) => ({
-            key: font.key,
-            mime: font.mime,
-            family: font.family,
-            weight: font.weight,
-            style: font.style,
-          })),
-        }
-      : {}),
-  };
-  if (content.cover) meta.cover = { key: content.cover.key, mime: content.cover.mime };
-  const metaJson = JSON.stringify(meta);
-  const dir = bookDir(id);
-
-  if (dir) {
-    await mkdir(`${dir}/img`, { recursive: true });
-    if (content.fonts && content.fonts.length > 0) await mkdir(`${dir}/font`, { recursive: true });
-    await writeInBatches(content.chapters, async (chapter, index) => {
-      await writeFile(`${dir}/${index}.html`, chapter.html);
-      if (chapter.css) await writeFile(`${dir}/${index}.css`, chapter.css);
-    });
-    await writeInBatches(content.images ?? [], (image) =>
-      writeFile(`${dir}/img/${image.key}`, image.data),
-    );
-    await writeInBatches(content.fonts ?? [], (font) =>
-      writeFile(`${dir}/font/${font.key}`, font.data),
-    );
-    await writeFile(`${dir}/meta.json`, metaJson);
-    return;
-  }
-
-  const written: string[] = [];
+    ...(content.fonts ? { fonts: content.fonts } : {}),
+    ...(content.cover ? { cover: { key: content.cover.key, mime: content.cover.mime } } : {}),
+  });
   try {
     await writeInBatches(content.chapters, async (chapter, index) => {
-      const key = contentKey(id, `ch.${index}`);
-      await Storage.setItem(key, chapter.html);
-      written.push(key);
-      if (chapter.css) {
-        const cssKey = contentKey(id, `css.${index}`);
-        await Storage.setItem(cssKey, chapter.css);
-        written.push(cssKey);
-      }
+      await storage.writeChapter(index, chapter.html);
+      if (chapter.css) await storage.writeCss(index, chapter.css);
     });
-    await writeInBatches(content.images ?? [], async (image) => {
-      const key = contentKey(id, `img.${image.key}`);
-      await Storage.setItem(key, `data:${image.mime};base64,${toBase64(image.data)}`);
-      written.push(key);
-    });
-    await writeInBatches(content.fonts ?? [], async (font) => {
-      const key = contentKey(id, `font.${font.key}`);
-      await Storage.setItem(key, `data:${font.mime};base64,${toBase64(font.data)}`);
-      written.push(key);
-    });
-    await Storage.setItem(contentKey(id, "meta"), metaJson);
+    await writeInBatches(content.images ?? [], (image) =>
+      storage.writeBytes("img", image.key, image.data, image.mime),
+    );
+    await writeInBatches(content.fonts ?? [], (font) =>
+      storage.writeBytes("font", font.key, font.data, font.mime),
+    );
+    await storage.writeMeta(metaJson);
   } catch (error) {
-    for (const key of written) await Storage.removeItem(key).catch(() => {});
+    await storage.removeContent(parseStoredMeta(metaJson) ?? undefined).catch(() => {});
     throw error;
   }
 }
@@ -221,12 +127,9 @@ export async function loadBook(id: string): Promise<BookText | null> {
   const cached = open.get(id);
   if (cached) return cached;
 
-  let metaRaw: string | null = null;
-  const dir = bookDir(id);
-  if (dir) metaRaw = await tryReadFile(`${dir}/meta.json`);
-  if (metaRaw === null) metaRaw = await Storage.getItem(contentKey(id, "meta"));
+  const metaRaw = await bookStorage(id).readMeta();
   if (metaRaw === null) return null;
-  const book = parseBookText(metaRaw);
+  const book = parseStoredMeta(metaRaw);
   if (!book) return null;
   open.set(id, book);
   return book;
@@ -238,9 +141,8 @@ export async function loadCover(id: string): Promise<string | null> {
     const cacheKey = `${id}:${book.cover.key}`;
     let url = images.get(cacheKey);
     if (url === undefined) {
-      await ensureImages(id, [book.cover.key], book.images).catch(() => {});
       url = await readImage(id, book.cover.key, book.cover.mime);
-      images.set(cacheKey, url);
+      cacheImage(cacheKey, url);
     }
     if (url) return url;
   }
@@ -249,13 +151,7 @@ export async function loadCover(id: string): Promise<string | null> {
 }
 
 async function writeRawChapter(id: string, index: number, html: string): Promise<void> {
-  const dir = bookDir(id);
-  if (dir) {
-    await mkdir(dir, { recursive: true });
-    await writeFile(`${dir}/${index}.html`, html);
-    return;
-  }
-  await Storage.setItem(contentKey(id, `ch.${index}`), html);
+  await bookStorage(id).writeChapter(index, html);
 }
 
 async function loadOnlineChapter(id: string, book: BookText, index: number): Promise<string> {
@@ -280,49 +176,27 @@ async function loadOnlineChapter(id: string, book: BookText, index: number): Pro
 }
 
 async function readChapterCss(id: string, index: number): Promise<string | null> {
-  const dir = bookDir(id);
-  if (dir) {
-    const css = await tryReadFile(`${dir}/${index}.css`);
-    if (css !== null) return css;
-  }
-  return Storage.getItem(contentKey(id, `css.${index}`));
+  return bookStorage(id).readCss(index);
 }
 
-export async function loadChapter(id: string, index: number): Promise<string> {
+export async function loadChapter(id: string, index: number): Promise<ChapterPayload> {
   const book = open.get(id) ?? (await loadBook(id));
-  const dir = bookDir(id);
-  let html: string | null = null;
-  if (dir) html = await tryReadFile(`${dir}/${index}.html`);
-  if (html === null) html = await Storage.getItem(contentKey(id, `ch.${index}`));
+  let html = await bookStorage(id).readChapter(index);
   if ((html === null || html.length === 0) && book?.online) {
     html = await loadOnlineChapter(id, book, index);
   }
-  if (html === null) return "";
+  if (html === null) return { html: "" };
   const imageInfo = book?.images ?? {};
-  if (book?.online) return resolveImages(id, html, imageInfo);
+  if (book?.online) return { html: await resolveImages(id, html, imageInfo) };
 
   const css = await readChapterCss(id, index);
   const src = book?.chapters[index]?.src;
   const prepared = prepareChapter(html, css, src, imageInfo);
-  return resolveImages(id, prepared, imageInfo);
+  return { ...prepared, html: await resolveImages(id, prepared.html, imageInfo) };
 }
 
 async function removeContentFiles(id: string, book: BookText | undefined): Promise<void> {
-  const dir = bookDir(id);
-  if (dir) await removeDir(dir);
-
-  for (let i = 0; i < (book?.chapters.length ?? 0); i++) {
-    await Storage.removeItem(contentKey(id, `ch.${i}`));
-    await Storage.removeItem(contentKey(id, `css.${i}`));
-  }
-  for (const key of Object.keys(book?.images ?? {})) {
-    await Storage.removeItem(contentKey(id, `img.${key}`));
-  }
-  for (const font of book?.fonts ?? []) {
-    await Storage.removeItem(contentKey(id, `font.${font.key}`));
-  }
-  await Storage.removeItem(contentKey(id, "meta"));
-
+  await bookStorage(id).removeContent(book);
   open.delete(id);
   for (const key of Array.from(images.keys())) {
     if (key.startsWith(`${id}:`)) images.delete(key);
@@ -344,58 +218,6 @@ export async function releaseContent(id: string): Promise<void> {
   await removeContentFiles(id, open.get(id));
 }
 
-function parseBookText(raw: string): BookText | null {
-  try {
-    const parsed = JSON.parse(raw) as Partial<StoredMeta>;
-    if (!parsed || !Array.isArray(parsed.chapters) || parsed.chapters.length === 0) return null;
-    const images: Record<string, BookImageInfo> = {};
-    for (const image of parsed.images ?? []) {
-      if (!image || typeof image.key !== "string") continue;
-      images[image.key] = {
-        mime: image.mime ?? "image/jpeg",
-        ...(typeof image.width === "number" && image.width > 0 ? { width: image.width } : {}),
-        ...(typeof image.height === "number" && image.height > 0 ? { height: image.height } : {}),
-        ...(typeof image.path === "string" && image.path ? { path: image.path } : {}),
-      };
-    }
-    const fonts: BookFont[] = [];
-    for (const font of parsed.fonts ?? []) {
-      if (font && typeof font.key === "string" && typeof font.family === "string") {
-        fonts.push({
-          key: font.key,
-          mime: font.mime ?? "font/ttf",
-          family: font.family,
-          weight: font.weight ?? "normal",
-          style: font.style ?? "normal",
-          data: new Uint8Array(0),
-        });
-      }
-    }
-    const cover = coverOf(parsed.cover);
-    return {
-      title: String(parsed.title ?? ""),
-      author: String(parsed.author ?? ""),
-      format: parsed.format === "epub" ? "epub" : "txt",
-      chapters: parsed.chapters.map((chapter) => ({
-        title: String(chapter?.title ?? ""),
-        ...(chapter?.src ? { src: chapter.src } : {}),
-      })),
-      toc: Array.isArray(parsed.toc) ? parsed.toc : [],
-      images,
-      ...(fonts.length > 0 ? { fonts } : {}),
-      ...(cover ? { cover } : {}),
-      ...(parsed.online ? { online: parsed.online } : {}),
-    };
-  } catch {
-    return null;
-  }
-}
-
-function coverOf(value: StoredImage | undefined): BookCover | null {
-  if (!value || typeof value.key !== "string" || typeof value.mime !== "string") return null;
-  return { key: value.key, mime: value.mime };
-}
-
 async function resolveImages(
   id: string,
   html: string,
@@ -410,7 +232,7 @@ async function resolveImages(
     let url = images.get(cacheKey);
     if (url === undefined) {
       url = await readImage(id, key, imageInfo[key]?.mime ?? "image/jpeg");
-      images.set(cacheKey, url);
+      cacheImage(cacheKey, url);
     }
     html = html.split(`quire-img:${key}`).join(url);
   }
@@ -418,17 +240,7 @@ async function resolveImages(
 }
 
 export async function readRawChapter(id: string, index: number): Promise<string> {
-  const dir = bookDir(id);
-  if (dir) {
-    const html = await tryReadFile(`${dir}/${index}.html`);
-    if (html !== null) return html;
-  }
-  return (await Storage.getItem(contentKey(id, `ch.${index}`))) ?? "";
-}
-
-function searchCachePath(id: string, index: number): string | null {
-  const dir = bookDir(id);
-  return dir ? `${dir}/search/${index}.json` : null;
+  return (await bookStorage(id).readChapter(index)) ?? "";
 }
 
 export async function loadSearchCache(
@@ -436,9 +248,7 @@ export async function loadSearchCache(
   index: number,
   version: number,
 ): Promise<StoredSearchChapter | null> {
-  const path = searchCachePath(id, index);
-  if (!path) return null;
-  const raw = await tryReadFile(path);
+  const raw = await bookStorage(id).readSearch(index);
   if (raw === null) return null;
   try {
     const parsed = JSON.parse(raw) as Partial<StoredSearchChapter>;
@@ -467,13 +277,7 @@ export async function saveSearchCache(
   index: number,
   record: StoredSearchChapter,
 ): Promise<void> {
-  const path = searchCachePath(id, index);
-  if (!path) return;
-  try {
-    await mkdir(`${bookDir(id)}/search`, { recursive: true });
-    await writeFile(path, JSON.stringify(record));
-  } catch {
-  }
+  await bookStorage(id).writeSearch(index, JSON.stringify(record));
 }
 
 async function ensureImages(
@@ -481,7 +285,7 @@ async function ensureImages(
   keys: Iterable<string>,
   info: Record<string, BookImageInfo>,
 ): Promise<void> {
-  const dir = bookDir(id);
+  const dir = bookStorage(id).dir;
   if (!dir || !nativeEpubAvailable()) return;
   const source = `${dir}/source.epub`;
   if (!(await exists(source).catch(() => false))) return;
@@ -496,28 +300,13 @@ async function ensureImages(
   await extractEpubImages(source, `${dir}/img`, missing);
 }
 
-async function readImageBytes(id: string, key: string, _mime: string): Promise<Uint8Array | null> {
-  const dir = bookDir(id);
-  if (dir) {
-    try {
-      return await readFile(`${dir}/img/${key}`);
-    } catch {
-      await ensureImages(id, [key], open.get(id)?.images ?? {}).catch(() => {});
-      try {
-        return await readFile(`${dir}/img/${key}`);
-      } catch {
-      }
-    }
-  }
-  const stored = await Storage.getItem(contentKey(id, `img.${key}`));
-  if (!stored) return null;
-  const comma = stored.indexOf(",");
-  const encoded = stored.startsWith("data:") && comma >= 0 ? stored.slice(comma + 1) : stored;
-  try {
-    return fromBase64(encoded);
-  } catch {
-    return null;
-  }
+async function readImageBytes(id: string, key: string, mime: string): Promise<Uint8Array | null> {
+  const storage = bookStorage(id);
+  const bytes = await storage.readBytes("img", key, mime);
+  if (bytes) return bytes;
+  if (!storage.dir) return null;
+  await ensureImages(id, [key], open.get(id)?.images ?? {}).catch(() => {});
+  return storage.readBytes("img", key, mime);
 }
 
 export async function exportBookContent(id: string): Promise<BookContent | null> {
@@ -591,19 +380,15 @@ export async function readCoverBytes(
   if (cached?.startsWith("data:")) {
     const comma = cached.indexOf(",");
     const semi = cached.indexOf(";");
-    if (comma > 0) {
-      const mime = semi > 5 && semi < comma ? cached.slice(5, semi) : "image/jpeg";
-      try {
-        return { mime, bytes: fromBase64(cached.slice(comma + 1)) };
-      } catch {
-      }
-    }
+    const mime = semi > 5 && semi < comma ? cached.slice(5, semi) : "image/jpeg";
+    const bytes = bytesFromDataUrl(cached);
+    if (bytes) return { mime, bytes };
   }
   return null;
 }
 
 export async function saveCachedCover(id: string, mime: string, bytes: Uint8Array): Promise<void> {
-  await Storage.setItem(COVER_CACHE_PREFIX + id, `data:${mime};base64,${toBase64(bytes)}`);
+  await Storage.setItem(COVER_CACHE_PREFIX + id, dataUrlOf(mime, bytes));
 }
 
 export interface BookMetadataEdit {
@@ -625,7 +410,6 @@ export async function updateBookMetadata(
 ): Promise<BookMetadataResult> {
   await loadBook(id).catch(() => null);
   const book = open.get(id);
-  const dir = bookDir(id);
   const result: BookMetadataResult = { title: edit.title, author: edit.author };
 
   if (edit.cover === null) {
@@ -636,15 +420,9 @@ export async function updateBookMetadata(
     const key = `cover-${Date.now().toString(36)}`;
     const cover: BookCover = { key, mime: edit.cover.mime };
     result.cover = cover;
-    const dataUrl = `data:${edit.cover.mime};base64,${toBase64(edit.cover.bytes)}`;
-    images.set(`${id}:${key}`, dataUrl);
+    cacheImage(`${id}:${key}`, dataUrlOf(edit.cover.mime, edit.cover.bytes));
     await saveCachedCover(id, edit.cover.mime, edit.cover.bytes);
-    if (dir) {
-      await mkdir(`${dir}/img`, { recursive: true });
-      await writeFile(`${dir}/img/${key}`, edit.cover.bytes);
-    } else {
-      await Storage.setItem(contentKey(id, `img.${key}`), dataUrl);
-    }
+    await bookStorage(id).writeBytes("img", key, edit.cover.bytes, edit.cover.mime);
     if (book) {
       book.images[key] = { mime: edit.cover.mime };
       book.cover = cover;
@@ -659,43 +437,7 @@ export async function updateBookMetadata(
       book.online = rest;
       result.online = rest;
     }
-    const meta: StoredMeta = {
-      title: book.title,
-      author: book.author,
-      format: book.format,
-      toc: book.toc,
-      chapters: book.chapters.map((chapter) => ({
-        title: chapter.title,
-        ...(chapter.src ? { src: chapter.src } : {}),
-      })),
-      images: Object.entries(book.images).map(([key, info]) => ({
-        key,
-        mime: info.mime,
-        ...(info.width ? { width: info.width } : {}),
-        ...(info.height ? { height: info.height } : {}),
-        ...(info.path ? { path: info.path } : {}),
-      })),
-      ...(book.fonts && book.fonts.length > 0
-        ? {
-            fonts: book.fonts.map((font) => ({
-              key: font.key,
-              mime: font.mime,
-              family: font.family,
-              weight: font.weight,
-              style: font.style,
-            })),
-          }
-        : {}),
-      ...(book.cover ? { cover: { key: book.cover.key, mime: book.cover.mime } } : {}),
-      ...(book.online ? { online: book.online } : {}),
-    };
-    const metaJson = JSON.stringify(meta);
-    if (dir) {
-      await mkdir(dir, { recursive: true });
-      await writeFile(`${dir}/meta.json`, metaJson);
-    } else {
-      await Storage.setItem(contentKey(id, "meta"), metaJson);
-    }
+    await bookStorage(id).writeMeta(JSON.stringify(storedMetaOfBook(book)));
   }
 
   return result;
@@ -705,41 +447,12 @@ export async function loadFontBytes(id: string, key: string): Promise<Uint8Array
   const book = open.get(id) ?? (await loadBook(id));
   const font = book?.fonts?.find((item) => item.key === key);
   if (font && font.data.length > 0) return font.data;
-  const dir = bookDir(id);
-  if (dir) {
-    try {
-      return await readFile(`${dir}/font/${key}`);
-    } catch {
-    }
-  }
-  const stored = await Storage.getItem(contentKey(id, `font.${key}`));
-  if (!stored) return null;
-  const comma = stored.indexOf(",");
-  const encoded = stored.startsWith("data:") && comma >= 0 ? stored.slice(comma + 1) : stored;
-  try {
-    return fromBase64(encoded);
-  } catch {
-    return null;
-  }
+  return bookStorage(id).readBytes("font", key, font?.mime ?? "font/ttf");
 }
 
 async function readImage(id: string, key: string, mime: string): Promise<string> {
-  const dir = bookDir(id);
-  if (dir) {
-    try {
-      const bytes = await readFile(`${dir}/img/${key}`);
-      return `data:${mime};base64,${toBase64(bytes)}`;
-    } catch {
-      await ensureImages(id, [key], open.get(id)?.images ?? {}).catch(() => {});
-      try {
-        const bytes = await readFile(`${dir}/img/${key}`);
-        return `data:${mime};base64,${toBase64(bytes)}`;
-      } catch {
-        return "";
-      }
-    }
-  }
-  return (await Storage.getItem(contentKey(id, `img.${key}`))) ?? "";
+  const bytes = await readImageBytes(id, key, mime);
+  return bytes ? dataUrlOf(mime, bytes) : "";
 }
 
 export async function loadShelfView(): Promise<ShelfView> {
@@ -764,45 +477,9 @@ export async function saveShelfView(view: ShelfView): Promise<void> {
 
 export async function loadSettings(): Promise<ReaderSettings> {
   const raw = await Storage.getItem(SETTINGS_KEY);
-  if (!raw) {
-    return { ...DEFAULT_SETTINGS };
-  }
+  if (!raw) return { ...DEFAULT_SETTINGS };
   try {
-    const parsed = JSON.parse(raw) as Partial<ReaderSettings>;
-    const theme: ReaderTheme =
-      parsed.theme === "auto" ||
-      parsed.theme === "sepia" ||
-      parsed.theme === "dark" ||
-      parsed.theme === "light"
-        ? parsed.theme
-        : DEFAULT_SETTINGS.theme;
-    const fontSize =
-      typeof parsed.fontSize === "number"
-        ? Math.min(30, Math.max(12, parsed.fontSize))
-        : DEFAULT_SETTINGS.fontSize;
-    const lineHeight =
-      typeof parsed.lineHeight === "number"
-        ? Math.min(2.4, Math.max(1.2, parsed.lineHeight))
-        : DEFAULT_SETTINGS.lineHeight;
-    const pageMargin =
-      typeof parsed.pageMargin === "number" && Number.isFinite(parsed.pageMargin)
-        ? Math.min(48, Math.max(8, Math.round(parsed.pageMargin)))
-        : DEFAULT_SETTINGS.pageMargin;
-    const paragraphSpacing =
-      typeof parsed.paragraphSpacing === "number" && Number.isFinite(parsed.paragraphSpacing)
-        ? Math.min(3, Math.max(0, parsed.paragraphSpacing))
-        : DEFAULT_SETTINGS.paragraphSpacing;
-    const mode: ReaderMode =
-      parsed.mode === "paged" || parsed.mode === "scroll" ? parsed.mode : DEFAULT_SETTINGS.mode;
-    const pageAnimation: PageAnimation =
-      parsed.pageAnimation === "slide" || parsed.pageAnimation === "fade"
-        ? parsed.pageAnimation
-        : DEFAULT_SETTINGS.pageAnimation;
-    const fontFamily =
-      parsed.fontFamily === "serif" || parsed.fontFamily === "sans-serif" || parsed.fontFamily === "book"
-        ? parsed.fontFamily
-        : DEFAULT_SETTINGS.fontFamily;
-    return { fontSize, lineHeight, pageMargin, paragraphSpacing, theme, mode, pageAnimation, fontFamily };
+    return normalizeSettings(JSON.parse(raw));
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
@@ -816,14 +493,7 @@ export async function loadProgress(id: string): Promise<ReadingProgress | null> 
   const raw = await Storage.getItem(PROGRESS_PREFIX + id);
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as Partial<ReadingProgress>;
-    if (typeof parsed.chapter !== "number") return null;
-    return {
-      chapter: Math.max(0, Math.floor(parsed.chapter)),
-      fraction: Math.min(1, Math.max(0, parsed.fraction ?? 0)),
-      percent: Math.min(100, Math.max(0, parsed.percent ?? 0)),
-      updatedAt: parsed.updatedAt ?? 0,
-    };
+    return parseReadingProgress(JSON.parse(raw));
   } catch {
     return null;
   }
@@ -857,22 +527,16 @@ export async function saveOnlineBook(input: {
   chapters: { title: string; url: string }[];
 }): Promise<BookMeta> {
   const id = newId();
-  const meta: StoredMeta = {
+  const metaJson = encodeStoredMeta({
     title: input.name,
     author: input.author,
     format: "txt",
     toc: input.chapters.map((chapter, index) => ({ title: chapter.title, chapter: index })),
     chapters: input.chapters.map((chapter) => ({ title: chapter.title, src: chapter.url })),
+    images: [],
     online: input.online,
-  };
-  const metaJson = JSON.stringify(meta);
-  const dir = bookDir(id);
-  if (dir) {
-    await mkdir(dir, { recursive: true });
-    await writeFile(`${dir}/meta.json`, metaJson);
-  } else {
-    await Storage.setItem(contentKey(id, "meta"), metaJson);
-  }
+  });
+  await bookStorage(id).writeMeta(metaJson);
   open.delete(id);
   return {
     id,
@@ -965,9 +629,9 @@ export async function importBookPath(
 
   if (format === "epub" && process.dataDir && nativeEpubAvailable()) {
     const id = newId();
-    const dir = bookDir(id);
-    if (!dir) throw new Error("没有可用的数据目录");
-    await mkdir(dir, { recursive: true });
+    const storage = bookStorage(id);
+    if (!storage.dir) throw new Error("没有可用的数据目录");
+    const dir = storage.dir;
     try {
       const prepared = await importEpubFiles(path, dir, fallbackTitle);
       let title = prepared.title.trim() || fallbackTitle;
@@ -984,26 +648,17 @@ export async function importBookPath(
       });
       if (existing) throw new DuplicateBookError(existing, contentHash);
 
-      const meta: StoredMeta = {
+      const metaJson = encodeStoredMeta({
         title,
         author,
         format: "epub",
         toc: prepared.toc,
-        chapters: prepared.chapters.map((chapter) => ({
-          title: chapter.title,
-          ...(chapter.src ? { src: chapter.src } : {}),
-        })),
-        images: prepared.images.map((image) => ({
-          key: image.key,
-          mime: image.mime,
-          ...(image.width ? { width: image.width } : {}),
-          ...(image.height ? { height: image.height } : {}),
-          ...(image.path ? { path: image.path } : {}),
-        })),
-        ...(prepared.fonts.length > 0 ? { fonts: prepared.fonts } : {}),
+        chapters: prepared.chapters,
+        images: prepared.images,
+        fonts: prepared.fonts,
         ...(prepared.cover ? { cover: prepared.cover } : {}),
-      };
-      await writeFile(`${dir}/meta.json`, JSON.stringify(meta));
+      });
+      await bookStorage(id).writeMeta(metaJson);
       open.delete(id);
       return {
         id,
@@ -1021,7 +676,7 @@ export async function importBookPath(
         ...(prepared.cover ? { cover: prepared.cover } : {}),
       };
     } catch (error) {
-      await removeDir(dir).catch(() => {});
+      await storage.removeContent(undefined).catch(() => {});
       throw error;
     }
   }

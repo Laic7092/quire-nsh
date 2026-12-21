@@ -1,19 +1,17 @@
 import { QuireEpub } from "quire-epub";
-import { attr, htmlToText, resolvePath } from "./text";
 import { stripChapterHead } from "./chapterPipeline";
 import { imageKey } from "./imageSize";
 import {
-  chapterStyleSources,
+  buildToc,
+  chapterHasContent,
+  chapterImageSources,
+  chapterTitleOf,
+  collectChapterSheets,
   coverItem,
-  cssImports,
-  firstHeading,
   fontKey,
-  fontMimeOf,
   mimeOf,
-  parseFontFaces,
-  readCss,
   readEpubPackage,
-  stripFragment,
+  tocTitlesByPath,
   type EpubArchive,
 } from "./epub";
 import type { BookFormat, TocEntry } from "./types";
@@ -117,69 +115,6 @@ function imageDimsOf(json: string): { width?: number; height?: number } {
   }
 }
 
-async function collectCss(
-  css: string,
-  base: string,
-  archive: NativeArchive,
-  handle: number,
-  bookDir: string,
-  sheets: string[],
-  seen: Set<string>,
-  depth: number,
-  cssCache: Map<string, string | null>,
-  fonts: NativeEpubFont[],
-  fontKeys: Set<string>,
-): Promise<void> {
-  if (depth > 8) return;
-  for (const href of cssImports(css)) {
-    const path = resolvePath(base, href);
-    if (seen.has(path)) continue;
-    seen.add(path);
-    const imported = await readCss(path, archive, cssCache);
-    if (imported !== null) {
-      await collectCss(
-        imported,
-        path,
-        archive,
-        handle,
-        bookDir,
-        sheets,
-        seen,
-        depth + 1,
-        cssCache,
-        fonts,
-        fontKeys,
-      );
-    }
-  }
-  for (const face of parseFontFaces(css)) {
-    for (const source of face.srcs) {
-      const path = resolvePath(base, source.url);
-      if (fontKeys.has(path)) break;
-      const mime = fontMimeOf(path, source.format);
-      if (!mime) continue;
-      const entry = archive.findName(path);
-      if (!entry) continue;
-      const key = fontKey(path);
-      try {
-        QuireEpub.extractEntry(handle, entry, `${bookDir}/font/${key}`);
-      } catch {
-        continue;
-      }
-      fontKeys.add(path);
-      fonts.push({
-        key,
-        mime,
-        family: face.family,
-        weight: face.weight,
-        style: face.style,
-      });
-      break;
-    }
-  }
-  sheets.push(css);
-}
-
 export async function importEpubFiles(
   sourcePath: string,
   bookDir: string,
@@ -196,18 +131,14 @@ export async function importEpubFiles(
       archive,
       fallbackTitle,
     );
-    const titlesByPath = new Map<string, string>();
-    for (const pair of rawToc) {
-      const key = stripFragment(pair.href);
-      if (!titlesByPath.has(key)) titlesByPath.set(key, pair.title);
-    }
+    const titlesByPath = tocTitlesByPath(rawToc);
 
     const chapters: NativeEpubResult["chapters"] = [];
     const indexByPath = new Map<string, number>();
     const imagePaths = new Map<string, string>();
     const imageByKey = new Map<string, NativeEpubImage>();
     const fonts: NativeEpubFont[] = [];
-    const fontKeys = new Set<string>();
+    const fontPaths = new Set<string>();
     let cover: NativeEpubResult["cover"];
 
     const selectedCover = coverItem(opf, manifest);
@@ -219,8 +150,7 @@ export async function importEpubFiles(
         try {
           QuireEpub.extractEntry(handle, entry, `${bookDir}/img/${key}`);
           const dims = imageDimsOf(QuireEpub.imageSize(handle, entry, mime));
-          const image: NativeEpubImage = { key, mime, path: entry, ...dims };
-          imageByKey.set(key, image);
+          imageByKey.set(key, { key, mime, path: entry, ...dims });
           imagePaths.set(selectedCover.path, key);
           cover = { key, mime };
         } catch {
@@ -232,76 +162,51 @@ export async function importEpubFiles(
     for (const item of spine) {
       const raw = await archive.readText(item.path);
       if (raw === null) continue;
-      const sheets: string[] = [];
-      const seen = new Set<string>();
-      for (const source of chapterStyleSources(raw)) {
-        if (source.kind === "inline") {
-          if (!source.text) continue;
-          await collectCss(
-            source.text,
-            item.path,
-            archive,
-            handle,
-            bookDir,
-            sheets,
-            seen,
-            0,
-            cssCache,
-            fonts,
-            fontKeys,
-          );
-        } else {
-          if (!source.href) continue;
-          const path = resolvePath(item.path, source.href);
-          if (seen.has(path)) continue;
-          seen.add(path);
-          const css = await readCss(path, archive, cssCache);
-          if (css !== null) {
-            await collectCss(
-              css,
-              path,
-              archive,
-              handle,
-              bookDir,
-              sheets,
-              seen,
-              0,
-              cssCache,
-              fonts,
-              fontKeys,
-            );
+      const sheets = await collectChapterSheets(
+        raw,
+        item.path,
+        archive,
+        cssCache,
+        fontPaths,
+        (path, mime, face) => {
+          const entry = archive.findName(path);
+          if (!entry) return false;
+          const key = fontKey(path);
+          try {
+            QuireEpub.extractEntry(handle, entry, `${bookDir}/font/${key}`);
+          } catch {
+            return false;
           }
-        }
-      }
+          fonts.push({
+            key,
+            mime,
+            family: face.family,
+            weight: face.weight,
+            style: face.style,
+          });
+          return true;
+        },
+      );
       const cleaned = stripChapterHead(raw);
-      const plain = htmlToText(cleaned).replace(/\s+/g, "");
-      const hasImage = /<img\b/i.test(cleaned);
-      if (plain.length === 0 && !hasImage) continue;
+      if (!chapterHasContent(cleaned)) continue;
 
-      for (const match of raw.matchAll(/<img\b[^>]*>/gi)) {
-        const src = attr(match[0], "src");
-        if (!src || src.startsWith("data:")) continue;
-        const resolved = resolvePath(item.path, src);
-        if (imagePaths.has(resolved)) continue;
-        const mime = mimeOf(resolved);
-        const entry = mime ? archive.findName(resolved) : null;
-        if (!mime || !entry) {
-          imagePaths.set(resolved, "");
+      for (const source of chapterImageSources(raw, item.path)) {
+        if (imagePaths.has(source.path)) continue;
+        const entry = source.mime ? archive.findName(source.path) : null;
+        if (!source.mime || !entry) {
+          imagePaths.set(source.path, "");
           continue;
         }
-        const key = imageKey(resolved);
-        imagePaths.set(resolved, key);
+        const key = imageKey(source.path);
+        imagePaths.set(source.path, key);
         if (!imageByKey.has(key)) {
-          const dims = imageDimsOf(QuireEpub.imageSize(handle, entry, mime));
-          imageByKey.set(key, { key, mime, path: entry, ...dims });
+          const dims = imageDimsOf(QuireEpub.imageSize(handle, entry, source.mime));
+          imageByKey.set(key, { key, mime: source.mime, path: entry, ...dims });
         }
       }
 
       const index = chapters.length;
-      const chapterTitle =
-        titlesByPath.get(item.path) ||
-        firstHeading(cleaned) ||
-        `第 ${index + 1} 章`;
+      const chapterTitle = chapterTitleOf(titlesByPath, item.path, cleaned, index);
       QuireEpub.writeText(`${bookDir}/${index}.html`, raw);
       if (sheets.length > 0) {
         QuireEpub.writeText(`${bookDir}/${index}.css`, sheets.join("\n"));
@@ -311,19 +216,7 @@ export async function importEpubFiles(
     }
     if (chapters.length === 0) throw new Error("EPUB 里没有可读的章节");
 
-    const toc: TocEntry[] = [];
-    for (const pair of rawToc) {
-      const index = indexByPath.get(stripFragment(pair.href));
-      if (index === undefined) continue;
-      const hash = pair.href.indexOf("#");
-      const anchor = hash >= 0 ? decodeURIComponent(pair.href.slice(hash + 1)) : "";
-      const last = toc[toc.length - 1];
-      if (last && last.chapter === index && !anchor) continue;
-      toc.push({ title: pair.title, chapter: index, ...(anchor ? { anchor } : {}) });
-    }
-    if (toc.length === 0) {
-      chapters.forEach((chapter, index) => toc.push({ title: chapter.title, chapter: index }));
-    }
+    const toc = buildToc(rawToc, indexByPath, chapters);
 
     return {
       title,

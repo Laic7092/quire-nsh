@@ -3,6 +3,7 @@ import minusIcon from "../icons/minus.svg";
 import plusIcon from "../icons/plus.svg";
 import { PALETTES, SOFT_CONTROL_SURFACE, THEME_LABELS, type Palette } from "../theme";
 import type { PageAnimation, ReaderMode, ReaderSettings, ReaderTheme } from "../types";
+import { READER_LIMITS, clampSetting } from "../settings";
 import { IconButton } from "../ui/IconButton";
 import { glassSurface, isApple } from "../ui/surface";
 import { TextButton } from "../ui/TextButton";
@@ -188,7 +189,7 @@ export function ReaderSettingsPanel(props: {
   }
 
   function stepFontSize(delta: number) {
-    const next = Math.min(28, Math.max(13, settings().fontSize + delta));
+    const next = clampSetting(settings().fontSize + delta, READER_LIMITS.fontSize.min, READER_LIMITS.fontSize.max);
     change({ fontSize: next });
   }
 
@@ -208,12 +209,12 @@ export function ReaderSettingsPanel(props: {
   }
 
   function stepPageMargin(delta: number) {
-    change({ pageMargin: Math.min(48, Math.max(8, settings().pageMargin + delta)) });
+    change({ pageMargin: clampSetting(settings().pageMargin + delta, READER_LIMITS.pageMargin.min, READER_LIMITS.pageMargin.max) });
   }
 
   function stepParagraphSpacing(delta: number) {
     const next = Math.round((settings().paragraphSpacing + delta) * 100) / 100;
-    change({ paragraphSpacing: Math.min(2, Math.max(0, next)) });
+    change({ paragraphSpacing: clampSetting(next, READER_LIMITS.paragraphSpacing.min, READER_LIMITS.paragraphSpacing.max) });
   }
 
   return (

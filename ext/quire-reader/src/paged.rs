@@ -1,6 +1,6 @@
 use crate::chapter::{
-    chapter_title, ensure_chapter_loaded, parse_chapter_update, typography_key, ChapterStore,
-    EnsureOutcome,
+    apply_chapter_json, chapter_title, ensure_chapter_loaded, now_ms, typography_key,
+    ChapterStore, EnsureOutcome,
 };
 use crate::measure::MeasureCoordinator;
 use crate::render::{
@@ -142,10 +142,6 @@ fn screen_radius(width: f64, height: f64) -> f32 {
     }
 }
 
-fn now_ms() -> f64 {
-    nsh_core::time::unix_ms() as f64
-}
-
 fn chapter_page_entry(
     store: &Rc<RefCell<ChapterStore>>,
     chapter: u32,
@@ -190,9 +186,7 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
     let store = Rc::new(RefCell::new(ChapterStore::new()));
     {
         let raw = props.chapter_update_json.get_untracked();
-        if let Some((seq, chapter, html)) = parse_chapter_update(&raw) {
-            store.borrow_mut().apply_update(seq, chapter, html);
-        }
+        apply_chapter_json(&store, &raw);
     }
     let state = Rc::new(RefCell::new(State {
         page: usize::MAX,
@@ -388,10 +382,8 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
         let rebuild = rebuild.clone();
         effect(move || {
             let raw = props.chapter_update_json.get();
-            if let Some((seq, chapter, html)) = parse_chapter_update(&raw) {
-                if store.borrow_mut().apply_update(seq, chapter, html) {
-                    rebuild();
-                }
+            if apply_chapter_json(&store, &raw) {
+                rebuild();
             }
         });
     }

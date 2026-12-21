@@ -1,5 +1,6 @@
 import { Storage } from "nsh";
 import { fromBase64 } from "../text";
+import { loginUrlOf, parseSourceJson } from "./sourceJson";
 import {
   engineAvailable,
   evalSource,
@@ -11,52 +12,62 @@ import type {
   ExploreCategory,
   RssSourceEntry,
   SourceDownloadOption,
+  SourceEntry,
 } from "./types";
 
 const SOURCES_KEY = "quire.sources";
 const RSS_SOURCES_KEY = "quire.rssSources";
 
-export async function loadSources(): Promise<BookSourceEntry[]> {
-  const raw = await Storage.getItem(SOURCES_KEY);
-  if (!raw) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is BookSourceEntry =>
-        !!item &&
-        typeof (item as BookSourceEntry).id === "string" &&
-        typeof (item as BookSourceEntry).json === "string",
-    );
-  } catch {
-    return [];
+function createSourceStore(key: string) {
+  async function load(): Promise<SourceEntry[]> {
+    const raw = await Storage.getItem(key);
+    if (!raw) return [];
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (item): item is SourceEntry =>
+          !!item &&
+          typeof (item as SourceEntry).id === "string" &&
+          typeof (item as SourceEntry).json === "string",
+      );
+    } catch {
+      return [];
+    }
   }
-}
 
-export async function saveSources(list: BookSourceEntry[]): Promise<void> {
-  await Storage.setItem(SOURCES_KEY, JSON.stringify(list));
-}
-
-export async function loadRssSources(): Promise<RssSourceEntry[]> {
-  const raw = await Storage.getItem(RSS_SOURCES_KEY);
-  if (!raw) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is RssSourceEntry =>
-        !!item &&
-        typeof (item as RssSourceEntry).id === "string" &&
-        typeof (item as RssSourceEntry).json === "string",
-    );
-  } catch {
-    return [];
+  async function save(list: SourceEntry[]): Promise<void> {
+    await Storage.setItem(key, JSON.stringify(list));
   }
+
+  async function remove(id: string): Promise<SourceEntry[]> {
+    const next = (await load()).filter((source) => source.id !== id);
+    await save(next);
+    return next;
+  }
+
+  async function setEnabled(id: string, enabled: boolean): Promise<SourceEntry[]> {
+    const next = (await load()).map((source) =>
+      source.id === id ? { ...source, enabled } : source,
+    );
+    await save(next);
+    return next;
+  }
+
+  return { load, save, remove, setEnabled };
 }
 
-export async function saveRssSources(list: RssSourceEntry[]): Promise<void> {
-  await Storage.setItem(RSS_SOURCES_KEY, JSON.stringify(list));
-}
+const bookStore = createSourceStore(SOURCES_KEY);
+const rssStore = createSourceStore(RSS_SOURCES_KEY);
+
+export const loadSources = bookStore.load;
+export const saveSources = bookStore.save;
+export const removeSource = bookStore.remove;
+export const setSourceEnabled = bookStore.setEnabled;
+export const loadRssSources = rssStore.load;
+export const saveRssSources = rssStore.save;
+export const removeRssSource = rssStore.remove;
+export const setRssSourceEnabled = rssStore.setEnabled;
 
 function decodePayload(raw: string): string {
   let text = raw.trim();
@@ -212,37 +223,6 @@ export async function importBookSources(
   };
 }
 
-export async function removeSource(id: string): Promise<BookSourceEntry[]> {
-  const next = (await loadSources()).filter((source) => source.id !== id);
-  await saveSources(next);
-  return next;
-}
-
-export async function setSourceEnabled(id: string, enabled: boolean): Promise<BookSourceEntry[]> {
-  const next = (await loadSources()).map((source) =>
-    source.id === id ? { ...source, enabled } : source,
-  );
-  await saveSources(next);
-  return next;
-}
-
-export async function removeRssSource(id: string): Promise<RssSourceEntry[]> {
-  const next = (await loadRssSources()).filter((source) => source.id !== id);
-  await saveRssSources(next);
-  return next;
-}
-
-export async function setRssSourceEnabled(
-  id: string,
-  enabled: boolean,
-): Promise<RssSourceEntry[]> {
-  const next = (await loadRssSources()).map((source) =>
-    source.id === id ? { ...source, enabled } : source,
-  );
-  await saveRssSources(next);
-  return next;
-}
-
 function parseCategories(raw: unknown): ExploreCategory[] {
   let value = raw;
   if (typeof value === "string") {
@@ -296,31 +276,17 @@ function parseCategories(raw: unknown): ExploreCategory[] {
 }
 
 export function sourceExploreCategories(source: BookSourceEntry): ExploreCategory[] {
-  try {
-    const parsed = JSON.parse(source.json) as Record<string, unknown>;
-    return parseCategories(parsed.exploreUrl);
-  } catch {
-    return [];
-  }
+  return parseCategories(parseSourceJson(source.json).exploreUrl);
 }
 
 export function rssSortCategories(source: RssSourceEntry): ExploreCategory[] {
-  try {
-    const parsed = JSON.parse(source.json) as Record<string, unknown>;
-    return parseCategories(parsed.sortUrl);
-  } catch {
-    return [];
-  }
+  return parseCategories(parseSourceJson(source.json).sortUrl);
 }
 
 export function sourceVariableOf(source: BookSourceEntry): string {
-  try {
-    const parsed = JSON.parse(source.json) as Record<string, unknown>;
-    const value = parsed.variable;
-    if (typeof value === "string") return value;
-    if (value && typeof value === "object") return JSON.stringify(value);
-  } catch {
-  }
+  const value = parseSourceJson(source.json).variable;
+  if (typeof value === "string") return value;
+  if (value && typeof value === "object") return JSON.stringify(value);
   return "";
 }
 
@@ -330,14 +296,7 @@ export interface SourceSessionSupport {
 }
 
 export function sourceSessionSupport(source: BookSourceEntry): SourceSessionSupport {
-  let parsed: Record<string, unknown> = {};
-  try {
-    const value = JSON.parse(source.json) as unknown;
-    if (value && typeof value === "object" && !Array.isArray(value)) {
-      parsed = value as Record<string, unknown>;
-    }
-  } catch {
-  }
+  const parsed = parseSourceJson(source.json);
   const raw = source.json;
   const variableValue = parsed.variable;
   const variableComment = parsed.variableComment;
@@ -363,12 +322,8 @@ export function sourceNeedsSession(source: BookSourceEntry): boolean {
 }
 
 export function sourceVariableHint(source: BookSourceEntry): string {
-  try {
-    const parsed = JSON.parse(source.json) as Record<string, unknown>;
-    if (typeof parsed.variableComment === "string") return parsed.variableComment.trim();
-  } catch {
-  }
-  return "";
+  const comment = parseSourceJson(source.json).variableComment;
+  return typeof comment === "string" ? comment.trim() : "";
 }
 
 export async function seedSourceVariable(source: BookSourceEntry): Promise<void> {
@@ -396,15 +351,12 @@ export async function saveSourceSession(
   let updatedJson = source.json;
   let updated: BookSourceEntry = source;
   if (variable !== null) {
-    try {
-      const parsed = JSON.parse(source.json) as Record<string, unknown>;
-      const trimmed = variable.trim();
-      if (trimmed === "") delete parsed.variable;
-      else parsed.variable = trimmed;
-      updatedJson = JSON.stringify(parsed);
-      updated = { ...source, json: updatedJson };
-    } catch {
-    }
+    const parsed = parseSourceJson(source.json);
+    const trimmed = variable.trim();
+    if (trimmed === "") delete parsed.variable;
+    else parsed.variable = trimmed;
+    updatedJson = JSON.stringify(parsed);
+    updated = { ...source, json: updatedJson };
   }
   if (engineAvailable()) {
     if (variable !== null) {
@@ -438,33 +390,12 @@ export async function saveSourceSession(
 }
 
 export function sourceTypeOf(source: BookSourceEntry): number {
-  try {
-    const parsed = JSON.parse(source.json) as { bookSourceType?: unknown };
-    const value = Number(parsed.bookSourceType);
-    return Number.isFinite(value) ? value : 0;
-  } catch {
-    return 0;
-  }
+  const value = Number(parseSourceJson(source.json).bookSourceType);
+  return Number.isFinite(value) ? value : 0;
 }
 
 export function sourceLoginUrl(source: BookSourceEntry): string | null {
-  try {
-    const parsed = JSON.parse(source.json) as Record<string, unknown>;
-    const raw = typeof parsed.loginUrl === "string" ? parsed.loginUrl.trim() : "";
-    if (!raw) return null;
-    if (/^https?:\/\//i.test(raw)) return raw;
-    if (raw.startsWith("//")) return `https:${raw}`;
-    if (/^https?:\/\//i.test(source.url)) {
-      try {
-        return new URL(raw, source.url).toString();
-      } catch {
-        return source.url;
-      }
-    }
-    return source.url;
-  } catch {
-    return null;
-  }
+  return loginUrlOf(parseSourceJson(source.json), source.url);
 }
 
 export function parseDownloadOptions(raw: unknown): SourceDownloadOption[] {

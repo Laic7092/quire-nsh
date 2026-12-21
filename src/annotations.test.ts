@@ -4,6 +4,8 @@ import {
   annotationKey,
   loadAnnotations,
   sameHighlightRegion,
+  selectionAnchorOf,
+  selectionOfAnnotation,
   type BookAnnotation,
 } from "./annotations";
 
@@ -176,4 +178,32 @@ test("drops invalid ends when loading annotation anchors", async () => {
   expect(loaded[0].endBlockOffset).toBeUndefined();
   expect(loaded[1].endBlockId).toBe("b3");
   expect(loaded[1].endBlockOffset).toBe(2);
+});
+
+test("derives selection anchors and annotation selections without losing ends", () => {
+  const anchor = selectionAnchorOf({
+    chapter: 0,
+    text: "跨块",
+    start: null,
+    blockId: "b2",
+    blockOffset: 2,
+    endBlockId: "b3",
+    endBlockOffset: 3,
+  });
+  expect(anchor).toEqual({
+    blockId: "b2",
+    blockOffset: 2,
+    endBlockId: "b3",
+    endBlockOffset: 3,
+  });
+  expect(selectionAnchorOf({ chapter: 0, text: "单块", start: null, blockId: "b1", blockOffset: 1 })).toEqual({
+    blockId: "b1",
+    blockOffset: 1,
+  });
+  const selection = selectionOfAnnotation(
+    annotation({ blockId: "b2", blockOffset: 2, endBlockId: "b3", endBlockOffset: 3 }),
+  );
+  expect(selection.blockId).toBe("b2");
+  expect(selection.endBlockId).toBe("b3");
+  expect(selection.endBlockOffset).toBe(3);
 });

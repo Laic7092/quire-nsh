@@ -1,4 +1,4 @@
-export interface BookSourceEntry {
+export interface SourceEntry {
   id: string;
   name: string;
   url: string;
@@ -8,15 +8,8 @@ export interface BookSourceEntry {
   addedAt: number;
 }
 
-export interface RssSourceEntry {
-  id: string;
-  name: string;
-  url: string;
-  group: string;
-  enabled: boolean;
-  json: string;
-  addedAt: number;
-}
+export type BookSourceEntry = SourceEntry;
+export type RssSourceEntry = SourceEntry;
 
 export interface ExploreCategory {
   title: string;

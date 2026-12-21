@@ -1,5 +1,6 @@
 import { Legado } from "quire-legado";
 import { requestSourceBrowser } from "./browser";
+import { loginUrlOf, parseSourceJson } from "./sourceJson";
 import type {
   EngineBook,
   EngineChapter,
@@ -89,33 +90,14 @@ async function invoke<T>(task: Promise<T>): Promise<T> {
 }
 
 function sourceJsonInfo(sourceJson: string): { name: string; loginUrl: string | null } {
-  let name = "书源";
-  let loginUrl: string | null = null;
-  try {
-    const parsed = JSON.parse(sourceJson) as Record<string, unknown>;
-    const named = typeof parsed.bookSourceName === "string" ? parsed.bookSourceName.trim() : "";
-    if (named) name = named;
-    const sourceUrl =
-      typeof parsed.bookSourceUrl === "string" ? parsed.bookSourceUrl.trim() : "";
-    const rawLogin = typeof parsed.loginUrl === "string" ? parsed.loginUrl.trim() : "";
-    if (rawLogin) {
-      if (/^https?:\/\//i.test(rawLogin)) {
-        loginUrl = rawLogin;
-      } else if (rawLogin.startsWith("//")) {
-        loginUrl = `https:${rawLogin}`;
-      } else if (/^https?:\/\//i.test(sourceUrl)) {
-        try {
-          loginUrl = new URL(rawLogin, sourceUrl).toString();
-        } catch {
-          loginUrl = sourceUrl;
-        }
-      } else if (sourceUrl) {
-        loginUrl = sourceUrl;
-      }
-    }
-  } catch {
-  }
-  return { name, loginUrl };
+  const parsed = parseSourceJson(sourceJson);
+  const named = typeof parsed.bookSourceName === "string" ? parsed.bookSourceName.trim() : "";
+  const sourceUrl =
+    typeof parsed.bookSourceUrl === "string" ? parsed.bookSourceUrl.trim() : "";
+  return {
+    name: named || "书源",
+    loginUrl: loginUrlOf(parsed, sourceUrl),
+  };
 }
 
 export function parseDocumentCookies(url: string, cookieText: string): SourceCookie[] {

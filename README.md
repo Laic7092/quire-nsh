@@ -74,7 +74,8 @@ Quire 是一个用 [nsh](https://nsh.dev)（当前 0.10.1）编写的原生 **EP
 
 ## 架构
 
-- **TSX 外壳**：`App.tsx` 管理路由、标签页、书架状态、导入、同步、删除与元数据编辑；`Reader.tsx` 负责阅读器外壳与浮层，向 Rust 视图传 `chaptersJson`、增量章节 `chapterUpdateJson`（`{seq, chapter, html}`）、`settingsJson`、`paletteJson`、`annotationsJson`、`jumpJson` 与 `fontRevision`，并接收位置、需要章节、链接、图片、选区、高亮/笔记、翻页等事件。TSX 按需 `loadChapter`：本地章节去脚本/样式、内联 SVG 转图片、图片重写为 `quire-img:<key>`、样式包打包并把图片解析为 data URL；在线章节直接返回引擎产出的 HTML。图片尺寸由 Rust 向原生 `Image` 查询。
+- **TSX 外壳**：`App.tsx` 管理路由、标签页、书架状态、导入、同步、删除与元数据编辑；`Reader.tsx` 负责阅读器外壳与浮层，向 Rust 视图传 `chaptersJson`、增量章节 `chapterUpdateJson`（`{seq, chapter, html, css}`）、`settingsJson`、`paletteJson`、`annotationsJson`、`jumpJson` 与 `fontRevision`，并接收位置、需要章节、链接、图片、选区、高亮/笔记、翻页等事件。TSX 按需 `loadChapter` 返回 `{html, css}`：本地章节去脚本/样式、内联 SVG 转图片、图片重写为 `quire-img:<key>`，样式通过 `css` 字段交给 Rust；在线章节直接返回引擎产出的 HTML；图片解析为 data URL。图片尺寸由 Rust 向原生 `Image` 查询。
+- **纯函数边界**：`types.ts` 定义共享模型；`settings.ts` 统一设置默认值与取值范围；`bookModel.ts` 负责书籍元数据、`BookMeta` 与阅读进度的编码/校验；`bookStorage.ts` 封装文件系统与键值存储两种内容后端；`search.ts`、`reader/searchState.ts`、`reader/history.ts`、`dedupe.ts`、`shelf.ts`、`reading.ts`、`legado/sourceJson.ts` 与 `sync.ts` 的合并/同步计划都是纯函数或纯数据转换，IO 与界面只负责调用它们。阅读器浮层集中放在 `reader/ReaderPanels.tsx`，`Reader.tsx` 只保留阅读状态与事件编排。
 - **`quire-layout`**：HTML → arena → CSS 级联（UA 默认样式、按最右复合选择器建规则索引、CSS 变量、`@media` 宽高/print/speech）→ richflow 流式布局（块盒、行盒、图片、列表、表格、ruby、锚点、文本块）→ 生成原生 `Text` 测量请求；测量结果回传后完成最终布局与分页（`break-before/after/inside`、标题跟随、表格行跨页；孤行寡行默认交给贪心铺满，仅按书中 CSS 显式 `orphans`/`widows` 调整）。HTML 解析与级联结果按 html + 排版参数缓存（16 项），供测量与布局两遍复用。`extractSearchText` 是唯一暴露给 JS 的模块函数，其余通过 Rust API 供 `quire-reader` 调用。
 - **`quire-reader`**：纯 Rust 阅读视图。`chapter.rs` 的 `ChapterStore` 缓存每章原始 HTML、布局结果、页计划与 `RenderIndex`，按排版键（字号、行距、段间距、字体、宽高、字体修订、是否分页）整体失效；主题、翻页动画、标注和高亮不参与排版键；图片尺寸到达时只失效引用该图的章节。`measure.rs` 用隐藏的原生 `Text` 层分批（每批 24 个）测量真实行盒，批间自动推进，整章完成后才唤醒视图重建。`RenderIndex` 按 y 建立 boxes / images / blocks 索引与分页页桶，翻页和滚动只取可见图元；滚动模式以 512pt 对齐渲染窗口并带 500pt 预渲染。分页与滚动各自持有 `ChapterStore`，切换模式会挂载另一视图并按当前章位置重排。
 - **性能回归**：`tests/ReaderPerformance.test.tsx` 用 `app.workCounts()` 断言：切换主题 `textMeasures` 增量为 0；同一渲染块内滚动 `ops / commits / mountItems / layouts / textMeasures` 增量均为 0；翻页与搜索跳转 `textMeasures` 增量不超过 8。
@@ -144,26 +145,33 @@ nsh package --target ios --out <dir>   # 不加 --sign 得到未签名 .app
 App.tsx                       入口：NavStack 路由、Tabs/TabBar、书架状态、导入/同步/删除/元数据
 src/Library.tsx               书架（网格/列表、排序、封面、菜单）
 src/BookEditSheet.tsx         编辑书名、作者、封面
-src/Reader.tsx                阅读器外壳：悬浮 chrome、目录/设置/搜索/书签/笔记/链接/图片浮层、进度与统计
+src/Reader.tsx                阅读器外壳：悬浮 chrome、进度、统计与浮层编排
 src/reader/ReaderSettings.tsx 阅读设置面板
+src/reader/ReaderChrome.tsx   阅读器顶部/底部悬浮控件
+src/reader/ReaderPanels.tsx   目录、搜索、书签/笔记、标注详情、图片预览浮层
+src/reader/searchState.ts     阅读器搜索状态与摘要纯函数
+src/reader/history.ts         阅读导航历史纯函数
 src/reading.ts                位置/跳转/链接解析、TXT 章节标题
 src/search.ts                 全文搜索：抽取、归一化、分批扫描、片段高亮
 src/annotations.ts            书签、高亮、笔记的本地存储
 src/stats.ts                  阅读统计模型、聚合与格式化
 src/StatsPage.tsx             统计页（nsh/base/plot 图表、成就、排行）
 src/DiscoverPage.tsx          发现页：书源搜索、发现分类、RSS 订阅
-src/discover/                 书源导入/管理/变量与 Cookie 会话、书籍详情页、内置 WebView
-src/legado/                   Legado 引擎适配、书源/订阅源存储、搜索/发现/RSS、浏览器桥
+src/discover/                 书源导入/管理/变量与 Cookie 会话、书籍详情页、内置 WebView、列表状态组件
+src/legado/                   Legado 引擎适配、书源/订阅源存储、源 JSON 解析、搜索/发现/RSS、浏览器桥
 src/SyncPage.tsx / src/sync.ts / src/syncRun.ts / src/webdav.ts  同步页、合并与内容包、执行、WebDAV 客户端
-src/store.ts                  持久化：书架索引、拆分书内容、搜索缓存、导入、元数据、封面
+src/store.ts                  持久化入口：书架索引、拆分书内容、搜索缓存、导入、元数据、封面
+src/bookModel.ts              书籍元数据/进度编解码与校验
+src/bookStorage.ts            书内容的文件系统/键值存储后端
+src/settings.ts               阅读设置默认值与范围归一化
 src/importing.ts              选择器/系统打开/拖放的统一导入入口
 src/epub.ts / src/nativeEpub.ts / src/txt.ts / src/text.ts / src/zip.ts / src/inflate.ts
                               EPUB 解析与原生流式导入、TXT 分章、编码与 HTML 工具、ZIP/DEFLATE
-src/chapterPipeline.ts / src/chaptercss.ts / src/fonts.ts / src/imageSize.ts
-                              章节展示管线、样式包、字体注册、图片尺寸
+src/chapterPipeline.ts / src/fonts.ts / src/imageSize.ts
+                              章节展示管线、字体注册、图片尺寸
 src/pack.ts / src/dedupe.ts / src/hash.ts  内容包、重复检测、SHA-256
 src/types.ts / src/theme.ts / src/gbk-table.ts / src/shelf.ts
-src/ui/                       Page、Sheet、CenterDialog、FullscreenDialog、IconButton、Card、Field、BookCover、EmptyState 等
+src/ui/                       Page、Sheet、CenterDialog、FullscreenDialog、IconButton、Card、Field、BookCover、EmptyState、Loading、Haptics 等
 src/icons/*.svg               界面图标
 ext/quire-layout/             原生排版引擎：lib.rs（模块导出 + Rust API）、richflow.rs（解析/CSS/布局/分页/搜索抽取）、measure.rs（测量结果解析）
 ext/quire-reader/             纯 Rust 阅读视图：lib.rs、chapter.rs（章节缓存/失效）、measure.rs（批量测量层）、paged.rs、scroll.rs、render.rs（绘制与 RenderIndex）

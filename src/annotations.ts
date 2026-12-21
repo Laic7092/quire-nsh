@@ -27,6 +27,39 @@ export interface SelectionInfo {
   endBlockOffset?: number;
 }
 
+export interface SelectionAnchor {
+  blockId?: string;
+  blockOffset?: number;
+  endBlockId?: string;
+  endBlockOffset?: number;
+}
+
+export function selectionAnchorOf(selection: SelectionInfo): SelectionAnchor {
+  const start = validAnchor(selection.blockId, selection.blockOffset);
+  if (!start) return {};
+  const end = validAnchor(selection.endBlockId, selection.endBlockOffset);
+  return {
+    ...start,
+    ...(end && selection.endBlockOffset && selection.endBlockOffset > 0
+      ? { endBlockId: end.blockId, endBlockOffset: end.blockOffset }
+      : {}),
+  };
+}
+
+export function selectionOfAnnotation(annotation: BookAnnotation): SelectionInfo {
+  return {
+    chapter: annotation.chapter,
+    text: annotation.text,
+    start: annotation.start ?? null,
+    ...(annotation.blockId !== undefined ? { blockId: annotation.blockId } : {}),
+    ...(annotation.blockOffset !== undefined ? { blockOffset: annotation.blockOffset } : {}),
+    ...(annotation.endBlockId !== undefined ? { endBlockId: annotation.endBlockId } : {}),
+    ...(annotation.endBlockOffset !== undefined
+      ? { endBlockOffset: annotation.endBlockOffset }
+      : {}),
+  };
+}
+
 function validAnchor(
   blockId: unknown,
   blockOffset: unknown,

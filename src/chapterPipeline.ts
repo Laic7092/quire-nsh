@@ -1,7 +1,6 @@
 import { attr, resolvePath, toBase64 } from "./text";
-import { packChapterCss } from "./chaptercss";
 import { imageKey, svgDimensions } from "./imageSize";
-import type { BookImageInfo } from "./types";
+import type { BookImageInfo, ChapterPayload } from "./types";
 
 export function stripChapterHead(xhtml: string): string {
   return xhtml
@@ -75,9 +74,9 @@ export function prepareChapter(
   css: string | null,
   chapterSrc: string | undefined,
   images: Record<string, BookImageInfo>,
-): string {
+): ChapterPayload {
   let html = stripChapterHead(rawHtml);
   html = inlineSvgs(html);
   html = rewriteImages(html, chapterSrc, images);
-  return packChapterCss(html, css ? [css] : []);
+  return css ? { html, css } : { html };
 }

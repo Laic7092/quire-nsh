@@ -1,5 +1,6 @@
 use crate::chapter::{
-    ensure_chapter_loaded, parse_chapter_update, typography_key, ChapterStore, EnsureOutcome,
+    apply_chapter_json, ensure_chapter_loaded, now_ms, typography_key, ChapterStore,
+    EnsureOutcome,
 };
 use crate::measure::MeasureCoordinator;
 use crate::render::{
@@ -81,10 +82,6 @@ struct ScrollState {
     scroll_target: Option<f64>,
 }
 
-fn now_ms() -> f64 {
-    nsh_core::time::unix_ms() as f64
-}
-
 fn update_render_window(
     render_lo: Signal<f64>,
     render_hi: Signal<f64>,
@@ -114,9 +111,7 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
     let store = Rc::new(RefCell::new(ChapterStore::new()));
     {
         let raw = props.chapter_update_json.get_untracked();
-        if let Some((seq, chapter, html)) = parse_chapter_update(&raw) {
-            store.borrow_mut().apply_update(seq, chapter, html);
-        }
+        apply_chapter_json(&store, &raw);
     }
     let state = Rc::new(RefCell::new(ScrollState {
         chapter: 0,
@@ -573,10 +568,8 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         let rebuild = rebuild.clone();
         effect(move || {
             let raw = props.chapter_update_json.get();
-            if let Some((seq, chapter, html)) = parse_chapter_update(&raw) {
-                if store.borrow_mut().apply_update(seq, chapter, html) {
-                    rebuild();
-                }
+            if apply_chapter_json(&store, &raw) {
+                rebuild();
             }
         });
     }

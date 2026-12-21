@@ -1,24 +1,11 @@
 import { Image, Text, token, View } from "nsh";
 import { ContextMenu, MenuItem, type MenuButtonItem } from "nsh/base";
-import { Haptics } from "nsh/mobile";
 import globeIcon from "../icons/globe.svg";
 import type { RssArticle, SourceSearchHit } from "../legado/types";
 import { htmlSummary } from "../text";
-import { isMobile } from "../ui/surface";
 
 export const MENU_POPUP = "min-w-44 rounded-xl border border-border bg-card p-1 shadow-lg";
 
-export function hapticSelection() {
-  if (isMobile()) Haptics.selection();
-}
-
-export function hapticImpact() {
-  if (isMobile()) Haptics.impact("light");
-}
-
-export function hapticResult(success: boolean) {
-  if (isMobile()) Haptics.notification(success ? "success" : "error");
-}
 
 function hitMenuItems(): MenuButtonItem[] {
   return [

@@ -7,9 +7,7 @@ import {
   saveCachedCover,
 } from "./store";
 import {
-  DEFAULT_SETTINGS,
   type BookContent,
-  type BookFormat,
   type BookMeta,
   type ReaderSettings,
   type ReadingProgress,
@@ -27,13 +25,15 @@ import {
 } from "./webdav";
 import { sha256Hex } from "./hash";
 import { packBook, unpackBook } from "./pack";
+import { normalizeSettings } from "./settings";
+import { parseBookMeta, parseReadingProgress } from "./bookModel";
 
 export { sha256Hex } from "./hash";
 export { packBook, unpackBook } from "./pack";
 
 const SYNC_KEY = "quire.sync";
 
-export interface SyncConfig extends DavConfig {}
+export type SyncConfig = DavConfig;
 
 export interface SyncStore {
   config: SyncConfig;
@@ -189,86 +189,15 @@ function clip(text: string, max: number): string {
   return text.length > max ? text.slice(0, max) + "…" : text;
 }
 
-function normalizeSettings(value: unknown): ReaderSettings {
-  const parsed = (value ?? {}) as Partial<ReaderSettings>;
-  const theme =
-    parsed.theme === "auto" ||
-    parsed.theme === "sepia" ||
-    parsed.theme === "dark" ||
-    parsed.theme === "light"
-      ? parsed.theme
-      : DEFAULT_SETTINGS.theme;
-  const mode = parsed.mode === "paged" || parsed.mode === "scroll" ? parsed.mode : DEFAULT_SETTINGS.mode;
-  const pageAnimation =
-    parsed.pageAnimation === "slide" || parsed.pageAnimation === "fade"
-      ? parsed.pageAnimation
-      : DEFAULT_SETTINGS.pageAnimation;
-  const num = (input: unknown, fallback: number, min: number, max: number): number =>
-    typeof input === "number" && Number.isFinite(input) ? Math.min(max, Math.max(min, input)) : fallback;
-  const fontFamily =
-    parsed.fontFamily === "serif" || parsed.fontFamily === "sans-serif" || parsed.fontFamily === "book"
-      ? parsed.fontFamily
-      : DEFAULT_SETTINGS.fontFamily;
-  return {
-    fontSize: num(parsed.fontSize, DEFAULT_SETTINGS.fontSize, 12, 30),
-    lineHeight: num(parsed.lineHeight, DEFAULT_SETTINGS.lineHeight, 1.2, 2.4),
-    pageMargin: Math.round(num(parsed.pageMargin, DEFAULT_SETTINGS.pageMargin, 8, 48)),
-    paragraphSpacing: num(parsed.paragraphSpacing, DEFAULT_SETTINGS.paragraphSpacing, 0, 3),
-    theme,
-    mode,
-    pageAnimation,
-    fontFamily,
-  };
-}
-
 export function hasCloudCopy(book: BookMeta): boolean {
   return book.cloud === true || (book.cloud === undefined && !!book.hash);
 }
 
-function parseBookMeta(value: unknown): BookMeta | null {
-  if (!value || typeof value !== "object") return null;
-  const row = value as Partial<BookMeta>;
-  if (typeof row.id !== "string" || typeof row.title !== "string") return null;
-  const format: BookFormat = row.format === "epub" ? "epub" : "txt";
-  const cover =
-    row.cover && typeof row.cover.key === "string" && typeof row.cover.mime === "string"
-      ? { key: row.cover.key, mime: row.cover.mime }
-      : undefined;
-  const hash = typeof row.hash === "string" && row.hash ? row.hash : undefined;
-  const contentHash =
-    typeof row.contentHash === "string" && row.contentHash ? row.contentHash : undefined;
-  const sourceHash =
-    typeof row.sourceHash === "string" && row.sourceHash ? row.sourceHash : undefined;
-  const cloud = row.cloud === true || (row.cloud === undefined && !!hash);
-  return {
-    id: row.id,
-    title: row.title,
-    author: typeof row.author === "string" ? row.author : "",
-    format,
-    chapters: numberOr(row.chapters, 0),
-    addedAt: numberOr(row.addedAt, 0),
-    openedAt: numberOr(row.openedAt, 0),
-    percent: Math.min(100, Math.max(0, numberOr(row.percent, 0))),
-    ...(cover ? { cover } : {}),
-    ...(hash ? { hash } : {}),
-    ...(contentHash ? { contentHash } : {}),
-    ...(sourceHash ? { sourceHash } : {}),
-    ...(typeof row.bytes === "number" && Number.isFinite(row.bytes) ? { bytes: row.bytes } : {}),
-    cloud,
-  };
-}
-
 function parseProgressEntry(value: unknown): SyncProgressEntry | null {
-  if (!value || typeof value !== "object") return null;
-  const row = value as Partial<SyncProgressEntry>;
-  if (typeof row.id !== "string" || typeof row.chapter !== "number") return null;
-  return {
-    id: row.id,
-    chapter: Math.max(0, Math.floor(row.chapter)),
-    fraction: Math.min(1, Math.max(0, numberOr(row.fraction, 0))),
-    percent: Math.min(100, Math.max(0, numberOr(row.percent, 0))),
-    updatedAt: numberOr(row.updatedAt, 0),
-  };
+  const progress = parseReadingProgress(value);
+  if (!progress) return null;
+  const id = (value as { id?: unknown }).id;
+  return typeof id === "string" ? { id, ...progress } : null;
 }
 
 export function parseCatalog(text: string | null): SyncCatalog | null {
@@ -456,6 +385,78 @@ function cleanProgress(progress: Record<string, ReadingProgress>): SyncProgressE
   }));
 }
 
+export interface SyncRemoval {
+  path: string;
+  book?: BookMeta;
+}
+
+export interface SyncOperations {
+  droppedLocal: string[];
+  uploadCandidates: BookMeta[];
+  downloadCandidates: BookMeta[];
+  removals: SyncRemoval[];
+}
+
+export function planSyncOperations(
+  local: SyncCatalog,
+  remote: SyncCatalog | null,
+  merged: MergeResult,
+): SyncOperations {
+  const serverCovers = new Set<string>();
+  if (remote) {
+    for (const row of remote.shelf) {
+      if (row.cover) serverCovers.add(row.id);
+    }
+  }
+
+  const mergedIds = new Set(merged.books.map((book) => book.id));
+  const droppedLocal = local.shelf
+    .filter((book) => !mergedIds.has(book.id))
+    .map((book) => book.id);
+
+  const uploadCandidates: BookMeta[] = [];
+  const downloadCandidates: BookMeta[] = [];
+  for (const book of merged.books) {
+    if (!book.cover) continue;
+    if (book.local !== false) {
+      if (!serverCovers.has(book.id)) uploadCandidates.push(book);
+    } else if (serverCovers.has(book.id)) {
+      downloadCandidates.push(book);
+    }
+  }
+
+  const liveIds = new Set(merged.books.map((book) => book.id));
+  const liveHashes = new Set(
+    merged.books
+      .filter((book) => hasCloudCopy(book) && book.hash)
+      .map((book) => book.hash!),
+  );
+  const removals: SyncRemoval[] = [];
+  if (remote) {
+    for (const row of remote.shelf) {
+      if (liveIds.has(row.id)) continue;
+      if (hasCloudCopy(row) && row.hash && !liveHashes.has(row.hash)) {
+        removals.push({ path: davBlobPath(row.hash), book: row });
+      }
+      if (row.cover) removals.push({ path: davCoverPath(row.id), book: row });
+    }
+  }
+
+  return { droppedLocal, uploadCandidates, downloadCandidates, removals };
+}
+
+function catalogOfMerge(merged: MergeResult, updated: number): SyncCatalog {
+  return {
+    version: 1,
+    updated,
+    shelf: merged.books.map(cleanBook),
+    progress: cleanProgress(merged.progress),
+    removed: merged.removed,
+    settings: merged.settings,
+    settingsUpdatedAt: merged.settingsUpdatedAt,
+  };
+}
+
 export interface SyncInput {
   config: SyncConfig;
   books: BookMeta[];
@@ -501,59 +502,27 @@ export async function performSync(input: SyncInput): Promise<SyncOutcome> {
   };
 
   const remote = parseCatalog(await davReadText(config, "catalog.json"));
-  const merged = mergeCatalogs(catalogOf(input), remote);
+  const local = catalogOf(input);
+  const merged = mergeCatalogs(local, remote);
   report.added = merged.added;
   report.places = merged.places;
 
-  const serverCovers = new Set<string>();
-  if (remote) {
-    for (const row of remote.shelf) {
-      if (row.cover) serverCovers.add(row.id);
-    }
-  }
-
-  const droppedLocal: string[] = [];
-  for (const book of input.books) {
-    if (!merged.books.some((row) => row.id === book.id)) droppedLocal.push(book.id);
-  }
-
+  const operations = planSyncOperations(local, remote, merged);
   const uploadCovers: { book: BookMeta; bytes: Uint8Array }[] = [];
+  for (const book of operations.uploadCandidates) {
+    const cover = await readCoverBytes(book.id).catch(() => null);
+    if (cover) uploadCovers.push({ book, bytes: cover.bytes });
+  }
   const downloadCovers: BookMeta[] = [];
-
-  for (const book of merged.books) {
-    if (!book.cover) continue;
-    if (book.local !== false) {
-      if (!serverCovers.has(book.id)) {
-        const cover = await readCoverBytes(book.id).catch(() => null);
-        if (cover) uploadCovers.push({ book, bytes: cover.bytes });
-      }
-    } else if (serverCovers.has(book.id)) {
-      const cached = await loadCover(book.id).catch(() => null);
-      if (!cached) downloadCovers.push(book);
-    }
+  for (const book of operations.downloadCandidates) {
+    const cached = await loadCover(book.id).catch(() => null);
+    if (!cached) downloadCovers.push(book);
   }
 
-  const liveIds = new Set(merged.books.map((book) => book.id));
-  const liveHashes = new Set(
-    merged.books
-      .filter((book) => hasCloudCopy(book) && book.hash)
-      .map((book) => book.hash!),
-  );
-  const removals: { path: string; book?: BookMeta }[] = [];
-  if (remote) {
-    for (const row of remote.shelf) {
-      if (liveIds.has(row.id)) continue;
-      if (hasCloudCopy(row) && row.hash && !liveHashes.has(row.hash)) {
-        removals.push({ path: davBlobPath(row.hash), book: row });
-      }
-      if (row.cover) removals.push({ path: davCoverPath(row.id), book: row });
-    }
-  }
-
-  total = removals.length + uploadCovers.length + downloadCovers.length + 1;
+  total = operations.removals.length + uploadCovers.length + downloadCovers.length + 1;
   input.onProgress?.(done, total);
 
-  for (const item of removals) {
+  for (const item of operations.removals) {
     if (stopped()) break;
     try {
       await davRemove(config, item.path);
@@ -568,7 +537,6 @@ export async function performSync(input: SyncInput): Promise<SyncOutcome> {
     try {
       await davPut(config, davCoverPath(item.book.id), item.bytes);
       report.uploaded += 1;
-      serverCovers.add(item.book.id);
     } catch (error) {
       problem(item.book.title, "上传封面", error);
     }
@@ -590,15 +558,7 @@ export async function performSync(input: SyncInput): Promise<SyncOutcome> {
   report.stopped = stopped();
 
   if (merged.settingsUpdatedAt === 0) merged.settingsUpdatedAt = Date.now();
-  const catalog: SyncCatalog = {
-    version: 1,
-    updated: Date.now(),
-    shelf: merged.books.map(cleanBook),
-    progress: cleanProgress(merged.progress),
-    removed: merged.removed,
-    settings: merged.settings,
-    settingsUpdatedAt: merged.settingsUpdatedAt,
-  };
+  const catalog = catalogOfMerge(merged, Date.now());
   await davPutText(config, "catalog.json", JSON.stringify(catalog, null, 2));
   tick();
 
@@ -609,7 +569,7 @@ export async function performSync(input: SyncInput): Promise<SyncOutcome> {
     settingsUpdatedAt: merged.settingsUpdatedAt,
     removed: merged.removed,
     report,
-    droppedLocal,
+    droppedLocal: operations.droppedLocal,
   };
 }
 

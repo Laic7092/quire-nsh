@@ -60,6 +60,7 @@ import {
   DEFAULT_SHELF_VIEW,
   type BookMeta,
   type BookText,
+  type ChapterPayload,
   type ReaderSettings,
   type ReadingProgress,
   type ShelfView,
@@ -69,7 +70,7 @@ interface ReaderState {
   meta: BookMeta;
   content: BookText;
   initial: ReadingProgress;
-  initialHtml?: string;
+  initialChapter?: ChapterPayload;
 }
 
 type Route =
@@ -308,11 +309,11 @@ function App() {
         percent: 0,
         updatedAt: 0,
       };
-      const initialHtml = await loadChapter(book.id, progress.chapter).catch(() => undefined);
+      const initialChapter = await loadChapter(book.id, progress.chapter).catch(() => undefined);
       const meta = { ...book, local: true, openedAt: Date.now() };
       lastProgress = progress;
       openingReader = true;
-      readerState.set({ meta, content, initial: progress, initialHtml });
+      readerState.set({ meta, content, initial: progress, initialChapter });
       activeNav().push({ name: "reader", id: book.id });
       openingReader = false;
 
@@ -362,13 +363,17 @@ function App() {
     if (state) void saveProgress(state.meta.id, progress);
   }
 
+  async function updateSyncStore(patch: Partial<SyncStore>): Promise<SyncStore> {
+    const next: SyncStore = { ...sync(), ...patch };
+    sync.set(next);
+    await saveSyncStore(next);
+    return next;
+  }
+
   function handleSettings(next: ReaderSettings) {
     settings.set(next);
     void saveSettings(next);
-    const state = sync();
-    const nextStore: SyncStore = { ...state, settingsUpdatedAt: Date.now() };
-    sync.set(nextStore);
-    void saveSyncStore(nextStore);
+    void updateSyncStore({ settingsUpdatedAt: Date.now() });
   }
 
   async function handleDelete(book: BookMeta) {
@@ -378,13 +383,9 @@ function App() {
       const list = books().filter((item) => item.id !== book.id);
       books.set(list);
       await saveLibrary(list);
-      const state = sync();
-      const nextStore: SyncStore = {
-        ...state,
-        removed: { ...state.removed, [book.id]: Date.now() },
-      };
-      sync.set(nextStore);
-      await saveSyncStore(nextStore);
+      await updateSyncStore({
+        removed: { ...sync().removed, [book.id]: Date.now() },
+      });
     } catch (e) {
       reportError(messageOf(e));
     }
@@ -392,17 +393,11 @@ function App() {
   }
 
   function handleSyncConfig(patch: Partial<SyncConfig>) {
-    const state = sync();
-    const nextStore: SyncStore = { ...state, config: { ...state.config, ...patch } };
-    sync.set(nextStore);
-    void saveSyncStore(nextStore);
+    void updateSyncStore({ config: { ...sync().config, ...patch } });
   }
 
   function handleSyncAuto(auto: boolean) {
-    const state = sync();
-    const nextStore: SyncStore = { ...state, auto };
-    sync.set(nextStore);
-    void saveSyncStore(nextStore);
+    void updateSyncStore({ auto });
   }
 
   async function handleBackup(book: BookMeta) {
@@ -419,12 +414,9 @@ function App() {
       const list = books().map((item) => (item.id === next.id ? next : item));
       books.set(list);
       await saveLibrary(list);
-      const state = sync();
       const message = `已把《${next.title}》备份到云端，下次同步会同步给其它设备`;
-      const nextStore: SyncStore = { ...state, lastMessage: message };
-      sync.set(nextStore);
       syncMessage.set(message);
-      await saveSyncStore(nextStore);
+      await updateSyncStore({ lastMessage: message });
     } catch (e) {
       reportError(messageOf(e));
     }
@@ -447,12 +439,9 @@ function App() {
       );
       books.set(list);
       await saveLibrary(list);
-      const state = sync();
       const message = `已释放《${current.title}》的本机内容，云端备份保留`;
-      const nextStore: SyncStore = { ...state, lastMessage: message };
-      sync.set(nextStore);
       syncMessage.set(message);
-      await saveSyncStore(nextStore);
+      await updateSyncStore({ lastMessage: message });
     } catch (e) {
       reportError(messageOf(e));
     }
@@ -562,7 +551,7 @@ function App() {
         meta={state.meta}
         content={state.content}
         initial={state.initial}
-        initialHtml={state.initialHtml}
+        initialChapter={state.initialChapter}
         settings={settings}
         onSettings={handleSettings}
         onProgress={handleProgress}

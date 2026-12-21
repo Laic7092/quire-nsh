@@ -12,10 +12,8 @@ import {
 import {
   ContextMenu,
   MenuItem,
-  Progress,
   type MenuButtonItem,
 } from "nsh/base";
-import { Haptics } from "nsh/mobile";
 import { readFile, unlink } from "fs/promises";
 import checkIcon from "../icons/check.svg";
 import globeIcon from "../icons/globe.svg";
@@ -31,18 +29,12 @@ import { htmlSummary } from "../text";
 import type { BookMeta } from "../types";
 import { BookCover } from "../ui/BookCover";
 import { IconButton } from "../ui/IconButton";
-import { glassSurface, isMobile } from "../ui/surface";
+import { glassSurface } from "../ui/surface";
+import { hapticImpact, hapticResult } from "../ui/haptics";
+import { LoadingBar } from "../ui/Loading";
 import { Page } from "../ui/Page";
 import { TextButton } from "../ui/TextButton";
 import { SourceWebView, type WebPage } from "./SourceWebView";
-
-function hapticImpact() {
-  if (isMobile()) Haptics.impact("light");
-}
-
-function hapticResult(success: boolean) {
-  if (isMobile()) Haptics.notification(success ? "success" : "error");
-}
 
 function chapterMenuItems(): MenuButtonItem[] {
   return [{ id: "copy", label: "复制章节标题", icon: "doc.on.doc" }];
@@ -227,27 +219,13 @@ export function BookDetailPage(props: {
         <View class="gap-3 px-4 pb-3 pt-4">
           <If when={busy() && detail() === null}>
             <View class="items-center gap-3 py-8">
-              <Progress
-                indeterminate
-                accessibilityLabel="正在读取详情"
-                style={{ height: 3, width: 160 }}
-                trackStyle={{ height: 3, borderRadius: 2, backgroundColor: token("muted") }}
-                indicatorClass="w-1/3 animate-pulse"
-                indicatorStyle={{ height: 3, borderRadius: 2, backgroundColor: token("primary") }}
-              />
+              <LoadingBar label="正在读取详情" width={160} />
               <Text class="text-sm text-muted-foreground">正在读取详情…</Text>
             </View>
           </If>
           <If when={busy() && detail() !== null}>
             <View class="flex-row items-center gap-2">
-              <Progress
-                indeterminate
-                accessibilityLabel="正在处理"
-                style={{ height: 3, width: 72 }}
-                trackStyle={{ height: 3, borderRadius: 2, backgroundColor: token("muted") }}
-                indicatorClass="w-1/3 animate-pulse"
-                indicatorStyle={{ height: 3, borderRadius: 2, backgroundColor: token("primary") }}
-              />
+              <LoadingBar label="正在处理" width={72} />
               <Text testID="book-detail-action" class="flex-1 text-sm text-muted-foreground">
                 {actionNote() || "正在处理…"}
               </Text>

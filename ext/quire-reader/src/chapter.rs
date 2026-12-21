@@ -8,62 +8,6 @@ use serde_json::{json, Value};
 use crate::measure::MeasureCoordinator;
 use crate::render::{layout_page_ranges, num, RenderIndex};
 
-pub(super) fn decode_base64(data: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(data.len() * 3 / 4);
-    let mut buf = 0u32;
-    let mut bits = 0u32;
-    for byte in data.bytes() {
-        let value = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' | b'\r' | b'\n' | b' ' => continue,
-            _ => return None,
-        };
-        buf = (buf << 6) | value as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buf >> bits) as u8);
-        }
-    }
-    Some(out)
-}
-
-pub(super) fn unpack_chapter_css(html: &str) -> (String, Vec<String>) {
-    const MARK: &str = "quire-css:";
-    if !html.contains(MARK) {
-        return (html.to_string(), Vec::new());
-    }
-    let mut cleaned = String::with_capacity(html.len());
-    let mut sheets = Vec::new();
-    let mut rest = html;
-    while let Some(start) = rest.find("<!--") {
-        cleaned.push_str(&rest[..start]);
-        let after = &rest[start + 4..];
-        if let Some(trimmed) = after.trim_start().strip_prefix(MARK) {
-            if let Some(end) = trimmed.find("-->") {
-                let data = trimmed[..end].trim();
-                if let Some(bytes) = decode_base64(data) {
-                    if let Ok(css) = String::from_utf8(bytes) {
-                        if !css.is_empty() {
-                            sheets.push(css);
-                        }
-                    }
-                }
-                rest = &trimmed[end + 3..];
-                continue;
-            }
-        }
-        cleaned.push_str("<!--");
-        rest = after;
-    }
-    cleaned.push_str(rest);
-    (cleaned, sheets)
-}
-
 fn escape_html(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -112,9 +56,14 @@ fn extract_inline_styles(html: &str) -> (String, Vec<String>) {
     (out, sheets)
 }
 
-pub(super) fn chapter_html(format: &str, title: &str, raw: &str) -> (String, Vec<String>) {
-    let (html, mut sheets) = unpack_chapter_css(raw);
-    let (html, inline_sheets) = extract_inline_styles(&html);
+pub(super) fn chapter_html(format: &str, title: &str, text: &ChapterText) -> (String, Vec<String>) {
+    let (html, inline_sheets) = extract_inline_styles(&text.html);
+    let mut sheets = Vec::new();
+    if let Some(css) = text.css.as_ref() {
+        if !css.is_empty() {
+            sheets.push(css.clone());
+        }
+    }
     sheets.extend(inline_sheets);
     if format != "txt" {
         return (html, sheets);
@@ -127,12 +76,31 @@ pub(super) fn chapter_html(format: &str, title: &str, raw: &str) -> (String, Vec
     (body, sheets)
 }
 
-pub(super) fn parse_chapter_update(raw: &str) -> Option<(i64, u32, String)> {
+pub(super) fn now_ms() -> f64 {
+    nsh_core::time::unix_ms() as f64
+}
+
+pub(super) fn apply_chapter_json(
+    store: &Rc<RefCell<ChapterStore>>,
+    raw: &str,
+) -> bool {
+    match parse_chapter_update(raw) {
+        Some((seq, chapter, text)) => store.borrow_mut().apply_update(seq, chapter, text),
+        None => false,
+    }
+}
+
+pub(super) fn parse_chapter_update(raw: &str) -> Option<(i64, u32, ChapterText)> {
     let value: Value = serde_json::from_str(raw).ok()?;
     let chapter = value.get("chapter").and_then(Value::as_u64)? as u32;
     let html = value.get("html").and_then(Value::as_str)?.to_string();
+    let css = value
+        .get("css")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
     let seq = value.get("seq").and_then(Value::as_i64).unwrap_or(0);
-    Some((seq, chapter, html))
+    Some((seq, chapter, ChapterText { html, css }))
 }
 
 pub(super) fn chapter_title(chapters: &Value, index: u32) -> String {
@@ -193,9 +161,15 @@ pub(super) fn typography_key(
     )
 }
 
+#[derive(Clone, PartialEq)]
+pub(super) struct ChapterText {
+    pub html: String,
+    pub css: Option<String>,
+}
+
 #[derive(Clone)]
 pub(super) struct LoadedChapter {
-    pub raw: String,
+    pub raw: ChapterText,
     pub layout: Rc<Value>,
     pub index: Rc<RenderIndex>,
     pub pages: Vec<(f64, f64, f64)>,
@@ -205,7 +179,7 @@ pub(super) struct LoadedChapter {
 
 #[derive(Clone)]
 pub(super) struct PendingChapter {
-    pub raw: String,
+    pub raw: ChapterText,
     pub html: String,
     pub options: String,
     pub job_id: u64,
@@ -213,7 +187,7 @@ pub(super) struct PendingChapter {
 }
 
 pub(super) struct ChapterStore {
-    pub texts: HashMap<u32, String>,
+    pub texts: HashMap<u32, ChapterText>,
     pub layouts: HashMap<u32, LoadedChapter>,
     pub pending: HashMap<u32, PendingChapter>,
     pub image_sizes: HashMap<String, (f64, f64)>,
@@ -239,27 +213,25 @@ impl ChapterStore {
         }
     }
 
-    pub fn apply_update(&mut self, seq: i64, chapter: u32, html: String) -> bool {
+    pub fn apply_update(&mut self, seq: i64, chapter: u32, text: ChapterText) -> bool {
         if seq != 0 && seq <= self.last_chapter_seq {
             return false;
         }
         if seq != 0 {
             self.last_chapter_seq = seq;
         }
-        if self.texts.get(&chapter).map(|old| *old == html).unwrap_or(false) {
+        if self.texts.get(&chapter).map(|old| *old == text).unwrap_or(false) {
             return false;
         }
-        self.texts.insert(chapter, html);
+        self.texts.insert(chapter, text);
         let stale_layout = self
             .layouts
             .get(&chapter)
             .map(|loaded| {
-                loaded.raw
-                    != self
-                        .texts
-                        .get(&chapter)
-                        .map(String::as_str)
-                        .unwrap_or("")
+                self.texts
+                    .get(&chapter)
+                    .map(|current| loaded.raw != *current)
+                    .unwrap_or(false)
             })
             .unwrap_or(false);
         if stale_layout {
@@ -348,7 +320,7 @@ pub(super) fn ensure_chapter_loaded(
     let raw = {
         let s = store.borrow();
         match s.texts.get(&chapter) {
-            Some(raw) if !raw.is_empty() => raw.clone(),
+            Some(text) if !text.html.is_empty() => text.clone(),
             _ => return EnsureOutcome::NeedText,
         }
     };
@@ -416,7 +388,7 @@ fn install_layout(
     store: &Rc<RefCell<ChapterStore>>,
     image_rev: Signal<u64>,
     chapter: u32,
-    raw: String,
+    raw: ChapterText,
     html: &str,
     raw_layout: String,
 ) {

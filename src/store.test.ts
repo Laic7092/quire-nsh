@@ -57,13 +57,13 @@ test("stores raw source and applies the chapter pipeline on load", async () => {
   expect(await Storage.getItem("quire.book.split1.ch.0")).toBe(raw);
 
   const first = await loadChapter("split1", 0);
-  expect(first).toContain("<p>一</p>");
-  expect(first).toContain("data:image/png;base64,");
-  expect(first).not.toContain("quire-img:");
-  expect(first).not.toContain("<script");
-  expect(first).not.toContain("<style");
-  expect(first).toContain("quire-css:");
-  const img = first.match(/<img\b[^>]*>/)?.[0] ?? "";
+  expect(first.html).toContain("<p>一</p>");
+  expect(first.html).toContain("data:image/png;base64,");
+  expect(first.html).not.toContain("quire-img:");
+  expect(first.html).not.toContain("<script");
+  expect(first.html).not.toContain("<style");
+  expect(first.css).toBe("p{color:red}");
+  const img = first.html.match(/<img\b[^>]*>/)?.[0] ?? "";
   expect(img).toContain('width="60"');
   expect(img).toContain('height="120"');
   expect(img).toContain('alt=""');
@@ -74,7 +74,7 @@ test("stores raw source and applies the chapter pipeline on load", async () => {
 
   await Storage.removeItem("quire.book.split1.ch.1");
   expect((await loadBook("split1"))?.chapters.length).toBe(2);
-  expect(await loadChapter("split1", 1)).toBe("");
+  expect((await loadChapter("split1", 1)).html).toBe("");
 
   await deleteContent("split1");
   expect(await Storage.getItem("quire.book.split1.meta")).toBeNull();

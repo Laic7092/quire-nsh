@@ -9,7 +9,7 @@ import {
   token,
   View,
 } from "nsh";
-import { Progress, TextView } from "nsh/base";
+import { TextView } from "nsh/base";
 import globeIcon from "../icons/globe.svg";
 import {
   loadRssArticleContent,
@@ -21,14 +21,13 @@ import { loadRssSources } from "../legado/sources";
 import type { RssArticle, RssSourceEntry } from "../legado/types";
 import { messageOf } from "../theme";
 import { EmptyState } from "../ui/EmptyState";
+import { hapticImpact, hapticSelection } from "../ui/haptics";
 import { IconButton } from "../ui/IconButton";
+import { LoadingBar } from "../ui/Loading";
 import { Page } from "../ui/Page";
 import { Sheet } from "../ui/Sheet";
-import {
-  hapticImpact,
-  hapticSelection,
-  RssArticleCard,
-} from "./cards";
+import { RssArticleCard } from "./cards";
+import { ListNote, LoadMoreFooter } from "./ListStatus";
 import { PickerMenu } from "./PickerMenu";
 import { SourceWebView, type WebPage } from "./SourceWebView";
 
@@ -242,50 +241,20 @@ export function RssPage(props: RssPageProps) {
           onLoadMore={loadMoreRss}
           separator={<View class="ml-4 h-px bg-border" />}
           header={
-            <If when={(rssArticles().length > 0 || rssBusy()) && rssNote().length > 0}>
-              <View class="gap-1.5 px-4 pb-2 pt-1">
-                <Text
-                  testID="discover-rss-note"
-                  class="text-xs text-muted-foreground"
-                  style={{ numberOfLines: 1 }}
-                >
-                  {rssNote()}
-                </Text>
-                <If when={rssBusy()}>
-                  <Progress
-                    indeterminate
-                    accessibilityLabel="正在加载"
-                    style={{ height: 3 }}
-                    trackStyle={{ height: 3, borderRadius: 2, backgroundColor: token("muted") }}
-                    indicatorClass="w-1/3 animate-pulse"
-                    indicatorStyle={{ height: 3, borderRadius: 2, backgroundColor: token("primary") }}
-                  />
-                </If>
-              </View>
-            </If>
+            <ListNote
+              testID="discover-rss-note"
+              note={rssNote}
+              busy={rssBusy}
+              hasItems={() => rssArticles().length > 0}
+              loadingLabel="正在加载"
+            />
           }
           footer={
-            <If when={rssArticles().length > 0}>
-              <View class="items-center justify-center py-4">
-                <If
-                  when={rssBusy()}
-                  else={
-                    <Text class="text-xs text-muted-foreground">
-                      {rssNextUrl().length > 0 ? "继续上滑加载更多" : "没有更多了"}
-                    </Text>
-                  }
-                >
-                  <Progress
-                    indeterminate
-                    accessibilityLabel="正在加载更多"
-                    style={{ height: 3, width: 140 }}
-                    trackStyle={{ height: 3, borderRadius: 2, backgroundColor: token("muted") }}
-                    indicatorClass="w-1/3 animate-pulse"
-                    indicatorStyle={{ height: 3, borderRadius: 2, backgroundColor: token("primary") }}
-                  />
-                </If>
-              </View>
-            </If>
+            <LoadMoreFooter
+              visible={() => rssArticles().length > 0}
+              busy={rssBusy}
+              hasMore={() => rssNextUrl().length > 0}
+            />
           }
           empty={
             <EmptyState
@@ -293,14 +262,7 @@ export function RssPage(props: RssPageProps) {
               style={{ paddingVertical: 40 }}
               action={
                 <If when={rssBusy()}>
-                  <Progress
-                    indeterminate
-                    accessibilityLabel="正在加载"
-                    style={{ height: 3, width: 140 }}
-                    trackStyle={{ height: 3, borderRadius: 2, backgroundColor: token("muted") }}
-                    indicatorClass="w-1/3 animate-pulse"
-                    indicatorStyle={{ height: 3, borderRadius: 2, backgroundColor: token("primary") }}
-                  />
+                  <LoadingBar label="正在加载" width={140} />
                 </If>
               }
               note={

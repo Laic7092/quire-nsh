@@ -3,6 +3,7 @@ import {
   mergeCatalogs,
   packBook,
   parseCatalog,
+  planSyncOperations,
   sha256Hex,
   unpackBook,
   type SyncCatalog,
@@ -150,7 +151,30 @@ test("parses a catalog and rejects malformed JSON", () => {
     }),
   );
   expect(parsed?.shelf[0].id).toBe("a");
-  expect(parsed?.settings.fontSize).toBe(30);
+  expect(parsed?.settings.fontSize).toBe(28);
   expect(parsed?.settings.mode).toBe(DEFAULT_SETTINGS.mode);
   expect(parsed?.settingsUpdatedAt).toBe(7);
+});
+
+test("plans local drops, cover moves and remote cleanup", () => {
+  const local = catalog({
+    shelf: [
+      book("local", 100, { cover: { key: "c", mime: "image/png" } }),
+      book("drop", 100, { hash: "h1", cloud: true }),
+    ],
+    removed: { drop: 200, gone: 200 },
+  });
+  const remote = catalog({
+    shelf: [
+      book("cloud", 100, { cover: { key: "c", mime: "image/png" }, hash: "hc", cloud: true }),
+      book("gone", 100, { cover: { key: "c", mime: "image/png" }, hash: "hg", cloud: true }),
+      book("shared", 100, { hash: "h1", cloud: true }),
+    ],
+  });
+  const merged = mergeCatalogs(local, remote);
+  const plan = planSyncOperations(local, remote, merged);
+  expect(plan.droppedLocal).toEqual(["drop"]);
+  expect(plan.uploadCandidates.map((row) => row.id)).toEqual(["local"]);
+  expect(plan.downloadCandidates.map((row) => row.id)).toEqual(["cloud"]);
+  expect(plan.removals.map((row) => row.path)).toEqual(["blob-hg", "cover-gone"]);
 });

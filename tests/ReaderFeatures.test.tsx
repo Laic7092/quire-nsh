@@ -407,6 +407,8 @@ function linkStorage(mode: "scroll" | "paged"): Record<string, string> {
 
 test("long pressing a link opens system link actions", async () => {
   const app = await openReader(linkStorage("scroll"), "链接之书");
+  await app.press("id:reader-surface");
+  expect(app.shows("id:reader-chrome-top")).toBe(false);
 
   await app.press("text:外部链接");
   await app.waitUntil(() => app.openedUrls().includes("https://example.com/doc"));

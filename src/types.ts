@@ -10,6 +10,11 @@ export interface ChapterInfo {
   src?: string;
 }
 
+export interface ChapterPayload {
+  html: string;
+  css?: string;
+}
+
 export interface BookImage {
   key: string;
   mime: string;

@@ -4,6 +4,7 @@ import globeIcon from "./icons/globe.svg";
 import stopIcon from "./icons/stop.svg";
 import syncIcon from "./icons/sync.svg";
 import {
+  syncConfigured,
   syncErrorMessage,
   type SyncConfig,
   type SyncProblem,
@@ -70,9 +71,7 @@ export function SyncPage(props: SyncPageProps) {
     return "还没同步过";
   }
 
-  const canTest = () =>
-    props.store().config.account.trim().length > 0 &&
-    props.store().config.password.length > 0;
+  const canTest = () => syncConfigured(props.store().config);
   const canSync = () => props.supported && canTest();
 
   return (

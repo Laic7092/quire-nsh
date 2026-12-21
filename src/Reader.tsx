@@ -4,46 +4,47 @@ import {
   colorScheme,
   computed,
   effect,
-  Image,
-  Keyboard,
   lifecycle,
-  List,
   openUrl,
-  safeArea,
-  Scroll,
   setColorScheme,
   signal,
-  Text,
   untracked,
   View,
   type Accessor,
 } from "nsh";
-import { Input } from "nsh/base";
 import { Haptics } from "nsh/mobile";
-import arrowBackIcon from "./icons/arrow-back.svg";
-import arrowForwardIcon from "./icons/arrow-forward.svg";
-import bookmarkIcon from "./icons/bookmark.svg";
-import checkIcon from "./icons/check.svg";
-import closeIcon from "./icons/close.svg";
-import backIcon from "./icons/back.svg";
-import plusIcon from "./icons/plus.svg";
-import searchIcon from "./icons/search.svg";
-import settingsIcon from "./icons/settings.svg";
-import tocIcon from "./icons/toc.svg";
 import {
   loadAnnotations,
   newAnnotationId,
   sameHighlightRegion,
   saveAnnotations,
+  selectionAnchorOf,
+  selectionOfAnnotation,
   type BookAnnotation,
   type SelectionInfo,
 } from "./annotations";
-import { IconButton } from "./ui/IconButton";
-import { CenterDialog, FullscreenDialog } from "./ui/Overlay";
 import { Page } from "./ui/Page";
 import { Sheet } from "./ui/Sheet";
-import { glassSurface, glassTintSurface, isMobile } from "./ui/surface";
+import { glassSurface, isMobile } from "./ui/surface";
+import { ReaderBottomChrome, ReaderTopChrome } from "./reader/ReaderChrome";
 import { ReaderSettingsPanel } from "./reader/ReaderSettings";
+import {
+  AnnotationSheet,
+  AnnotationsSheet,
+  ImagePreview,
+  NoteSheet,
+  ReaderNotice,
+  SearchSheet,
+  TocSheet,
+} from "./reader/ReaderPanels";
+import {
+  createHistory,
+  moveHistory,
+  recordHistory as recordHistoryState,
+  updateHistoryPosition,
+  type HistoryEntry,
+  type HistoryState,
+} from "./reader/history";
 import { PagedView, ScrollView } from "quire-reader";
 import {
   clamp,
@@ -55,6 +56,21 @@ import {
   type SearchTarget,
 } from "./reading";
 import { searchBook, type SearchHit, type SearchSnapshot } from "./search";
+import {
+  INITIAL_SEARCH_STATE,
+  clearSearchResults,
+  failSearch,
+  finishSearch,
+  haltSearch,
+  prepareSearch,
+  searchSummaryText,
+  showMoreSearchResults,
+  startSearch,
+  visibleSearchResults as visibleSearchResultsOf,
+  withSearchSnapshot,
+  type ReaderSearchState,
+} from "./reader/searchState";
+import { patchSettings } from "./settings";
 import { loadChapter, loadFontBytes } from "./store";
 import { fontRevision, registerBookFonts } from "./fonts";
 import { recordReading } from "./stats";
@@ -62,34 +78,11 @@ import { PALETTES, resolveReaderTheme } from "./theme";
 import type {
   BookMeta,
   BookText,
+  ChapterPayload,
   ReaderSettings,
   ReadingProgress,
   TocEntry,
 } from "./types";
-
-function snippetParts(hit: SearchHit): { text: string; match: boolean }[] {
-  const parts: { text: string; match: boolean }[] = [];
-  let cursor = 0;
-  for (const range of hit.ranges) {
-    const start = Math.max(cursor, Math.min(hit.snippet.length, range.start));
-    const end = Math.max(start, Math.min(hit.snippet.length, range.end));
-    if (start > cursor) parts.push({ text: hit.snippet.slice(cursor, start), match: false });
-    if (end > start) parts.push({ text: hit.snippet.slice(start, end), match: true });
-    cursor = end;
-  }
-  if (cursor < hit.snippet.length) {
-    parts.push({ text: hit.snippet.slice(cursor), match: false });
-  }
-  return parts;
-}
-
-interface HistoryEntry {
-  chapter: number;
-  fraction: number;
-  target?: SearchTarget;
-  mark?: BookAnnotation;
-  searchHitIndex?: number;
-}
 
 interface JumpOptions {
   searchTarget?: SearchTarget;
@@ -103,7 +96,7 @@ export interface ReaderProps {
   meta: BookMeta;
   content: BookText;
   initial: ReadingProgress;
-  initialHtml?: string;
+  initialChapter?: ChapterPayload;
   settings: Accessor<ReaderSettings>;
   onSettings: (settings: ReaderSettings) => void;
   onProgress: (progress: ReadingProgress) => void;
@@ -118,33 +111,24 @@ export function Reader(props: ReaderProps) {
   const chapter = signal(startChapter);
   const fraction = signal(clamp(props.initial.fraction, 0, 1));
   const jump = signal<JumpRequest>({ chapter: startChapter, fraction: fraction(), seq: 0 });
-  const historyCanBack = signal(false);
-  const historyCanForward = signal(false);
-  let history: HistoryEntry[] = [{ chapter: startChapter, fraction: fraction() }];
-  let historyIndex = 0;
+  const historyState = signal<HistoryState>(createHistory(startChapter, fraction()));
+  const historyCanBack = computed(() => historyState().index > 0);
+  const historyCanForward = computed(
+    () => historyState().index < historyState().entries.length - 1,
+  );
   const pagedTap = signal<{ seq: number; x: number }>({ seq: 0, x: 0 });
   const tocOpen = signal(false);
   const settingsOpen = signal(false);
   const annotations = signal<BookAnnotation[]>([]);
   const selection = signal<SelectionInfo | null>(null);
   const notesOpen = signal(false);
-  const searchOpen = signal(false);
-  const searchQuery = signal("");
-  const searchResults = signal<SearchHit[]>([]);
-  const searching = signal(false);
-  const searchProgress = signal<{ searched: number; total: number } | null>(null);
-  const searchTotal = signal(0);
-  const searchTruncated = signal(false);
-  const searchUnavailable = signal(0);
-  const searchFailed = signal(0);
-  const searchStopped = signal(false);
-  const searchError = signal("");
-  const searchRan = signal(false);
-  const searchDisplayLimit = signal(80);
-  const searchMark = signal<BookAnnotation | null>(null);
-  const searchHitIndex = signal(-1);
+  const search = signal<ReaderSearchState>({ ...INITIAL_SEARCH_STATE });
   let searchToken = 0;
   let searchTimer: number | undefined;
+
+  function updateSearch(patch: Partial<ReaderSearchState>) {
+    search.set({ ...search(), ...patch });
+  }
   const noteOpen = signal(false);
   const noteDraft = signal("");
   const noteTarget = signal<SelectionInfo | null>(null);
@@ -157,18 +141,18 @@ export function Reader(props: ReaderProps) {
   const surfaceWidth = signal(0);
   let tapSuppressedUntil = 0;
 
-  const chapterTexts = new Map<number, string>();
-  if (props.initialHtml !== undefined) chapterTexts.set(startChapter, props.initialHtml);
+  const chapterTexts = new Map<number, ChapterPayload>();
+  if (props.initialChapter !== undefined) chapterTexts.set(startChapter, props.initialChapter);
   const chapterPending = new Set<number>();
-  const chapterUpdate = signal<{ seq: number; chapter: number; html: string }>(
-    props.initialHtml !== undefined
-      ? { seq: 1, chapter: startChapter, html: props.initialHtml }
+  const chapterUpdate = signal<{ seq: number; chapter: number; html: string; css?: string }>(
+    props.initialChapter !== undefined
+      ? { seq: 1, chapter: startChapter, ...props.initialChapter }
       : { seq: 0, chapter: 0, html: "" },
   );
   let chapterSeq = chapterUpdate().seq;
-  function pushChapter(index: number, html: string) {
+  function pushChapter(index: number, payload: ChapterPayload) {
     chapterSeq += 1;
-    chapterUpdate.set({ seq: chapterSeq, chapter: index, html });
+    chapterUpdate.set({ seq: chapterSeq, chapter: index, ...payload });
   }
   const source: ChapterSource = {
     ensure: (index) => {
@@ -180,10 +164,10 @@ export function Reader(props: ReaderProps) {
       if (chapterPending.has(index)) return;
       chapterPending.add(index);
       void loadChapter(props.meta.id, index)
-        .then((html) => {
+        .then((payload) => {
           chapterPending.delete(index);
-          chapterTexts.set(index, html);
-          pushChapter(index, html);
+          chapterTexts.set(index, payload);
+          pushChapter(index, payload);
         })
         .catch(() => chapterPending.delete(index));
     },
@@ -228,36 +212,12 @@ export function Reader(props: ReaderProps) {
     ),
   );
 
-  const visibleSearchResults = computed(() =>
-    searchResults().slice(0, searchDisplayLimit()),
-  );
+  const visibleSearchResults = computed(() => visibleSearchResultsOf(search()));
   const displayAnnotations = computed(() => {
-    const mark = searchMark();
+    const mark = search().mark;
     return mark ? [...annotations(), mark] : annotations();
   });
-  const searchSummary = computed(() => {
-    const query = searchQuery().trim();
-    if (!query) return "";
-    if (searching()) {
-      const progress = searchProgress();
-      let text = progress ? `正在搜索 ${progress.searched}/${progress.total} 章…` : "正在搜索…";
-      if (searchTotal() > 0) text += ` · 已找到 ${searchTotal()} 处`;
-      return text;
-    }
-    if (!searchRan()) return "";
-    if (searchError()) return searchError();
-    const total = searchTotal();
-    if (searchStopped()) {
-      return total > 0 ? `已停止，找到 ${total} 处结果` : "已停止搜索";
-    }
-    let text = total > 0 ? `${total} 处结果` : "没有找到";
-    if (searchTruncated()) {
-      text += `（仅保留前 ${searchResults().length} 条）`;
-    }
-    if (searchUnavailable() > 0) text += ` · ${searchUnavailable()} 章未收录`;
-    if (searchFailed() > 0) text += ` · ${searchFailed()} 章读取失败`;
-    return text;
-  });
+  const searchSummary = computed(() => searchSummaryText(search()));
 
   const chaptersJson = computed(() => JSON.stringify(props.content.chapters));
   const chapterUpdateJson = computed(() => {
@@ -381,33 +341,24 @@ export function Reader(props: ReaderProps) {
       const value = clamp(update.fraction, 0, 1);
       if (Math.abs(value - fraction()) > 0.0005) fraction.set(value);
     }
-    const entry = history[historyIndex];
-    if (entry) {
-      if (update.chapter !== undefined) entry.chapter = chapter();
-      if (update.fraction !== undefined) entry.fraction = fraction();
-    }
+    historyState.set(
+      updateHistoryPosition(historyState(), { chapter: chapter(), fraction: fraction() }),
+    );
     scheduleSave();
   }
 
-  function updateHistoryAvailability() {
-    historyCanBack.set(historyIndex > 0);
-    historyCanForward.set(historyIndex < history.length - 1);
-  }
-
   function recordHistory(targetChapter: number, place: number, options: JumpOptions) {
-    const current = history[historyIndex];
-    if (current) {
-      current.chapter = chapter();
-      current.fraction = fraction();
-    }
     const entry: HistoryEntry = { chapter: targetChapter, fraction: place };
     if (options.searchTarget) entry.target = options.searchTarget;
     if (options.mark) entry.mark = options.mark;
     if (options.searchHitIndex !== undefined) entry.searchHitIndex = options.searchHitIndex;
-    history = history.slice(0, historyIndex + 1);
-    history.push(entry);
-    historyIndex = history.length - 1;
-    updateHistoryAvailability();
+    historyState.set(
+      recordHistoryState(
+        historyState(),
+        { chapter: chapter(), fraction: fraction() },
+        entry,
+      ),
+    );
   }
 
   function jumpTo(index: number, value: number, options: JumpOptions = {}) {
@@ -424,11 +375,9 @@ export function Reader(props: ReaderProps) {
       if (!same) recordHistory(targetChapter, place, options);
     }
     if (searchTarget) {
-      searchMark.set(options.mark ?? null);
-      searchHitIndex.set(options.searchHitIndex ?? -1);
-    } else {
-      if (searchMark()) searchMark.set(null);
-      searchHitIndex.set(-1);
+      updateSearch({ mark: options.mark ?? null, hitIndex: options.searchHitIndex ?? -1 });
+    } else if (search().mark || search().hitIndex !== -1) {
+      updateSearch({ mark: null, hitIndex: -1 });
     }
     const request: JumpRequest = {
       chapter: targetChapter,
@@ -444,22 +393,19 @@ export function Reader(props: ReaderProps) {
   }
 
   function goHistory(delta: number) {
-    const nextIndex = historyIndex + delta;
-    if (nextIndex < 0 || nextIndex >= history.length) return;
-    const current = history[historyIndex];
-    if (current) {
-      current.chapter = chapter();
-      current.fraction = fraction();
-    }
-    historyIndex = nextIndex;
-    const entry = history[historyIndex];
+    const moved = moveHistory(historyState(), delta, {
+      chapter: chapter(),
+      fraction: fraction(),
+    });
+    if (!moved) return;
+    historyState.set(moved.state);
+    const entry = moved.entry;
     jumpTo(entry.chapter, entry.fraction, {
       record: false,
       searchTarget: entry.target,
       mark: entry.mark,
       searchHitIndex: entry.searchHitIndex,
     });
-    updateHistoryAvailability();
     if (isMobile()) Haptics.selection();
   }
 
@@ -536,43 +482,13 @@ export function Reader(props: ReaderProps) {
     void saveAnnotations(props.meta.id, next);
   }
 
-  function selectionAnchor(info: SelectionInfo): {
-    blockId?: string;
-    blockOffset?: number;
-    endBlockId?: string;
-    endBlockOffset?: number;
-  } {
-    if (
-      !info.blockId ||
-      typeof info.blockOffset !== "number" ||
-      !Number.isFinite(info.blockOffset) ||
-      info.blockOffset < 0
-    ) {
-      return {};
-    }
-    const start = { blockId: info.blockId, blockOffset: Math.floor(info.blockOffset) };
-    if (
-      !info.endBlockId ||
-      typeof info.endBlockOffset !== "number" ||
-      !Number.isFinite(info.endBlockOffset) ||
-      info.endBlockOffset <= 0
-    ) {
-      return start;
-    }
-    return {
-      ...start,
-      endBlockId: info.endBlockId,
-      endBlockOffset: Math.floor(info.endBlockOffset),
-    };
-  }
-
   function reportSelection(info: SelectionInfo) {
     if (info.text.trim().length === 0) {
       const current = selection();
       if (!current || current.chapter === info.chapter) selection.set(null);
       return;
     }
-    const anchor = selectionAnchor(info);
+    const anchor = selectionAnchorOf(info);
     const start =
       typeof info.start === "number" && Number.isFinite(info.start) && info.start >= 0
         ? info.start
@@ -606,7 +522,7 @@ export function Reader(props: ReaderProps) {
     const info = selection();
     const text = info?.text.trim() ?? "";
     if (!info || info.chapter !== chapterIndex || text.length === 0) return;
-    const anchor = selectionAnchor(info);
+    const anchor = selectionAnchorOf(info);
     const region = {
       chapter: chapterIndex,
       text,
@@ -649,7 +565,7 @@ export function Reader(props: ReaderProps) {
     const target = noteTarget();
     const note = noteDraft().trim();
     if (!target || note.length === 0) return;
-    const anchor = selectionAnchor(target);
+    const anchor = selectionAnchorOf(target);
     const editing = noteEditing();
     if (editing) {
       storeAnnotations(
@@ -687,6 +603,12 @@ export function Reader(props: ReaderProps) {
     selection.set(null);
   }
 
+  function closeNote() {
+    noteOpen.set(false);
+    noteEditing.set(null);
+    noteTarget.set(null);
+  }
+
   function handleAnnotation(id: string) {
     tapSuppressedUntil = Date.now() + 350;
     const item = annotations().find((entry) => entry.id === id);
@@ -698,17 +620,7 @@ export function Reader(props: ReaderProps) {
   function editAnnotationNote(item: BookAnnotation) {
     activeAnnotation.set(null);
     noteEditing.set(item.id);
-    noteTarget.set({
-      chapter: item.chapter,
-      text: item.text,
-      start: item.start ?? null,
-      ...(item.blockId !== undefined ? { blockId: item.blockId } : {}),
-      ...(item.blockOffset !== undefined ? { blockOffset: item.blockOffset } : {}),
-      ...(item.endBlockId !== undefined ? { endBlockId: item.endBlockId } : {}),
-      ...(item.endBlockOffset !== undefined
-        ? { endBlockOffset: item.endBlockOffset }
-        : {}),
-    });
+    noteTarget.set(selectionOfAnnotation(item));
     noteDraft.set(item.note ?? "");
     noteOpen.set(true);
   }
@@ -722,58 +634,30 @@ export function Reader(props: ReaderProps) {
     activeAnnotation.set(null);
   }
 
-  function applySearchSnapshot(snapshot: SearchSnapshot) {
-    searchResults.set(snapshot.hits);
-    searchTotal.set(snapshot.totalHits);
-    searchTruncated.set(snapshot.truncated);
-    searchUnavailable.set(snapshot.unavailableChapters);
-    searchFailed.set(snapshot.failedChapters);
-    searchProgress.set({
-      searched: snapshot.searchedChapters,
-      total: snapshot.totalChapters,
-    });
-  }
-
   function stopSearchWork(markStopped: boolean) {
-    const wasActive = searching() || searchTimer !== undefined;
+    const wasActive = search().searching || searchTimer !== undefined;
     searchToken += 1;
     if (searchTimer !== undefined) {
       clearTimeout(searchTimer);
       searchTimer = undefined;
     }
-    if (searching()) searching.set(false);
-    searchProgress.set(null);
-    if (markStopped && wasActive) searchStopped.set(true);
+    const halted = haltSearch(search());
+    search.set(markStopped && wasActive ? { ...halted, stopped: true } : halted);
   }
 
   function cancelSearch(clear: boolean) {
     stopSearchWork(true);
-    if (!clear) return;
-    searchResults.set([]);
-    searchTotal.set(0);
-    searchTruncated.set(false);
-    searchUnavailable.set(0);
-    searchFailed.set(0);
-    searchStopped.set(false);
-    searchError.set("");
-    searchRan.set(false);
-    searchDisplayLimit.set(80);
-    searchMark.set(null);
-    searchHitIndex.set(-1);
+    if (clear) search.set(clearSearchResults(search()));
   }
 
   function scheduleSearch() {
-    const query = searchQuery().trim();
+    const query = search().query.trim();
     if (!query) {
       cancelSearch(true);
       return;
     }
     stopSearchWork(false);
-    searchStopped.set(false);
-    searchError.set("");
-    searchRan.set(false);
-    if (searchMark()) searchMark.set(null);
-    searchHitIndex.set(-1);
+    search.set(prepareSearch(search(), search().query));
     searchTimer = setTimeout(() => {
       searchTimer = undefined;
       void runSearch();
@@ -785,31 +669,17 @@ export function Reader(props: ReaderProps) {
       clearTimeout(searchTimer);
       searchTimer = undefined;
     }
-    const query = searchQuery().trim();
+    const query = search().query.trim();
     if (!query) {
       cancelSearch(true);
       return;
     }
     stopSearchWork(false);
     const token = searchToken;
-    searching.set(true);
-    searchRan.set(true);
-    searchStopped.set(false);
-    searchError.set("");
-    searchResults.set([]);
-    searchTotal.set(0);
-    searchTruncated.set(false);
-    searchUnavailable.set(0);
-    searchFailed.set(0);
-    searchProgress.set({ searched: 0, total: chapterCount });
-    searchDisplayLimit.set(80);
-    if (searchMark()) {
-      searchMark.set(null);
-    }
-    searchHitIndex.set(-1);
+    search.set(startSearch(search(), chapterCount));
     const apply = (snapshot: SearchSnapshot) => {
       if (token !== searchToken) return;
-      applySearchSnapshot(snapshot);
+      search.set(withSearchSnapshot(search(), snapshot));
     };
     try {
       await searchBook({
@@ -821,29 +691,21 @@ export function Reader(props: ReaderProps) {
         onUpdate: apply,
       });
     } catch {
-      if (token === searchToken) {
-        searchError.set("搜索失败");
-        searchRan.set(true);
-      }
+      if (token === searchToken) search.set(failSearch(search()));
     } finally {
-      if (token === searchToken) {
-        searching.set(false);
-        searchProgress.set(null);
-      }
+      if (token === searchToken) search.set(finishSearch(search()));
     }
   }
 
   function closeSearch() {
-    searchOpen.set(false);
+    updateSearch({ open: false });
     cancelSearch(false);
   }
 
   function jumpToSearchHit(hit: SearchHit, index?: number) {
-    searchOpen.set(false);
-    cancelSearch(false);
     const resolvedIndex =
       index ??
-      searchResults().findIndex(
+      search().results.findIndex(
         (item) => item.chapter === hit.chapter && item.offset === hit.offset,
       );
     const mark: BookAnnotation = {
@@ -854,8 +716,8 @@ export function Reader(props: ReaderProps) {
       text: hit.matchText,
       createdAt: Date.now(),
     };
-    searchMark.set(mark);
-    searchHitIndex.set(resolvedIndex);
+    updateSearch({ open: false });
+    cancelSearch(false);
     jumpTo(hit.chapter, hit.fraction, {
       searchTarget: {
         blockId: hit.blockId,
@@ -870,9 +732,9 @@ export function Reader(props: ReaderProps) {
   }
 
   function stepSearchHit(delta: number) {
-    const hits = searchResults();
+    const hits = search().results;
     if (hits.length === 0) return;
-    const current = searchHitIndex();
+    const current = search().hitIndex;
     const next =
       current < 0
         ? delta > 0
@@ -883,16 +745,15 @@ export function Reader(props: ReaderProps) {
   }
 
   function clearSearch() {
-    searchOpen.set(false);
-    searchQuery.set("");
-    cancelSearch(true);
+    stopSearchWork(false);
+    search.set({ ...INITIAL_SEARCH_STATE });
   }
 
   function changeSettings(patch: Partial<ReaderSettings>) {
     if (patch.mode && patch.mode !== mode()) {
       jump.set({ chapter: chapter(), fraction: fraction(), seq: jump().seq + 1 });
     }
-    props.onSettings({ ...props.settings(), ...patch });
+    props.onSettings(patchSettings(props.settings(), patch));
   }
 
   return (
@@ -979,255 +840,38 @@ export function Reader(props: ReaderProps) {
         </If>
       </View>
 
-      <If when={chrome()}>
-        <View
-          testID="reader-chrome-top"
-          class="absolute top-0 left-0 right-0 z-20"
-          style={{ paddingTop: safeArea().top + 8, pointerEvents: "box-none" }}
-        >
-          <View
-            class="flex-row items-center justify-between"
-            style={{
-              height: 44,
-              paddingHorizontal: 16,
-              pointerEvents: "box-none",
-            }}
-          >
-            <IconButton
-              icon={backIcon}
-              label="返回书架"
-              color={palette().accent}
-              surface={glassSurface(true, palette())}
-              onPress={handleBack}
-              testID="reader-back"
-            />
-            <View
-              class="flex-row items-center gap-2"
-              style={{ pointerEvents: "box-none" }}
-            >
-              <IconButton
-                icon={searchIcon}
-                label="全文搜索"
-                color={palette().foreground}
-                surface={glassSurface(true, palette())}
-                onPress={() => searchOpen.set(true)}
-                testID="reader-search"
-              />
-              <IconButton
-                icon={bookmarkIcon}
-                label="书签与笔记"
-                color={palette().foreground}
-                surface={glassSurface(true, palette())}
-                onPress={() => notesOpen.set(true)}
-                testID="reader-notes"
-              />
-              <IconButton
-                icon={tocIcon}
-                label="目录"
-                color={palette().foreground}
-                surface={glassSurface(true, palette())}
-                onPress={() => tocOpen.set(true)}
-                testID="reader-toc"
-              />
-              <IconButton
-                icon={settingsIcon}
-                label="阅读设置"
-                color={palette().foreground}
-                surface={glassSurface(true, palette())}
-                onPress={() => settingsOpen.set(true)}
-                testID="reader-settings"
-              />
-            </View>
-          </View>
-          <If when={historyCanBack() || historyCanForward()}>
-            <View class="items-center" style={{ paddingTop: 8, pointerEvents: "box-none" }}>
-              <View
-                testID="reader-history"
-                class="flex-row items-center"
-                style={{
-                  gap: 2,
-                  padding: 4,
-                  borderRadius: 21,
-                  ...glassSurface(false, palette()),
-                }}
-              >
-                <IconButton
-                  icon={arrowBackIcon}
-                  label="后退"
-                  color={palette().foreground}
-                  size={34}
-                  iconSize={16}
-                  surface={{}}
-                  onPress={() => goHistory(-1)}
-                  disabled={!historyCanBack()}
-                  testID="reader-history-back"
-                />
-                <IconButton
-                  icon={arrowForwardIcon}
-                  label="前进"
-                  color={palette().foreground}
-                  size={34}
-                  iconSize={16}
-                  surface={{}}
-                  onPress={() => goHistory(1)}
-                  disabled={!historyCanForward()}
-                  testID="reader-history-forward"
-                />
-              </View>
-            </View>
-          </If>
-          <If when={searchResults().length > 0 && searchQuery().trim().length > 0}>
-            <View class="items-center" style={{ paddingTop: 8, pointerEvents: "box-none" }}>
-              <View
-                testID="search-nav"
-                class="flex-row items-center"
-                style={{
-                  height: 40,
-                  gap: 12,
-                  paddingHorizontal: 14,
-                  borderRadius: 20,
-                  ...glassSurface(false, palette()),
-                }}
-              >
-                <Text
-                  testID="search-nav-count"
-                  class="text-xs"
-                  style={{ color: palette().muted }}
-                >
-                  {searchHitIndex() >= 0
-                    ? `${searchHitIndex() + 1} / ${searchResults().length}`
-                    : `${searchResults().length} 条`}
-                </Text>
-                <Text
-                  testID="search-nav-prev"
-                  role="button"
-                  accessibilityLabel="上一个搜索结果"
-                  onPress={() => stepSearchHit(-1)}
-                  class="text-xs active:opacity-70"
-                  style={{ color: palette().accent }}
-                >
-                  上一个
-                </Text>
-                <Text
-                  testID="search-nav-next"
-                  role="button"
-                  accessibilityLabel="下一个搜索结果"
-                  onPress={() => stepSearchHit(1)}
-                  class="text-xs active:opacity-70"
-                  style={{ color: palette().accent }}
-                >
-                  下一个
-                </Text>
-                <Text
-                  testID="search-nav-close"
-                  role="button"
-                  accessibilityLabel="清除搜索"
-                  onPress={clearSearch}
-                  class="text-xs active:opacity-70"
-                  style={{ color: palette().muted }}
-                >
-                  清除
-                </Text>
-              </View>
-            </View>
-          </If>
-        </View>
-      </If>
+      <ReaderTopChrome
+        visible={chrome}
+        palette={palette}
+        historyCanBack={historyCanBack}
+        historyCanForward={historyCanForward}
+        search={search}
+        onBack={handleBack}
+        onOpenSearch={() => updateSearch({ open: true })}
+        onOpenNotes={() => notesOpen.set(true)}
+        onOpenToc={() => tocOpen.set(true)}
+        onOpenSettings={() => settingsOpen.set(true)}
+        onHistory={goHistory}
+        onStepSearch={stepSearchHit}
+        onClearSearch={clearSearch}
+      />
 
-      <If when={chrome() && mode() === "scroll"}>
-        <View
-          testID="reader-chrome-bottom"
-          class="absolute bottom-0 left-0 right-0 z-10 pb-[env(safe-area-inset-bottom)]"
-        >
-          <View class="items-center px-4" style={{ paddingBottom: 8 }}>
-            <View
-              class="flex-row items-center justify-center gap-2"
-              style={{
-                height: 44,
-                maxWidth: "100%",
-                borderRadius: 22,
-                paddingHorizontal: 16,
-                ...glassSurface(false, palette()),
-              }}
-            >
-              <Text
-                class="text-xs"
-                allowFontScaling={false}
-                style={{ color: palette().muted, flexShrink: 1, numberOfLines: 1 }}
-              >
-                {chapterTitle()}
-              </Text>
-              <Text
-                testID="reader-percent"
-                class="text-xs"
-                allowFontScaling={false}
-                style={{ color: palette().muted }}
-              >
-                {overallPercent()}%
-              </Text>
-            </View>
-          </View>
-        </View>
-      </If>
+      <ReaderBottomChrome
+        visible={() => chrome() && mode() === "scroll"}
+        palette={palette}
+        title={chapterTitle}
+        percent={overallPercent}
+      />
 
-      <Sheet
-        open={tocOpen()}
+      <TocSheet
+        open={tocOpen}
+        toc={props.content.toc}
+        chapter={chapter}
+        palette={palette}
         onOpenChange={(open) => tocOpen.set(open)}
-        title="目录"
-        closeLabel="关闭目录"
-        closeTestID="toc-close"
         onClose={() => tocOpen.set(false)}
-        height="tall"
-        background={palette().bar}
-        foreground={palette().foreground}
-        border={palette().border}
-        overlay={palette().overlay}
-        closeSurface={glassSurface(true, palette())}
-      >
-        <If when={tocOpen()}>
-          <List
-            keyboardDismissMode="interactive"
-            each={props.content.toc}
-            keyExtractor={(_, index) => `${index}`}
-            initialScrollIndex={Math.max(
-              0,
-              props.content.toc.findIndex((entry) => entry.chapter === chapter()),
-            )}
-            class="flex-1"
-            testID="toc-list"
-          >
-            {(item, index) => (
-              <View
-                testID={`toc-item-${index()}`}
-                role="button"
-                accessibilityLabel={`跳转到 ${item().title}`}
-                onPress={() => openTocEntry(item())}
-                class="flex-row items-center gap-3 px-4 py-3.5 active:opacity-70"
-                style={{
-                  borderBottomWidth: 1,
-                  borderColor: palette().border,
-                  backgroundColor:
-                    item().chapter === chapter() ? `${palette().accent}14` : "transparent",
-                }}
-              >
-                <Text class="text-xs" style={{ width: 34, textAlign: "right", color: palette().muted }}>
-                  {item().chapter + 1}
-                </Text>
-                <Text
-                  class="flex-1 text-sm"
-                  style={{
-                    color: item().chapter === chapter() ? palette().accent : palette().foreground,
-                    fontWeight: item().chapter === chapter() ? "600" : "normal",
-                    numberOfLines: 2,
-                  }}
-                >
-                  {item().title}
-                </Text>
-              </View>
-            )}
-          </List>
-        </If>
-      </Sheet>
+        onSelect={openTocEntry}
+      />
 
       <Sheet
         open={settingsOpen()}
@@ -1253,570 +897,90 @@ export function Reader(props: ReaderProps) {
         </If>
       </Sheet>
 
-      <Sheet
-        open={notesOpen()}
+      <AnnotationsSheet
+        open={notesOpen}
+        chapters={props.content.chapters}
+        bookmarks={bookmarks}
+        marks={marks}
+        bookmarkHere={bookmarkHere}
+        palette={palette}
         onOpenChange={(open) => notesOpen.set(open)}
-        title="书签与笔记"
-        closeLabel="关闭书签与笔记"
-        closeTestID="notes-close"
         onClose={() => notesOpen.set(false)}
-        height="tall"
-        background={palette().bar}
-        foreground={palette().foreground}
-        border={palette().border}
-        overlay={palette().overlay}
-        closeSurface={glassSurface(true, palette())}
-      >
-        <If when={notesOpen()}>
-          <Scroll class="flex-1" keyboardDismissMode="interactive">
-            <View testID="notes-sheet" style={{ padding: 16, gap: 12 }}>
-              <View class="flex-row" style={{ justifyContent: "flex-end" }}>
-                <IconButton
-                  testID="bookmark-add"
-                  icon={plusIcon}
-                  label={bookmarkHere() ? "当前页已加书签" : "添加书签"}
-                  color={palette().accentForeground}
-                  onPress={addBookmark}
-                  disabled={bookmarkHere()}
-                  surface={glassTintSurface(palette().accent, true, palette())}
-                />
-              </View>
+        onAddBookmark={addBookmark}
+        onRemove={removeAnnotation}
+        onJump={(index, value) => jumpTo(index, value)}
+      />
 
-              <If when={bookmarks().length > 0}>
-                <Text class="text-xs font-medium" style={{ color: palette().muted }}>
-                  书签
-                </Text>
-                <Each of={bookmarks()} key={(item) => item.id}>
-                  {(item) => (
-                    <View
-                      class="flex-row items-center"
-                      style={{
-                        gap: 8,
-                        paddingVertical: 8,
-                        borderBottomWidth: 1,
-                        borderColor: palette().border,
-                      }}
-                    >
-                      <View
-                        testID={`annotation-${item().id}`}
-                        role="button"
-                        accessibilityLabel="书签"
-                        onPress={() => {
-                          notesOpen.set(false);
-                          jumpTo(item().chapter, item().fraction);
-                        }}
-                        class="flex-1 active:opacity-70"
-                        style={{ gap: 2 }}
-                      >
-                        <Text
-                          class="text-sm"
-                          style={{ color: palette().foreground, numberOfLines: 1 }}
-                        >
-                          {props.content.chapters[item().chapter]?.title ||
-                            `第 ${item().chapter + 1} 章`}
-                        </Text>
-                        <Text class="text-xs" style={{ color: palette().muted }}>
-                          {`${Math.round(item().fraction * 100)}%`}
-                        </Text>
-                      </View>
-                      <IconButton
-                        testID={`annotation-delete-${item().id}`}
-                        icon={closeIcon}
-                        label="删除书签"
-                        color={palette().muted}
-                        onPress={() => removeAnnotation(item().id)}
-                        size={32}
-                      />
-                    </View>
-                  )}
-                </Each>
-              </If>
-
-              <If when={marks().length > 0}>
-                <Text class="text-xs font-medium" style={{ color: palette().muted }}>
-                  高亮与笔记
-                </Text>
-                <Each of={marks()} key={(item) => item.id}>
-                  {(item) => (
-                    <View
-                      class="flex-row"
-                      style={{
-                        gap: 8,
-                        paddingVertical: 8,
-                        borderBottomWidth: 1,
-                        borderColor: palette().border,
-                      }}
-                    >
-                      <View
-                        testID={`annotation-${item().id}`}
-                        role="button"
-                        accessibilityLabel={item().kind === "note" ? "笔记" : "高亮"}
-                        onPress={() => {
-                          notesOpen.set(false);
-                          jumpTo(item().chapter, item().fraction);
-                        }}
-                        class="flex-1 active:opacity-70"
-                        style={{ gap: 3 }}
-                      >
-                        <Text class="text-xs" style={{ color: palette().accent }}>
-                          {item().kind === "note" ? "笔记" : "高亮"}
-                        </Text>
-                        <Text
-                          class="text-sm"
-                          style={{ color: palette().foreground, numberOfLines: 3 }}
-                        >
-                          {item().text}
-                        </Text>
-                        <If when={!!item().note}>
-                          <Text
-                            testID={`annotation-note-${item().id}`}
-                            class="text-xs"
-                            style={{ color: palette().muted, numberOfLines: 3 }}
-                          >
-                            {item().note ?? ""}
-                          </Text>
-                        </If>
-                      </View>
-                      <IconButton
-                        testID={`annotation-delete-${item().id}`}
-                        icon={closeIcon}
-                        label="删除标注"
-                        color={palette().muted}
-                        onPress={() => removeAnnotation(item().id)}
-                        size={32}
-                      />
-                    </View>
-                  )}
-                </Each>
-              </If>
-
-              <If when={bookmarks().length === 0 && marks().length === 0}>
-                <Text class="text-sm" style={{ color: palette().muted }}>
-                  还没有书签或笔记
-                </Text>
-              </If>
-            </View>
-          </Scroll>
-        </If>
-      </Sheet>
-
-      <Sheet
-        open={searchOpen()}
+      <SearchSheet
+        open={() => search().open}
+        search={search}
+        results={visibleSearchResults}
+        summary={searchSummary}
+        palette={palette}
         onOpenChange={(open) => {
-          searchOpen.set(open);
+          updateSearch({ open });
           if (!open) cancelSearch(false);
         }}
-        title="全文搜索"
-        closeLabel="关闭搜索"
-        closeTestID="search-close"
         onClose={closeSearch}
-        height="tall"
-        background={palette().bar}
-        foreground={palette().foreground}
-        border={palette().border}
-        overlay={palette().overlay}
-        closeSurface={glassSurface(true, palette())}
-      >
-        <If when={searchOpen()}>
-          <View testID="search-sheet" style={{ flex: 1 }}>
-          <View style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 8 }} onPress={() => Keyboard.dismiss()}>
-            <View class="flex-row items-center" style={{ gap: 8 }}>
-              <Input
-                testID="search-input"
-                value={searchQuery()}
-                placeholder="输入要查找的文字"
-                onChange={(event) => {
-                  searchQuery.set(event.value);
-                  searchDisplayLimit.set(80);
-                  scheduleSearch();
-                }}
-                onSubmit={() => {
-                  if (searchTimer !== undefined) {
-                    clearTimeout(searchTimer);
-                    searchTimer = undefined;
-                  }
-                  void runSearch();
-                }}
-                class="flex-1 rounded-xl border px-3 py-2 text-sm"
-                style={{
-                  color: palette().foreground,
-                  borderColor: palette().border,
-                  backgroundColor: palette().card,
-                }}
-              />
-              <IconButton
-                testID="search-submit"
-                icon={searchIcon}
-                label={searching() ? "重新搜索" : "搜索"}
-                color={palette().accentForeground}
-                onPress={() => void runSearch()}
-                disabled={searchQuery().trim().length === 0}
-                size={40}
-                surface={glassTintSurface(palette().accent, true, palette())}
-              />
-            </View>
-            <View class="flex-row items-center" style={{ gap: 8 }}>
-              <Text
-                testID="search-summary"
-                class="flex-1 text-xs"
-                style={{ color: palette().muted }}
-              >
-                {searchSummary()}
-              </Text>
-              <If when={searching()}>
-                <Text
-                  testID="search-stop"
-                  role="button"
-                  accessibilityLabel="停止搜索"
-                  onPress={() => cancelSearch(false)}
-                  class="text-xs active:opacity-70"
-                  style={{ color: palette().accent }}
-                >
-                  停止
-                </Text>
-              </If>
-            </View>
-            <If when={searchResults().length > 0}>
-              <View class="flex-row items-center" style={{ gap: 12 }}>
-                <Text
-                  testID="search-position"
-                  class="flex-1 text-xs"
-                  style={{ color: palette().muted }}
-                >
-                  {searchHitIndex() >= 0
-                    ? `${searchHitIndex() + 1} / ${searchResults().length}`
-                    : `${searchResults().length} 条`}
-                </Text>
-                <Text
-                  testID="search-prev"
-                  role="button"
-                  accessibilityLabel="上一个结果"
-                  onPress={() => stepSearchHit(-1)}
-                  class="text-xs active:opacity-70"
-                  style={{ color: palette().accent }}
-                >
-                  上一个
-                </Text>
-                <Text
-                  testID="search-next"
-                  role="button"
-                  accessibilityLabel="下一个结果"
-                  onPress={() => stepSearchHit(1)}
-                  class="text-xs active:opacity-70"
-                  style={{ color: palette().accent }}
-                >
-                  下一个
-                </Text>
-              </View>
-            </If>
-          </View>
-          <Scroll class="flex-1" keyboardDismissMode="interactive">
-            <View testID="search-results" style={{ paddingHorizontal: 16, paddingBottom: 24 }}>
-              <Each
-                of={visibleSearchResults()}
-                key={(hit, index) => `${hit.chapter}:${hit.offset}:${index}`}
-              >
-                {(hit, index) => (
-                  <View
-                    testID={`search-result-${index()}`}
-                    role="button"
-                    accessibilityLabel="搜索结果"
-                    onPress={() => jumpToSearchHit(hit(), index())}
-                    class="active:opacity-70"
-                    style={{
-                      gap: 3,
-                      paddingVertical: 10,
-                      borderBottomWidth: 1,
-                      borderColor: palette().border,
-                    }}
-                  >
-                    <Text class="text-xs" style={{ color: palette().accent, numberOfLines: 1 }}>
-                      {`${hit().chapter + 1} · ${Math.round(hit().fraction * 100)}% · ${
-                        hit().title || `第 ${hit().chapter + 1} 章`
-                      }`}
-                    </Text>
-                    <Text
-                      class="text-sm"
-                      style={{ color: palette().foreground, numberOfLines: 2 }}
-                    >
-                      {snippetParts(hit()).map((part) =>
-                        part.match ? (
-                          <Text
-                            style={{
-                              color: palette().foreground,
-                              fontWeight: "600",
-                              backgroundColor: `${palette().accent}33`,
-                            }}
-                          >
-                            {part.text}
-                          </Text>
-                        ) : (
-                          part.text
-                        ),
-                      )}
-                    </Text>
-                  </View>
-                )}
-              </Each>
-              <If when={visibleSearchResults().length < searchResults().length}>
-                <View
-                  testID="search-more"
-                  role="button"
-                  accessibilityLabel="显示更多结果"
-                  onPress={() => searchDisplayLimit.set(searchDisplayLimit() + 80)}
-                  class="items-center active:opacity-70"
-                  style={{ paddingVertical: 14 }}
-                >
-                  <Text class="text-xs" style={{ color: palette().accent }}>
-                    {`显示更多（还有 ${
-                      searchResults().length - visibleSearchResults().length
-                    } 条）`}
-                  </Text>
-                </View>
-              </If>
-            </View>
-          </Scroll>
-          </View>
-        </If>
-      </Sheet>
+        onQueryChange={(value) => {
+          updateSearch({ query: value, displayLimit: 80 });
+          scheduleSearch();
+        }}
+        onSubmit={() => {
+          if (searchTimer !== undefined) {
+            clearTimeout(searchTimer);
+            searchTimer = undefined;
+          }
+          void runSearch();
+        }}
+        onRun={() => void runSearch()}
+        onStop={() => cancelSearch(false)}
+        onStep={stepSearchHit}
+        onJump={jumpToSearchHit}
+        onShowMore={() => search.set(showMoreSearchResults(search()))}
+      />
 
-      <Sheet
-        open={activeAnnotation() !== null}
+      <AnnotationSheet
+        item={activeAnnotationItem}
+        palette={palette}
         onOpenChange={(open) => {
           if (!open) activeAnnotation.set(null);
         }}
-        title={activeAnnotationItem()?.kind === "note" ? "笔记" : "高亮"}
-        closeLabel="关闭标注"
-        closeTestID="annotation-close"
         onClose={() => activeAnnotation.set(null)}
-        detents={["medium"]}
-        defaultDetent="medium"
-        background={palette().bar}
-        foreground={palette().foreground}
-        border={palette().border}
-        overlay={palette().overlay}
-        closeSurface={glassSurface(true, palette())}
-      >
-        <If when={activeAnnotationItem() !== null}>
-          <View testID="annotation-sheet" style={{ padding: 16, gap: 12 }}>
-            <Text
-              testID="annotation-quote"
-              class="text-sm"
-              style={{ color: palette().foreground, numberOfLines: 5 }}
-            >
-              {activeAnnotationItem()?.text ?? ""}
-            </Text>
-            <If when={!!activeAnnotationItem()?.note}>
-              <Text
-                testID="annotation-detail-note"
-                class="text-sm"
-                style={{ color: palette().muted }}
-              >
-                {activeAnnotationItem()?.note ?? ""}
-              </Text>
-            </If>
-            <View class="flex-row" style={{ gap: 8, justifyContent: "flex-end" }}>
-              <View
-                testID="annotation-copy"
-                role="button"
-                accessibilityLabel="复制文字"
-                onPress={() => {
-                  const item = activeAnnotationItem();
-                  if (item) copyAnnotationText(item);
-                }}
-                class="rounded-lg px-4 py-2 active:opacity-70"
-                style={{ backgroundColor: palette().card }}
-              >
-                <Text class="text-sm" style={{ color: palette().foreground }}>
-                  复制
-                </Text>
-              </View>
-              <View
-                testID="annotation-edit-note"
-                role="button"
-                accessibilityLabel="编辑笔记"
-                onPress={() => {
-                  const item = activeAnnotationItem();
-                  if (item) editAnnotationNote(item);
-                }}
-                class="rounded-lg px-4 py-2 active:opacity-70"
-                style={{ backgroundColor: palette().card }}
-              >
-                <Text class="text-sm" style={{ color: palette().foreground }}>
-                  {activeAnnotationItem()?.note ? "编辑笔记" : "添加笔记"}
-                </Text>
-              </View>
-              <View
-                testID="annotation-delete-detail"
-                role="button"
-                accessibilityLabel="删除标注"
-                onPress={() => {
-                  const item = activeAnnotationItem();
-                  if (!item) return;
-                  removeAnnotation(item.id);
-                  activeAnnotation.set(null);
-                }}
-                class="rounded-lg px-4 py-2 active:opacity-70"
-                style={{ backgroundColor: palette().accent }}
-              >
-                <Text class="text-sm font-medium" style={{ color: palette().accentForeground }}>
-                  删除
-                </Text>
-              </View>
-            </View>
-          </View>
-        </If>
-      </Sheet>
+        onCopy={copyAnnotationText}
+        onEdit={editAnnotationNote}
+        onDelete={(item) => {
+          removeAnnotation(item.id);
+          activeAnnotation.set(null);
+        }}
+      />
 
-      <Sheet
-        open={noteOpen()}
+      <NoteSheet
+        open={noteOpen}
+        target={noteTarget}
+        draft={noteDraft}
+        palette={palette}
         onOpenChange={(open) => {
-          if (!open) {
-            noteOpen.set(false);
-            noteEditing.set(null);
-            noteTarget.set(null);
-          }
+          if (!open) closeNote();
         }}
-        title="笔记"
-        closeLabel="关闭笔记"
-        closeTestID="note-close"
-        onClose={() => {
-          noteOpen.set(false);
-          noteEditing.set(null);
-          noteTarget.set(null);
-        }}
-        detents={["medium", "large"]}
-        background={palette().bar}
-        foreground={palette().foreground}
-        border={palette().border}
-        overlay={palette().overlay}
-        closeSurface={glassSurface(true, palette())}
-      >
-        <If when={noteOpen()}>
-          <View testID="note-sheet" onPress={() => Keyboard.dismiss()}>
-            <View style={{ padding: 16, gap: 12 }}>
-              <If when={noteTarget() !== null}>
-                <Text
-                  class="text-sm"
-                  style={{ color: palette().muted, numberOfLines: 3 }}
-                >
-                  {`“${noteTarget()?.text.trim() ?? ""}”`}
-                </Text>
-              </If>
-              <Input
-                testID="note-input"
-                multiline
-                value={noteDraft()}
-                placeholder="写点笔记…"
-                onChange={(event) => noteDraft.set(event.value)}
-                class="rounded-xl border px-3 py-2 text-sm"
-                style={{
-                  minHeight: 120,
-                  color: palette().foreground,
-                  borderColor: palette().border,
-                  backgroundColor: palette().card,
-                }}
-              />
-              <View class="flex-row justify-end" style={{ gap: 8 }}>
-                <IconButton
-                  testID="note-cancel"
-                  icon={closeIcon}
-                  label="取消"
-                  color={palette().foreground}
-                  onPress={() => {
-                    noteOpen.set(false);
-                    noteEditing.set(null);
-                    noteTarget.set(null);
-                  }}
-                  surface={glassSurface(true, palette())}
-                />
-                <IconButton
-                  testID="note-save"
-                  icon={checkIcon}
-                  label="保存笔记"
-                  color={palette().accentForeground}
-                  onPress={saveNote}
-                  disabled={noteDraft().trim().length === 0}
-                  surface={glassTintSurface(palette().accent, true, palette())}
-                />
-              </View>
-            </View>
-          </View>
-        </If>
-      </Sheet>
+        onClose={closeNote}
+        onDraftChange={(value) => noteDraft.set(value)}
+        onSave={saveNote}
+      />
 
-      <CenterDialog open={linkNotice() !== null} testID="reader-notice">
-        <View class="items-center" style={{ gap: 14 }}>
-          <Text
-            testID="reader-notice-text"
-            class="text-sm"
-            style={{ color: palette().foreground, textAlign: "center" }}
-          >
-            {linkNotice() ?? ""}
-          </Text>
-          <View
-            testID="reader-notice-close"
-            role="button"
-            onPress={() => linkNotice.set(null)}
-            class="rounded-lg px-4 py-2 active:opacity-70"
-            style={{ backgroundColor: palette().accent }}
-          >
-            <Text
-              class="text-sm font-medium"
-              style={{ color: palette().accentForeground }}
-            >
-              知道了
-            </Text>
-          </View>
-        </View>
-      </CenterDialog>
+      <ReaderNotice
+        message={linkNotice}
+        palette={palette}
+        onClose={() => linkNotice.set(null)}
+      />
 
-      <FullscreenDialog
-        open={preview() !== null}
-        onOpenChange={(open) => {
-          if (!open) preview.set(null);
-        }}
-        background="#000000"
-        statusBarHidden
-      >
-        <If when={preview() !== null}>
-          <View
-            class="flex-1 bg-black"
-            onLayout={(event) => viewerHeight.set(event.bounds.size.height)}
-          >
-            <Scroll
-              keyboardDismissMode="interactive"
-              class="flex-1"
-              contentStyle={{ flexGrow: 1, justifyContent: "center" }}
-              maximumZoomScale={4}
-              centerContent
-              bouncesZoom
-              scrollbar={false}
-            >
-              <Image
-                src={preview()?.src ?? ""}
-                style={{
-                  width: "100%",
-                  height: Math.max(1, viewerHeight()),
-                  objectFit: "contain",
-                }}
-              />
-            </Scroll>
-            <View
-              class="absolute top-0 right-0"
-              style={{ paddingTop: safeArea().top + 12, paddingRight: 12 }}
-            >
-              <IconButton
-                icon={closeIcon}
-                label="关闭图片"
-                color="#ffffff"
-                onPress={() => preview.set(null)}
-                surface={glassSurface(true, PALETTES.dark)}
-              />
-            </View>
-          </View>
-        </If>
-      </FullscreenDialog>
+      <ImagePreview
+        image={preview}
+        height={viewerHeight}
+        onHeightChange={(height) => viewerHeight.set(height)}
+        onClose={() => preview.set(null)}
+      />
+
     </View>
     </Page>
   );

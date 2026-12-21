@@ -96,6 +96,7 @@ const BOOK_MENU_POPUP = "min-w-40 rounded-xl border border-border bg-card p-1 sh
 interface DisplayChoice {
   id: string;
   label: string;
+  testID: string;
   patch: Partial<ShelfView>;
 }
 
@@ -104,18 +105,18 @@ const DISPLAY_SECTIONS: { id: "layout" | "sort"; label: string; choices: Display
     id: "layout",
     label: "显示",
     choices: [
-      { id: "layout-grid", label: "网格", patch: { layout: "grid" } },
-      { id: "layout-list", label: "列表", patch: { layout: "list" } },
+      { id: "layout-grid", label: "网格", testID: "shelf-layout-grid", patch: { layout: "grid" } },
+      { id: "layout-list", label: "列表", testID: "shelf-layout-list", patch: { layout: "list" } },
     ],
   },
   {
     id: "sort",
     label: "排序",
     choices: [
-      { id: "sort-recent", label: "最近阅读", patch: { sort: "recent" } },
-      { id: "sort-title", label: "书名", patch: { sort: "title" } },
-      { id: "sort-author", label: "作者名", patch: { sort: "author" } },
-      { id: "sort-manual", label: "手动", patch: { sort: "manual" } },
+      { id: "sort-recent", label: "最近阅读", testID: "shelf-sort-recent", patch: { sort: "recent" } },
+      { id: "sort-title", label: "书名", testID: "shelf-sort-title", patch: { sort: "title" } },
+      { id: "sort-author", label: "作者名", testID: "shelf-sort-author", patch: { sort: "author" } },
+      { id: "sort-manual", label: "手动", testID: "shelf-sort-manual", patch: { sort: "manual" } },
     ],
   },
 ];
@@ -230,48 +231,31 @@ function DisplayMenu(props: { view: Accessor<ShelfView>; onChange: (view: ShelfV
       }
       popupClass="min-w-52 rounded-xl border border-border bg-card p-1 shadow-lg"
     >
-      <Text class="px-3 pb-1 pt-2 text-xs text-muted-foreground">
-        {DISPLAY_SECTIONS[0].label}
-      </Text>
-      <DisplayOption
-        label={DISPLAY_SECTIONS[0].choices[0].label}
-        selected={choiceSelected(props.view(), DISPLAY_SECTIONS[0].choices[0].patch)}
-        testID="shelf-layout-grid"
-        onPress={() => choose(DISPLAY_SECTIONS[0].choices[0].patch)}
-      />
-      <DisplayOption
-        label={DISPLAY_SECTIONS[0].choices[1].label}
-        selected={choiceSelected(props.view(), DISPLAY_SECTIONS[0].choices[1].patch)}
-        testID="shelf-layout-list"
-        onPress={() => choose(DISPLAY_SECTIONS[0].choices[1].patch)}
-      />
-      <Text class="px-3 pb-1 pt-3 text-xs text-muted-foreground">
-        {DISPLAY_SECTIONS[1].label}
-      </Text>
-      <DisplayOption
-        label={DISPLAY_SECTIONS[1].choices[0].label}
-        selected={choiceSelected(props.view(), DISPLAY_SECTIONS[1].choices[0].patch)}
-        testID="shelf-sort-recent"
-        onPress={() => choose(DISPLAY_SECTIONS[1].choices[0].patch)}
-      />
-      <DisplayOption
-        label={DISPLAY_SECTIONS[1].choices[1].label}
-        selected={choiceSelected(props.view(), DISPLAY_SECTIONS[1].choices[1].patch)}
-        testID="shelf-sort-title"
-        onPress={() => choose(DISPLAY_SECTIONS[1].choices[1].patch)}
-      />
-      <DisplayOption
-        label={DISPLAY_SECTIONS[1].choices[2].label}
-        selected={choiceSelected(props.view(), DISPLAY_SECTIONS[1].choices[2].patch)}
-        testID="shelf-sort-author"
-        onPress={() => choose(DISPLAY_SECTIONS[1].choices[2].patch)}
-      />
-      <DisplayOption
-        label={DISPLAY_SECTIONS[1].choices[3].label}
-        selected={choiceSelected(props.view(), DISPLAY_SECTIONS[1].choices[3].patch)}
-        testID="shelf-sort-manual"
-        onPress={() => choose(DISPLAY_SECTIONS[1].choices[3].patch)}
-      />
+      <Each of={DISPLAY_SECTIONS} key={(section) => section.id}>
+        {(section, sectionIndex) => (
+          <>
+            <Text
+              class={
+                sectionIndex() === 0
+                  ? "px-3 pb-1 pt-2 text-xs text-muted-foreground"
+                  : "px-3 pb-1 pt-3 text-xs text-muted-foreground"
+              }
+            >
+              {section().label}
+            </Text>
+            <Each of={section().choices} key={(choice) => choice.id}>
+              {(choice) => (
+                <DisplayOption
+                  label={choice().label}
+                  selected={choiceSelected(props.view(), choice().patch)}
+                  testID={choice().testID}
+                  onPress={() => choose(choice().patch)}
+                />
+              )}
+            </Each>
+          </>
+        )}
+      </Each>
     </Menu>
   );
 }
