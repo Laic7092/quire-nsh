@@ -3,7 +3,8 @@ use crate::chapter::{
 };
 use crate::measure::MeasureCoordinator;
 use crate::render::{
-    anchor_y, block_y, locate_selection, num, render_page_content, PageHandlers, Palette, RenderIndex,
+    anchor_y, block_y, locate_selection, num, render_page_content, trimmed_selection,
+    PageHandlers, Palette, RenderIndex,
 };
 use nsh_core::prelude::*;
 use serde_json::{json, Value};
@@ -41,9 +42,12 @@ pub enum ScrollViewEvent {
         start: f64,
         block_id: SharedString,
         block_offset: f64,
+        end_block_id: SharedString,
+        end_block_offset: f64,
     },
     Highlight { chapter: u32 },
     Note { chapter: u32 },
+    Annotation { id: SharedString },
 }
 
 #[derive(Clone, PartialEq)]
@@ -840,6 +844,9 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                                                 alt: alt.into(),
                                             });
                                         }),
+                                        annotation: Rc::new(move |id| {
+                                            cx.emit(ScrollViewEvent::Annotation { id: id.into() });
+                                        }),
                                     };
                                     let visible = row.index.range(top, bottom);
                                     let children = render_page_content(
@@ -885,16 +892,28 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                                         } else {
                                             Vec::new()
                                         };
-                                        let selected = event.text.trim();
-                                        let start = event.start.map(|value| value as usize);
-                                        let (block_id, block_offset) = match locate_selection(
+                                        let (selected, locate_start) = trimmed_selection(
+                                            event.text.as_str(),
+                                            event.start.map(|value| value as usize),
+                                        );
+                                        let (
+                                            block_id,
+                                            block_offset,
+                                            end_block_id,
+                                            end_block_offset,
+                                        ) = match locate_selection(
                                             &selection_row.layout,
                                             &blocks,
-                                            start,
-                                            selected,
+                                            locate_start,
+                                            &selected,
                                         ) {
-                                            Some((id, offset)) => (id.into(), offset as f64),
-                                            None => ("".into(), -1.0),
+                                            Some(anchor) => (
+                                                anchor.block_id.into(),
+                                                anchor.block_offset as f64,
+                                                anchor.end_block_id.into(),
+                                                anchor.end_block_offset as f64,
+                                            ),
+                                            None => ("".into(), -1.0, "".into(), -1.0),
                                         };
                                         cx.emit(ScrollViewEvent::Selection {
                                             chapter: selection_row.chapter,
@@ -905,6 +924,8 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                                                 .unwrap_or(-1.0),
                                             block_id,
                                             block_offset,
+                                            end_block_id,
+                                            end_block_offset,
                                         });
                                     }
                                 })

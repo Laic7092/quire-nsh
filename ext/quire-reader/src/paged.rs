@@ -4,7 +4,8 @@ use crate::chapter::{
 };
 use crate::measure::MeasureCoordinator;
 use crate::render::{
-    anchor_y, block_y, locate_selection, num, render_page_content, PageHandlers, Palette, RenderIndex,
+    anchor_y, block_y, locate_selection, num, render_page_content, trimmed_selection,
+    PageHandlers, Palette, RenderIndex,
 };
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
@@ -39,9 +40,12 @@ pub enum PagedEvent {
         start: f64,
         block_id: SharedString,
         block_offset: f64,
+        end_block_id: SharedString,
+        end_block_offset: f64,
     },
     Highlight { chapter: u32 },
     Note { chapter: u32 },
+    Annotation { id: SharedString },
     Turn,
     Chrome,
 }
@@ -873,23 +877,38 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                                 .overflow_hidden()
                                 .selectable(true)
                                 .on_text_selection_change(move |event: &TextSelectionEvent| {
-                                    let selected = event.text.trim();
-                                    let start = event.start.map(|value| value as usize);
-                                    let (block_id, block_offset) = match locate_selection(
-                                        &selection_layout,
-                                        &page_blocks,
-                                        start,
-                                        selected,
-                                    ) {
-                                        Some((id, offset)) => (id.into(), offset as f64),
-                                        None => ("".into(), -1.0),
-                                    };
+                                    let (selected, locate_start) = trimmed_selection(
+                                        event.text.as_str(),
+                                        event.start.map(|value| value as usize),
+                                    );
+                                    let (block_id, block_offset, end_block_id, end_block_offset) =
+                                        match locate_selection(
+                                            &selection_layout,
+                                            &page_blocks,
+                                            locate_start,
+                                            &selected,
+                                        ) {
+                                            Some(anchor) => (
+                                                anchor.block_id.into(),
+                                                anchor.block_offset as f64,
+                                                anchor.end_block_id.into(),
+                                                anchor.end_block_offset as f64,
+                                            ),
+                                            None => (
+                                                "".into(),
+                                                -1.0,
+                                                "".into(),
+                                                -1.0,
+                                            ),
+                                        };
                                     cx.emit(PagedEvent::Selection {
                                         chapter: entry.chapter,
                                         text: event.text.clone().into(),
                                         start: event.start.map(|value| value as f64).unwrap_or(-1.0),
                                         block_id,
                                         block_offset,
+                                        end_block_id,
+                                        end_block_offset,
                                     });
                                 })
                                 .selection_menu(vec![
@@ -920,6 +939,9 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                                 }),
                                 image: Rc::new(move |src, alt| {
                                     cx.emit(PagedEvent::Image { src: src.into(), alt: alt.into() });
+                                }),
+                                annotation: Rc::new(move |id| {
+                                    cx.emit(PagedEvent::Annotation { id: id.into() });
                                 }),
                             };
                             let children = render_page_content(

@@ -1,6 +1,7 @@
 import {
   cleanup,
   Clipboard,
+  colorScheme,
   computed,
   effect,
   Image,
@@ -17,8 +18,10 @@ import {
   View,
   type Accessor,
 } from "nsh";
-import { ContextMenu, Input, MenuItem, type MenuButtonItem } from "nsh/base";
+import { Input } from "nsh/base";
 import { Haptics } from "nsh/mobile";
+import arrowBackIcon from "./icons/arrow-back.svg";
+import arrowForwardIcon from "./icons/arrow-forward.svg";
 import bookmarkIcon from "./icons/bookmark.svg";
 import checkIcon from "./icons/check.svg";
 import closeIcon from "./icons/close.svg";
@@ -55,7 +58,7 @@ import { searchBook, type SearchHit, type SearchSnapshot } from "./search";
 import { loadChapter, loadFontBytes } from "./store";
 import { fontRevision, registerBookFonts } from "./fonts";
 import { recordReading } from "./stats";
-import { PALETTES } from "./theme";
+import { PALETTES, resolveReaderTheme } from "./theme";
 import type {
   BookMeta,
   BookText,
@@ -63,13 +66,6 @@ import type {
   ReadingProgress,
   TocEntry,
 } from "./types";
-
-const TOC_MENU_ITEMS: MenuButtonItem[] = [
-  { id: "open", label: "跳转到此章" },
-  { id: "copy", label: "复制章节标题" },
-];
-
-const READER_MENU_POPUP = "min-w-40 rounded-xl border border-border bg-card p-1 shadow-lg";
 
 function snippetParts(hit: SearchHit): { text: string; match: boolean }[] {
   const parts: { text: string; match: boolean }[] = [];
@@ -85,6 +81,22 @@ function snippetParts(hit: SearchHit): { text: string; match: boolean }[] {
     parts.push({ text: hit.snippet.slice(cursor), match: false });
   }
   return parts;
+}
+
+interface HistoryEntry {
+  chapter: number;
+  fraction: number;
+  target?: SearchTarget;
+  mark?: BookAnnotation;
+  searchHitIndex?: number;
+}
+
+interface JumpOptions {
+  searchTarget?: SearchTarget;
+  anchor?: string;
+  record?: boolean;
+  mark?: BookAnnotation;
+  searchHitIndex?: number;
 }
 
 export interface ReaderProps {
@@ -106,6 +118,10 @@ export function Reader(props: ReaderProps) {
   const chapter = signal(startChapter);
   const fraction = signal(clamp(props.initial.fraction, 0, 1));
   const jump = signal<JumpRequest>({ chapter: startChapter, fraction: fraction(), seq: 0 });
+  const historyCanBack = signal(false);
+  const historyCanForward = signal(false);
+  let history: HistoryEntry[] = [{ chapter: startChapter, fraction: fraction() }];
+  let historyIndex = 0;
   const pagedTap = signal<{ seq: number; x: number }>({ seq: 0, x: 0 });
   const tocOpen = signal(false);
   const settingsOpen = signal(false);
@@ -126,11 +142,14 @@ export function Reader(props: ReaderProps) {
   const searchRan = signal(false);
   const searchDisplayLimit = signal(80);
   const searchMark = signal<BookAnnotation | null>(null);
+  const searchHitIndex = signal(-1);
   let searchToken = 0;
   let searchTimer: number | undefined;
   const noteOpen = signal(false);
   const noteDraft = signal("");
   const noteTarget = signal<SelectionInfo | null>(null);
+  const noteEditing = signal<string | null>(null);
+  const activeAnnotation = signal<string | null>(null);
   const preview = signal<{ src: string; alt?: string } | null>(null);
   const viewerHeight = signal(0);
   const linkNotice = signal<string | null>(null);
@@ -177,7 +196,10 @@ export function Reader(props: ReaderProps) {
   });
 
   const mode = computed(() => props.settings().mode);
-  const palette = computed(() => PALETTES[props.settings().theme]);
+  const resolvedTheme = computed(() =>
+    resolveReaderTheme(props.settings().theme, colorScheme()),
+  );
+  const palette = computed(() => PALETTES[resolvedTheme()]);
   const overallPercent = computed(() => {
     const value = ((chapter() + fraction()) / chapterCount) * 100;
     return Math.min(100, Math.max(0, Math.round(value)));
@@ -193,6 +215,10 @@ export function Reader(props: ReaderProps) {
       .filter((item) => item.kind === "highlight" || item.kind === "note")
       .sort((a, b) => a.chapter - b.chapter || a.fraction - b.fraction),
   );
+  const activeAnnotationItem = computed(() => {
+    const id = activeAnnotation();
+    return id ? annotations().find((item) => item.id === id) ?? null : null;
+  });
   const bookmarkHere = computed(() =>
     annotations().some(
       (item) =>
@@ -328,7 +354,9 @@ export function Reader(props: ReaderProps) {
 
   const mobile = isMobile();
   effect(() => {
-    if (mobile) setColorScheme(props.settings().theme === "dark" ? "dark" : "light");
+    if (!mobile) return;
+    const theme = props.settings().theme;
+    setColorScheme(theme === "auto" ? "system" : theme === "dark" ? "dark" : "light");
   });
   cleanup(() => {
     if (mobile) setColorScheme("system");
@@ -353,19 +381,54 @@ export function Reader(props: ReaderProps) {
       const value = clamp(update.fraction, 0, 1);
       if (Math.abs(value - fraction()) > 0.0005) fraction.set(value);
     }
+    const entry = history[historyIndex];
+    if (entry) {
+      if (update.chapter !== undefined) entry.chapter = chapter();
+      if (update.fraction !== undefined) entry.fraction = fraction();
+    }
     scheduleSave();
   }
 
-  function jumpTo(
-    index: number,
-    value: number,
-    searchTarget?: SearchTarget,
-    anchor?: string,
-  ) {
+  function updateHistoryAvailability() {
+    historyCanBack.set(historyIndex > 0);
+    historyCanForward.set(historyIndex < history.length - 1);
+  }
+
+  function recordHistory(targetChapter: number, place: number, options: JumpOptions) {
+    const current = history[historyIndex];
+    if (current) {
+      current.chapter = chapter();
+      current.fraction = fraction();
+    }
+    const entry: HistoryEntry = { chapter: targetChapter, fraction: place };
+    if (options.searchTarget) entry.target = options.searchTarget;
+    if (options.mark) entry.mark = options.mark;
+    if (options.searchHitIndex !== undefined) entry.searchHitIndex = options.searchHitIndex;
+    history = history.slice(0, historyIndex + 1);
+    history.push(entry);
+    historyIndex = history.length - 1;
+    updateHistoryAvailability();
+  }
+
+  function jumpTo(index: number, value: number, options: JumpOptions = {}) {
     const targetChapter = clamp(Math.round(index), 0, chapterCount - 1);
     const place = clamp(value, 0, 1);
-    if (!searchTarget && searchMark()) {
-      searchMark.set(null);
+    const searchTarget = options.searchTarget;
+    const anchor = options.anchor;
+    if (options.record !== false) {
+      const same =
+        targetChapter === chapter() &&
+        Math.abs(place - fraction()) < 0.0005 &&
+        !anchor &&
+        !searchTarget;
+      if (!same) recordHistory(targetChapter, place, options);
+    }
+    if (searchTarget) {
+      searchMark.set(options.mark ?? null);
+      searchHitIndex.set(options.searchHitIndex ?? -1);
+    } else {
+      if (searchMark()) searchMark.set(null);
+      searchHitIndex.set(-1);
     }
     const request: JumpRequest = {
       chapter: targetChapter,
@@ -380,6 +443,26 @@ export function Reader(props: ReaderProps) {
     saveNow(targetChapter, place);
   }
 
+  function goHistory(delta: number) {
+    const nextIndex = historyIndex + delta;
+    if (nextIndex < 0 || nextIndex >= history.length) return;
+    const current = history[historyIndex];
+    if (current) {
+      current.chapter = chapter();
+      current.fraction = fraction();
+    }
+    historyIndex = nextIndex;
+    const entry = history[historyIndex];
+    jumpTo(entry.chapter, entry.fraction, {
+      record: false,
+      searchTarget: entry.target,
+      mark: entry.mark,
+      searchHitIndex: entry.searchHitIndex,
+    });
+    updateHistoryAvailability();
+    if (isMobile()) Haptics.selection();
+  }
+
   function handleBack() {
     saveNow();
     props.onBack();
@@ -391,10 +474,10 @@ export function Reader(props: ReaderProps) {
   ) {
     if (destination) {
       if (destination.chapter === chapter() && destination.anchor) {
-        jumpTo(destination.chapter, fraction(), undefined, destination.anchor);
+        jumpTo(destination.chapter, fraction(), { anchor: destination.anchor });
         return;
       }
-      jumpTo(destination.chapter, 0, undefined, destination.anchor);
+      jumpTo(destination.chapter, 0, { anchor: destination.anchor });
       return;
     }
     const external = externalUrl(url);
@@ -436,19 +519,7 @@ export function Reader(props: ReaderProps) {
   function openTocEntry(entry: TocEntry) {
     if (isMobile()) Haptics.selection();
     tocOpen.set(false);
-    jumpTo(entry.chapter, 0, undefined, entry.anchor);
-  }
-
-  function handleTocAction(id: string, entry: TocEntry) {
-    if (id === "copy") {
-      void Clipboard.writeText(entry.title)
-        .then((status) => {
-          if (status === "failed") linkNotice.set("复制章节标题失败");
-        })
-        .catch(() => linkNotice.set("复制章节标题失败"));
-      return;
-    }
-    openTocEntry(entry);
+    jumpTo(entry.chapter, 0, { anchor: entry.anchor });
   }
 
   function handleTap(x: number) {
@@ -465,18 +536,34 @@ export function Reader(props: ReaderProps) {
     void saveAnnotations(props.meta.id, next);
   }
 
-  function selectionAnchor(
-    info: SelectionInfo,
-  ): { blockId: string; blockOffset: number } | undefined {
-    if (!info.blockId) return undefined;
+  function selectionAnchor(info: SelectionInfo): {
+    blockId?: string;
+    blockOffset?: number;
+    endBlockId?: string;
+    endBlockOffset?: number;
+  } {
     if (
+      !info.blockId ||
       typeof info.blockOffset !== "number" ||
       !Number.isFinite(info.blockOffset) ||
       info.blockOffset < 0
     ) {
-      return undefined;
+      return {};
     }
-    return { blockId: info.blockId, blockOffset: Math.floor(info.blockOffset) };
+    const start = { blockId: info.blockId, blockOffset: Math.floor(info.blockOffset) };
+    if (
+      !info.endBlockId ||
+      typeof info.endBlockOffset !== "number" ||
+      !Number.isFinite(info.endBlockOffset) ||
+      info.endBlockOffset <= 0
+    ) {
+      return start;
+    }
+    return {
+      ...start,
+      endBlockId: info.endBlockId,
+      endBlockOffset: Math.floor(info.endBlockOffset),
+    };
   }
 
   function reportSelection(info: SelectionInfo) {
@@ -494,7 +581,7 @@ export function Reader(props: ReaderProps) {
       chapter: info.chapter,
       text: info.text,
       start,
-      ...(anchor ?? {}),
+      ...anchor,
     });
   }
 
@@ -524,7 +611,7 @@ export function Reader(props: ReaderProps) {
       chapter: chapterIndex,
       text,
       start: info.start,
-      ...(anchor ?? {}),
+      ...anchor,
     };
     const existing = annotations().filter(
       (entry) => entry.kind === "highlight" && sameHighlightRegion(entry, region),
@@ -541,7 +628,7 @@ export function Reader(props: ReaderProps) {
       chapter: chapterIndex,
       fraction: chapterIndex === chapter() ? fraction() : 0,
       start: info.start,
-      ...(anchor ?? {}),
+      ...anchor,
       text,
       createdAt: Date.now(),
     };
@@ -552,6 +639,7 @@ export function Reader(props: ReaderProps) {
   function startNote(chapterIndex: number) {
     const info = selection();
     if (!info || info.chapter !== chapterIndex || info.text.trim().length === 0) return;
+    noteEditing.set(null);
     noteTarget.set(info);
     noteDraft.set("");
     noteOpen.set(true);
@@ -562,22 +650,76 @@ export function Reader(props: ReaderProps) {
     const note = noteDraft().trim();
     if (!target || note.length === 0) return;
     const anchor = selectionAnchor(target);
-    const item: BookAnnotation = {
-      id: newAnnotationId(),
-      kind: "note",
-      chapter: target.chapter,
-      fraction: target.chapter === chapter() ? fraction() : 0,
-      start: target.start,
-      ...(anchor ?? {}),
-      text: target.text.trim(),
-      note,
-      createdAt: Date.now(),
-    };
-    storeAnnotations([...annotations(), item]);
+    const editing = noteEditing();
+    if (editing) {
+      storeAnnotations(
+        annotations().map((entry) =>
+          entry.id === editing
+            ? {
+                ...entry,
+                kind: "note",
+                start: target.start,
+                ...anchor,
+                text: target.text.trim(),
+                note,
+              }
+            : entry,
+        ),
+      );
+    } else {
+      const item: BookAnnotation = {
+        id: newAnnotationId(),
+        kind: "note",
+        chapter: target.chapter,
+        fraction: target.chapter === chapter() ? fraction() : 0,
+        start: target.start,
+        ...anchor,
+        text: target.text.trim(),
+        note,
+        createdAt: Date.now(),
+      };
+      storeAnnotations([...annotations(), item]);
+    }
     noteOpen.set(false);
+    noteEditing.set(null);
     noteTarget.set(null);
     noteDraft.set("");
     selection.set(null);
+  }
+
+  function handleAnnotation(id: string) {
+    tapSuppressedUntil = Date.now() + 350;
+    const item = annotations().find((entry) => entry.id === id);
+    if (!item) return;
+    if (isMobile()) Haptics.selection();
+    activeAnnotation.set(id);
+  }
+
+  function editAnnotationNote(item: BookAnnotation) {
+    activeAnnotation.set(null);
+    noteEditing.set(item.id);
+    noteTarget.set({
+      chapter: item.chapter,
+      text: item.text,
+      start: item.start ?? null,
+      ...(item.blockId !== undefined ? { blockId: item.blockId } : {}),
+      ...(item.blockOffset !== undefined ? { blockOffset: item.blockOffset } : {}),
+      ...(item.endBlockId !== undefined ? { endBlockId: item.endBlockId } : {}),
+      ...(item.endBlockOffset !== undefined
+        ? { endBlockOffset: item.endBlockOffset }
+        : {}),
+    });
+    noteDraft.set(item.note ?? "");
+    noteOpen.set(true);
+  }
+
+  function copyAnnotationText(item: BookAnnotation) {
+    void Clipboard.writeText(item.text)
+      .then((status) => {
+        if (status === "failed") linkNotice.set("复制文字失败");
+      })
+      .catch(() => linkNotice.set("复制文字失败"));
+    activeAnnotation.set(null);
   }
 
   function applySearchSnapshot(snapshot: SearchSnapshot) {
@@ -616,6 +758,8 @@ export function Reader(props: ReaderProps) {
     searchError.set("");
     searchRan.set(false);
     searchDisplayLimit.set(80);
+    searchMark.set(null);
+    searchHitIndex.set(-1);
   }
 
   function scheduleSearch() {
@@ -628,6 +772,8 @@ export function Reader(props: ReaderProps) {
     searchStopped.set(false);
     searchError.set("");
     searchRan.set(false);
+    if (searchMark()) searchMark.set(null);
+    searchHitIndex.set(-1);
     searchTimer = setTimeout(() => {
       searchTimer = undefined;
       void runSearch();
@@ -660,6 +806,7 @@ export function Reader(props: ReaderProps) {
     if (searchMark()) {
       searchMark.set(null);
     }
+    searchHitIndex.set(-1);
     const apply = (snapshot: SearchSnapshot) => {
       if (token !== searchToken) return;
       applySearchSnapshot(snapshot);
@@ -691,24 +838,54 @@ export function Reader(props: ReaderProps) {
     cancelSearch(false);
   }
 
-  function jumpToSearchHit(hit: SearchHit) {
+  function jumpToSearchHit(hit: SearchHit, index?: number) {
     searchOpen.set(false);
     cancelSearch(false);
-    searchMark.set({
+    const resolvedIndex =
+      index ??
+      searchResults().findIndex(
+        (item) => item.chapter === hit.chapter && item.offset === hit.offset,
+      );
+    const mark: BookAnnotation = {
       id: "__search-mark",
       kind: "highlight",
       chapter: hit.chapter,
       fraction: hit.fraction,
       text: hit.matchText,
       createdAt: Date.now(),
-    });
+    };
+    searchMark.set(mark);
+    searchHitIndex.set(resolvedIndex);
     jumpTo(hit.chapter, hit.fraction, {
-      blockId: hit.blockId,
-      blockOffset: hit.blockOffset,
-      offset: hit.offset,
-      length: hit.length,
-      text: hit.matchText,
+      searchTarget: {
+        blockId: hit.blockId,
+        blockOffset: hit.blockOffset,
+        offset: hit.offset,
+        length: hit.length,
+        text: hit.matchText,
+      },
+      mark,
+      searchHitIndex: resolvedIndex,
     });
+  }
+
+  function stepSearchHit(delta: number) {
+    const hits = searchResults();
+    if (hits.length === 0) return;
+    const current = searchHitIndex();
+    const next =
+      current < 0
+        ? delta > 0
+          ? 0
+          : hits.length - 1
+        : (current + delta + hits.length) % hits.length;
+    jumpToSearchHit(hits[next], next);
+  }
+
+  function clearSearch() {
+    searchOpen.set(false);
+    searchQuery.set("");
+    cancelSearch(true);
   }
 
   function changeSettings(patch: Partial<ReaderSettings>) {
@@ -728,7 +905,7 @@ export function Reader(props: ReaderProps) {
         props.onDismiss();
       }}
       statusBar={{
-        foreground: props.settings().theme === "dark" ? "light" : "dark",
+        foreground: resolvedTheme() === "dark" ? "light" : "dark",
         hidden: !chrome(),
         animated: true,
       }}
@@ -771,6 +948,7 @@ export function Reader(props: ReaderProps) {
               onSelection={(info) => reportSelection(info)}
               onHighlight={({ chapter: index }) => addHighlight(index)}
               onNote={({ chapter: index }) => startNote(index)}
+              onAnnotation={({ id }) => handleAnnotation(id)}
               onTurn={() => {
                 chrome.set(false);
                 statPages += 1;
@@ -796,6 +974,7 @@ export function Reader(props: ReaderProps) {
             onSelection={(info) => reportSelection(info)}
             onHighlight={({ chapter: index }) => addHighlight(index)}
             onNote={({ chapter: index }) => startNote(index)}
+            onAnnotation={({ id }) => handleAnnotation(id)}
           />
         </If>
       </View>
@@ -860,6 +1039,98 @@ export function Reader(props: ReaderProps) {
               />
             </View>
           </View>
+          <If when={historyCanBack() || historyCanForward()}>
+            <View class="items-center" style={{ paddingTop: 8, pointerEvents: "box-none" }}>
+              <View
+                testID="reader-history"
+                class="flex-row items-center"
+                style={{
+                  gap: 2,
+                  padding: 4,
+                  borderRadius: 21,
+                  ...glassSurface(false, palette()),
+                }}
+              >
+                <IconButton
+                  icon={arrowBackIcon}
+                  label="后退"
+                  color={palette().foreground}
+                  size={34}
+                  iconSize={16}
+                  surface={{}}
+                  onPress={() => goHistory(-1)}
+                  disabled={!historyCanBack()}
+                  testID="reader-history-back"
+                />
+                <IconButton
+                  icon={arrowForwardIcon}
+                  label="前进"
+                  color={palette().foreground}
+                  size={34}
+                  iconSize={16}
+                  surface={{}}
+                  onPress={() => goHistory(1)}
+                  disabled={!historyCanForward()}
+                  testID="reader-history-forward"
+                />
+              </View>
+            </View>
+          </If>
+          <If when={searchResults().length > 0 && searchQuery().trim().length > 0}>
+            <View class="items-center" style={{ paddingTop: 8, pointerEvents: "box-none" }}>
+              <View
+                testID="search-nav"
+                class="flex-row items-center"
+                style={{
+                  height: 40,
+                  gap: 12,
+                  paddingHorizontal: 14,
+                  borderRadius: 20,
+                  ...glassSurface(false, palette()),
+                }}
+              >
+                <Text
+                  testID="search-nav-count"
+                  class="text-xs"
+                  style={{ color: palette().muted }}
+                >
+                  {searchHitIndex() >= 0
+                    ? `${searchHitIndex() + 1} / ${searchResults().length}`
+                    : `${searchResults().length} 条`}
+                </Text>
+                <Text
+                  testID="search-nav-prev"
+                  role="button"
+                  accessibilityLabel="上一个搜索结果"
+                  onPress={() => stepSearchHit(-1)}
+                  class="text-xs active:opacity-70"
+                  style={{ color: palette().accent }}
+                >
+                  上一个
+                </Text>
+                <Text
+                  testID="search-nav-next"
+                  role="button"
+                  accessibilityLabel="下一个搜索结果"
+                  onPress={() => stepSearchHit(1)}
+                  class="text-xs active:opacity-70"
+                  style={{ color: palette().accent }}
+                >
+                  下一个
+                </Text>
+                <Text
+                  testID="search-nav-close"
+                  role="button"
+                  accessibilityLabel="清除搜索"
+                  onPress={clearSearch}
+                  class="text-xs active:opacity-70"
+                  style={{ color: palette().muted }}
+                >
+                  清除
+                </Text>
+              </View>
+            </View>
+          </If>
         </View>
       </If>
 
@@ -926,59 +1197,33 @@ export function Reader(props: ReaderProps) {
             testID="toc-list"
           >
             {(item, index) => (
-              <ContextMenu
-                items={TOC_MENU_ITEMS}
-                onSelect={(event) => handleTocAction(event.id, item())}
-                popupClass={READER_MENU_POPUP}
-                trigger={
-                  <View
-                    testID={`toc-item-${index()}`}
-                    role="button"
-                    accessibilityLabel={`跳转到 ${item().title}`}
-                    onPress={() => openTocEntry(item())}
-                    class="flex-row items-center gap-3 px-4 py-3.5 active:opacity-70"
-                    style={{
-                      borderBottomWidth: 1,
-                      borderColor: palette().border,
-                      backgroundColor:
-                        item().chapter === chapter() ? `${palette().accent}14` : "transparent",
-                    }}
-                  >
-                    <Text class="text-xs" style={{ width: 34, textAlign: "right", color: palette().muted }}>
-                      {item().chapter + 1}
-                    </Text>
-                    <Text
-                      class="flex-1 text-sm"
-                      style={{
-                        color: item().chapter === chapter() ? palette().accent : palette().foreground,
-                        fontWeight: item().chapter === chapter() ? "600" : "normal",
-                        numberOfLines: 2,
-                      }}
-                    >
-                      {item().title}
-                    </Text>
-                  </View>
-                }
+              <View
+                testID={`toc-item-${index()}`}
+                role="button"
+                accessibilityLabel={`跳转到 ${item().title}`}
+                onPress={() => openTocEntry(item())}
+                class="flex-row items-center gap-3 px-4 py-3.5 active:opacity-70"
+                style={{
+                  borderBottomWidth: 1,
+                  borderColor: palette().border,
+                  backgroundColor:
+                    item().chapter === chapter() ? `${palette().accent}14` : "transparent",
+                }}
               >
-                <MenuItem
-                  testID="toc-menu-open"
-                  onSelect={() => handleTocAction("open", item())}
-                  class="rounded-lg px-3 py-2 active:bg-muted"
+                <Text class="text-xs" style={{ width: 34, textAlign: "right", color: palette().muted }}>
+                  {item().chapter + 1}
+                </Text>
+                <Text
+                  class="flex-1 text-sm"
+                  style={{
+                    color: item().chapter === chapter() ? palette().accent : palette().foreground,
+                    fontWeight: item().chapter === chapter() ? "600" : "normal",
+                    numberOfLines: 2,
+                  }}
                 >
-                  <Text class="text-sm" style={{ color: palette().foreground }}>
-                    跳转到此章
-                  </Text>
-                </MenuItem>
-                <MenuItem
-                  testID="toc-menu-copy"
-                  onSelect={() => handleTocAction("copy", item())}
-                  class="rounded-lg px-3 py-2 active:bg-muted"
-                >
-                  <Text class="text-sm" style={{ color: palette().foreground }}>
-                    复制章节标题
-                  </Text>
-                </MenuItem>
-              </ContextMenu>
+                  {item().title}
+                </Text>
+              </View>
             )}
           </List>
         </If>
@@ -1231,6 +1476,39 @@ export function Reader(props: ReaderProps) {
                 </Text>
               </If>
             </View>
+            <If when={searchResults().length > 0}>
+              <View class="flex-row items-center" style={{ gap: 12 }}>
+                <Text
+                  testID="search-position"
+                  class="flex-1 text-xs"
+                  style={{ color: palette().muted }}
+                >
+                  {searchHitIndex() >= 0
+                    ? `${searchHitIndex() + 1} / ${searchResults().length}`
+                    : `${searchResults().length} 条`}
+                </Text>
+                <Text
+                  testID="search-prev"
+                  role="button"
+                  accessibilityLabel="上一个结果"
+                  onPress={() => stepSearchHit(-1)}
+                  class="text-xs active:opacity-70"
+                  style={{ color: palette().accent }}
+                >
+                  上一个
+                </Text>
+                <Text
+                  testID="search-next"
+                  role="button"
+                  accessibilityLabel="下一个结果"
+                  onPress={() => stepSearchHit(1)}
+                  class="text-xs active:opacity-70"
+                  style={{ color: palette().accent }}
+                >
+                  下一个
+                </Text>
+              </View>
+            </If>
           </View>
           <Scroll class="flex-1" keyboardDismissMode="interactive">
             <View testID="search-results" style={{ paddingHorizontal: 16, paddingBottom: 24 }}>
@@ -1243,7 +1521,7 @@ export function Reader(props: ReaderProps) {
                     testID={`search-result-${index()}`}
                     role="button"
                     accessibilityLabel="搜索结果"
-                    onPress={() => jumpToSearchHit(hit())}
+                    onPress={() => jumpToSearchHit(hit(), index())}
                     class="active:opacity-70"
                     style={{
                       gap: 3,
@@ -1303,10 +1581,99 @@ export function Reader(props: ReaderProps) {
       </Sheet>
 
       <Sheet
+        open={activeAnnotation() !== null}
+        onOpenChange={(open) => {
+          if (!open) activeAnnotation.set(null);
+        }}
+        title={activeAnnotationItem()?.kind === "note" ? "笔记" : "高亮"}
+        closeLabel="关闭标注"
+        closeTestID="annotation-close"
+        onClose={() => activeAnnotation.set(null)}
+        detents={["medium"]}
+        defaultDetent="medium"
+        background={palette().bar}
+        foreground={palette().foreground}
+        border={palette().border}
+        overlay={palette().overlay}
+        closeSurface={glassSurface(true, palette())}
+      >
+        <If when={activeAnnotationItem() !== null}>
+          <View testID="annotation-sheet" style={{ padding: 16, gap: 12 }}>
+            <Text
+              testID="annotation-quote"
+              class="text-sm"
+              style={{ color: palette().foreground, numberOfLines: 5 }}
+            >
+              {activeAnnotationItem()?.text ?? ""}
+            </Text>
+            <If when={!!activeAnnotationItem()?.note}>
+              <Text
+                testID="annotation-detail-note"
+                class="text-sm"
+                style={{ color: palette().muted }}
+              >
+                {activeAnnotationItem()?.note ?? ""}
+              </Text>
+            </If>
+            <View class="flex-row" style={{ gap: 8, justifyContent: "flex-end" }}>
+              <View
+                testID="annotation-copy"
+                role="button"
+                accessibilityLabel="复制文字"
+                onPress={() => {
+                  const item = activeAnnotationItem();
+                  if (item) copyAnnotationText(item);
+                }}
+                class="rounded-lg px-4 py-2 active:opacity-70"
+                style={{ backgroundColor: palette().card }}
+              >
+                <Text class="text-sm" style={{ color: palette().foreground }}>
+                  复制
+                </Text>
+              </View>
+              <View
+                testID="annotation-edit-note"
+                role="button"
+                accessibilityLabel="编辑笔记"
+                onPress={() => {
+                  const item = activeAnnotationItem();
+                  if (item) editAnnotationNote(item);
+                }}
+                class="rounded-lg px-4 py-2 active:opacity-70"
+                style={{ backgroundColor: palette().card }}
+              >
+                <Text class="text-sm" style={{ color: palette().foreground }}>
+                  {activeAnnotationItem()?.note ? "编辑笔记" : "添加笔记"}
+                </Text>
+              </View>
+              <View
+                testID="annotation-delete-detail"
+                role="button"
+                accessibilityLabel="删除标注"
+                onPress={() => {
+                  const item = activeAnnotationItem();
+                  if (!item) return;
+                  removeAnnotation(item.id);
+                  activeAnnotation.set(null);
+                }}
+                class="rounded-lg px-4 py-2 active:opacity-70"
+                style={{ backgroundColor: palette().accent }}
+              >
+                <Text class="text-sm font-medium" style={{ color: palette().accentForeground }}>
+                  删除
+                </Text>
+              </View>
+            </View>
+          </View>
+        </If>
+      </Sheet>
+
+      <Sheet
         open={noteOpen()}
         onOpenChange={(open) => {
           if (!open) {
             noteOpen.set(false);
+            noteEditing.set(null);
             noteTarget.set(null);
           }
         }}
@@ -1315,6 +1682,7 @@ export function Reader(props: ReaderProps) {
         closeTestID="note-close"
         onClose={() => {
           noteOpen.set(false);
+          noteEditing.set(null);
           noteTarget.set(null);
         }}
         detents={["medium", "large"]}
@@ -1357,6 +1725,7 @@ export function Reader(props: ReaderProps) {
                   color={palette().foreground}
                   onPress={() => {
                     noteOpen.set(false);
+                    noteEditing.set(null);
                     noteTarget.set(null);
                   }}
                   surface={glassSurface(true, palette())}

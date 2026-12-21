@@ -155,3 +155,24 @@ test("finds a hit inside the second paragraph and keeps its block offset", async
   expect(hit?.snippet).toContain("目标文字");
   await deleteContent("search3");
 });
+
+test("keeps the first 100 hits by default and reports truncation", async () => {
+  const chapters = [
+    {
+      title: "一",
+      html: `<p>${Array.from({ length: 120 }, () => "关键词").join(" ")}</p>`,
+    },
+  ];
+  const content = book("search4", chapters);
+  await saveBook("search4", content);
+  const result = await searchBook({
+    bookId: "search4",
+    format: "epub",
+    chapters: content.chapters,
+    query: "关键词",
+  });
+  expect(result.totalHits).toBe(120);
+  expect(result.hits).toHaveLength(100);
+  expect(result.truncated).toBe(true);
+  await deleteContent("search4");
+});

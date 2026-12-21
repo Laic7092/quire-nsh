@@ -364,7 +364,7 @@ function makeSnapshot(
 
 export async function searchBook(options: SearchBookOptions): Promise<SearchSnapshot> {
   const terms = normalizeTerms(options.query);
-  const limit = Math.max(1, options.limit ?? 500);
+  const limit = Math.max(1, options.limit ?? 100);
   const totalChapters = options.chapters.length;
   const hits: SearchHit[] = [];
   let totalHits = 0;

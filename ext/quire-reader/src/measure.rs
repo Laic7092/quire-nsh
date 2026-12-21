@@ -423,8 +423,8 @@ impl MeasureCoordinator {
                     &handlers,
                     0,
                     &palette,
-                    None,
                     &[],
+                    None,
                 );
                 let lines_coord = coordinator.clone();
                 let height_coord = coordinator.clone();

@@ -1,4 +1,4 @@
-import { effect, Picker, signal, Text, token, View, type Accessor } from "nsh";
+import { effect, Picker, signal, Text, token, untracked, View, type Accessor } from "nsh";
 import checkIcon from "./icons/check.svg";
 import { loadCover, type BookMetadataEdit } from "./store";
 import { messageOf } from "./theme";
@@ -29,13 +29,15 @@ export function BookEditSheet(props: {
     const book = props.book();
     const seq = ++loadSeq;
     if (!book) return;
-    title.set(book.title);
-    author.set(book.author);
-    preview.set(null);
-    originalUrl.set(null);
-    newCover.set(null);
-    coverRemoved.set(false);
-    note.set("");
+    untracked(() => {
+      title.set(book.title);
+      author.set(book.author);
+      preview.set(null);
+      originalUrl.set(null);
+      newCover.set(null);
+      coverRemoved.set(false);
+      note.set("");
+    });
     void loadCover(book.id)
       .then((url) => {
         if (seq !== loadSeq) return;

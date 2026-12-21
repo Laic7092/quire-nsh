@@ -1,4 +1,4 @@
-import { colorScheme, Storage } from "nsh";
+import { Storage } from "nsh";
 import { exists, mkdir, readFile, readdir, rmdir, unlink, writeFile } from "fs/promises";
 import { QuireEpub } from "quire-epub";
 import { parseEpub } from "./epub";
@@ -765,12 +765,15 @@ export async function saveShelfView(view: ShelfView): Promise<void> {
 export async function loadSettings(): Promise<ReaderSettings> {
   const raw = await Storage.getItem(SETTINGS_KEY);
   if (!raw) {
-    return { ...DEFAULT_SETTINGS, theme: colorScheme() === "dark" ? "dark" : "light" };
+    return { ...DEFAULT_SETTINGS };
   }
   try {
     const parsed = JSON.parse(raw) as Partial<ReaderSettings>;
     const theme: ReaderTheme =
-      parsed.theme === "sepia" || parsed.theme === "dark" || parsed.theme === "light"
+      parsed.theme === "auto" ||
+      parsed.theme === "sepia" ||
+      parsed.theme === "dark" ||
+      parsed.theme === "light"
         ? parsed.theme
         : DEFAULT_SETTINGS.theme;
     const fontSize =

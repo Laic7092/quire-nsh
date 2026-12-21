@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, token, View, type Accessor } from "nsh";
+import { effect, Scroll, signal, Text, token, untracked, View, type Accessor } from "nsh";
 import { Input } from "nsh/base";
 import checkIcon from "../icons/check.svg";
 import closeIcon from "../icons/close.svg";
@@ -90,16 +90,18 @@ export function SourceSessionDialog(props: {
     if (loadedId !== source.id) {
       loadedId = source.id;
       const support = sourceSessionSupport(source);
-      showVariable.set(support.variable);
-      showCookie.set(support.cookie);
-      variableHint.set(sourceVariableHint(source));
       const parsed = parseVariable(sourceVariableOf(source));
-      variableMode.set(parsed.mode);
-      variableRows.set(parsed.rows);
-      variableRaw.set(parsed.raw);
-      cookieRows.set([]);
-      note.set("");
-      web.set(null);
+      untracked(() => {
+        showVariable.set(support.variable);
+        showCookie.set(support.cookie);
+        variableHint.set(sourceVariableHint(source));
+        variableMode.set(parsed.mode);
+        variableRows.set(parsed.rows);
+        variableRaw.set(parsed.raw);
+        cookieRows.set([]);
+        note.set("");
+        web.set(null);
+      });
     }
     if (showCookie()) {
       void getCookieHeader(source.json, source.url).then((value) => {

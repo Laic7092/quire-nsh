@@ -102,7 +102,7 @@ export interface ReadingProgress {
   updatedAt: number;
 }
 
-export type ReaderTheme = "light" | "sepia" | "dark";
+export type ReaderTheme = "auto" | "light" | "sepia" | "dark";
 
 export type ShelfLayout = "grid" | "list";
 
@@ -140,7 +140,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   lineHeight: 1.75,
   pageMargin: 22,
   paragraphSpacing: 0,
-  theme: "light",
+  theme: "auto",
   mode: "scroll",
   pageAnimation: "slide",
   fontFamily: "book",

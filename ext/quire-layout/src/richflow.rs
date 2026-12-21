@@ -214,8 +214,8 @@ fn base_style(settings: &Settings) -> Style {
         break_before: "auto".to_string(),
         break_after: "auto".to_string(),
         break_inside: "auto".to_string(),
-        orphans: 2,
-        widows: 2,
+        orphans: 1,
+        widows: 1,
         overflow: "visible".to_string(),
         content: None,
     }

@@ -3,6 +3,7 @@ import {
   signal,
   Text,
   token,
+  untracked,
   View,
   WebView,
   type Accessor,
@@ -65,26 +66,28 @@ export function SourceWebView(props: {
     const page = props.page();
     clearTimer();
     closing = false;
-    finishing.set(false);
-    if (!page) {
-      currentUrl.set("");
-      currentTitle.set("");
-      error.set("");
-      return;
-    }
-    currentUrl.set(page.url);
-    currentTitle.set(page.title);
-    if (page.headers && Object.keys(page.headers).length > 0) {
-      setTimeout(() => {
-        const current = props.page();
-        if (current && webRef) {
-          try {
-            webRef.load({ src: current.url, headers: current.headers });
-          } catch {
+    untracked(() => {
+      finishing.set(false);
+      if (!page) {
+        currentUrl.set("");
+        currentTitle.set("");
+        error.set("");
+        return;
+      }
+      currentUrl.set(page.url);
+      currentTitle.set(page.title);
+      if (page.headers && Object.keys(page.headers).length > 0) {
+        setTimeout(() => {
+          const current = props.page();
+          if (current && webRef) {
+            try {
+              webRef.load({ src: current.url, headers: current.headers });
+            } catch {
+            }
           }
-        }
-      }, 0);
-    }
+        }, 0);
+      }
+    });
   });
 
   async function finish() {

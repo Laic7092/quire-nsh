@@ -1,4 +1,4 @@
-import { computed, effect, Image, List, signal, Text, token, View, windowSize, type Accessor, type HeaderItem } from "nsh";
+import { computed, effect, Image, List, signal, Text, token, untracked, View, windowSize, type Accessor, type HeaderItem } from "nsh";
 import { ContextMenu, Menu, MenuButton, MenuItem, type MenuButtonItem } from "nsh/base";
 import type { MenuItem as SystemMenuItem } from "nsh/desktop";
 import checkIcon from "./icons/check.svg";
@@ -463,14 +463,16 @@ export function Library(props: LibraryProps) {
 
   effect(() => {
     const all = props.books();
-    for (const book of all) {
-      const key = coverKey(book);
-      if (loadedKeys.has(book.id) && loadedKeys.get(book.id) !== key) {
-        ensureCover(book);
-      }
-    }
     const ordered = sortShelfBooks(all, props.view().sort);
-    for (const book of ordered.slice(0, 12)) ensureCover(book);
+    untracked(() => {
+      for (const book of all) {
+        const key = coverKey(book);
+        if (loadedKeys.has(book.id) && loadedKeys.get(book.id) !== key) {
+          ensureCover(book);
+        }
+      }
+      for (const book of ordered.slice(0, 12)) ensureCover(book);
+    });
   });
 
   const columns = computed(() => {

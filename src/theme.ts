@@ -1,5 +1,7 @@
 import type { ReaderTheme } from "./types";
 
+export type ReaderPaletteTheme = Exclude<ReaderTheme, "auto">;
+
 export interface Palette {
   background: string;
   foreground: string;
@@ -12,7 +14,7 @@ export interface Palette {
   overlay: string;
 }
 
-export const PALETTES: Record<ReaderTheme, Palette> = {
+export const PALETTES: Record<ReaderPaletteTheme, Palette> = {
   light: {
     background: "#ffffff",
     foreground: "#1b1b1f",
@@ -48,7 +50,16 @@ export const PALETTES: Record<ReaderTheme, Palette> = {
   },
 };
 
+export function resolveReaderTheme(
+  theme: ReaderTheme,
+  scheme: "light" | "dark",
+): ReaderPaletteTheme {
+  if (theme === "auto") return scheme === "dark" ? "dark" : "light";
+  return theme;
+}
+
 export const THEME_LABELS: { theme: ReaderTheme; label: string }[] = [
+  { theme: "auto", label: "自动" },
   { theme: "light", label: "纸白" },
   { theme: "sepia", label: "米黄" },
   { theme: "dark", label: "夜间" },

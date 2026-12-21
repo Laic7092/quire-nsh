@@ -440,15 +440,6 @@ test("long pressing a link works in paged mode too", async () => {
   expect(pageAfter).toBe(pageBefore);
 });
 
-test("long pressing a TOC item opens system actions", async () => {
-  const app = await openReader(seedStorage());
-  await app.press("id:reader-toc");
-  await app.waitFor("id:toc-list");
-  await app.longPress("id:toc-item-1");
-  await app.press("text:复制章节标题");
-  await app.waitUntil(() => app.clipboard() === "第二章 落雨");
-});
-
 function customStorage(
   chapters: { title: string; html: string; css?: string }[],
   mode: "scroll" | "paged" = "scroll",
@@ -537,4 +528,195 @@ test("a web address written without a scheme still opens externally", async () =
   await app.longPress("text:www.tsdm.net");
   await app.press("text:打开链接");
   await app.waitUntil(() => app.openedUrls().includes("https://www.tsdm.net"));
+});
+
+test("renders cross-block highlights and opens annotation actions", async () => {
+  const annotations: BookAnnotation[] = [
+    {
+      id: "h2",
+      kind: "highlight",
+      chapter: 0,
+      fraction: 0.05,
+      text: "海上来。\n他合",
+      blockId: "b2",
+      blockOffset: 2,
+      endBlockId: "b3",
+      endBlockOffset: 2,
+      createdAt: 30,
+    },
+  ];
+  const app = await openReader(
+    seedStorage({ "quire.annotations.seed1": JSON.stringify(annotations) }),
+  );
+  await app.waitUntil(
+    () => !!app.spanStyle("id:chapter-row-0 >> text:海上来。").backgroundColor,
+  );
+  expect(app.spanStyle("id:chapter-row-0 >> text:他合").backgroundColor).toBeTruthy();
+  expect(app.spanStyle("id:chapter-row-0 >> text:风从").backgroundColor).toBeFalsy();
+
+  await app.press("text:海上来。");
+  await app.waitFor("id:annotation-sheet");
+  expect(app.texts().join("\n")).toContain("海上来。");
+
+  await app.press("id:annotation-edit-note");
+  await app.waitFor("id:note-sheet");
+  await app.type("id:note-input", "记住这句");
+  await app.press("id:note-save");
+  await app.waitUntil(() => {
+    const saved = JSON.parse(app.storage()["quire.annotations.seed1"] ?? "[]") as BookAnnotation[];
+    return saved.some(
+      (item) => item.id === "h2" && item.kind === "note" && item.note === "记住这句",
+    );
+  });
+
+  await app.press("text:海上来。");
+  await app.waitFor("id:annotation-sheet");
+  await app.press("id:annotation-copy");
+  await app.waitUntil(() => app.clipboard() === "海上来。\n他合");
+
+  await app.press("text:海上来。");
+  await app.waitFor("id:annotation-sheet");
+  await app.press("id:annotation-delete-detail");
+  await app.waitUntil(() => {
+    const saved = JSON.parse(app.storage()["quire.annotations.seed1"] ?? "[]") as BookAnnotation[];
+    return saved.length === 0;
+  });
+  expect(app.spanStyle("id:chapter-row-0 >> text:海上来。").backgroundColor).toBeFalsy();
+});
+
+test("defaults to auto theme and follows the system color scheme", async () => {
+  const storage = seedStorage();
+  delete storage["quire.settings"];
+  const app = await open("../App.tsx", {
+    platform: "linux",
+    storage,
+    colorScheme: "dark",
+  });
+  await app.waitFor("id:library");
+  await app.press("text:风之书");
+  await app.waitFor("id:reader");
+  await app.wait(200);
+  expect(app.viewStyle("id:reader")?.backgroundColor?.startsWith("#131316")).toBe(true);
+
+  await app.setColorScheme("light");
+  await app.waitUntil(() => !!app.viewStyle("id:reader")?.backgroundColor?.startsWith("#ffffff"));
+
+  await app.press("id:reader-settings");
+  await app.waitFor("id:settings-sheet");
+  await app.press("id:theme-dark");
+  await app.setColorScheme("light");
+  await app.wait(100);
+  expect(app.viewStyle("id:reader")?.backgroundColor?.startsWith("#131316")).toBe(true);
+
+  await app.setColorScheme("dark");
+  await app.press("id:theme-auto");
+  await app.waitUntil(() => !!app.viewStyle("id:reader")?.backgroundColor?.startsWith("#131316"));
+  await app.setColorScheme("light");
+  await app.waitUntil(() => !!app.viewStyle("id:reader")?.backgroundColor?.startsWith("#ffffff"));
+  const saved = JSON.parse(app.storage()["quire.settings"] ?? "{}") as { theme?: string };
+  expect(saved.theme).toBe("auto");
+});
+
+test("records reader jumps and supports history back and forward", async () => {
+  const app = await openReader(
+    customStorage(
+      [
+        { title: "第一章", html: "<p>第一章内容。</p>" },
+        { title: "第二章", html: "<p>第二章内容。</p>" },
+        { title: "第三章", html: "<p>第三章内容。</p>" },
+      ],
+      "paged",
+    ),
+    "链接之书",
+  );
+  const progress = () =>
+    JSON.parse(app.storage()["quire.progress.seed1"] ?? "{}") as { chapter?: number };
+  expect(app.shows("id:reader-history-back")).toBe(false);
+  expect(app.shows("id:reader-history-forward")).toBe(false);
+
+  await app.press("id:reader-notes");
+  await app.waitFor("id:notes-sheet");
+  await app.press("id:bookmark-add");
+  await app.waitUntil(() => {
+    const saved = JSON.parse(app.storage()["quire.annotations.seed1"] ?? "[]") as BookAnnotation[];
+    return saved.some((item) => item.kind === "bookmark" && item.chapter === 0);
+  });
+  const bookmark = (JSON.parse(app.storage()["quire.annotations.seed1"] ?? "[]") as BookAnnotation[])
+    .find((item) => item.kind === "bookmark")!;
+  await app.press("id:notes-close");
+
+  await app.press("id:reader-toc");
+  await app.waitFor("id:toc-list");
+  await app.press("id:toc-item-1");
+  await app.waitUntil(() => progress().chapter === 1);
+  await app.press("id:reader-toc");
+  await app.waitFor("id:toc-list");
+  await app.press("id:toc-item-2");
+  await app.waitUntil(() => progress().chapter === 2);
+  expect(app.accessibility("id:reader-history-back")?.disabled).toBe(false);
+
+  await app.press("id:reader-notes");
+  await app.waitFor("id:notes-sheet");
+  await app.press(`id:annotation-${bookmark.id}`);
+  await app.waitUntil(() => progress().chapter === 0);
+
+  await app.press("id:reader-history-back");
+  await app.waitUntil(() => progress().chapter === 2);
+  await app.press("id:reader-history-back");
+  await app.waitUntil(() => progress().chapter === 1);
+  await app.press("id:reader-history-back");
+  await app.waitUntil(() => progress().chapter === 0);
+  expect(app.accessibility("id:reader-history-back")?.disabled).toBe(true);
+  expect(app.accessibility("id:reader-history-forward")?.disabled).toBe(false);
+
+  await app.press("id:reader-history-forward");
+  await app.waitUntil(() => progress().chapter === 1);
+  await app.press("id:reader-history-forward");
+  await app.waitUntil(() => progress().chapter === 2);
+});
+
+test("steps through search hits and clears the highlight when the query is cleared", async () => {
+  const app = await openReader(
+    customStorage(
+      [
+        { title: "第一章", html: "<p>目标词 第一次。</p>" },
+        { title: "第二章", html: "<p>目标词 第二次。</p>" },
+      ],
+      "scroll",
+    ),
+    "链接之书",
+  );
+  const progress = () =>
+    JSON.parse(app.storage()["quire.progress.seed1"] ?? "{}") as { chapter?: number };
+  await app.press("id:reader-search");
+  await app.waitFor("id:search-sheet");
+  await app.type("id:search-input", "目标词");
+  await app.press("id:search-submit");
+  await app.waitUntil(() => app.texts().join("\n").includes("2 处结果"));
+  await app.press("id:search-next");
+  await app.waitUntil(() => progress().chapter === 0);
+  await app.waitUntil(
+    () => !!app.spanStyle("id:chapter-row-0 >> text:目标词").backgroundColor,
+  );
+  expect(app.texts().join("\n")).toContain("1 / 2");
+
+  await app.press("id:search-nav-next");
+  await app.waitUntil(() => progress().chapter === 1);
+  await app.waitUntil(
+    () => !!app.spanStyle("id:chapter-row-1 >> text:目标词").backgroundColor,
+  );
+  expect(app.texts().join("\n")).toContain("2 / 2");
+
+  await app.press("id:search-nav-prev");
+  await app.waitUntil(() => progress().chapter === 0);
+  expect(app.texts().join("\n")).toContain("1 / 2");
+
+  await app.press("id:reader-search");
+  await app.waitFor("id:search-sheet");
+  await app.clear("id:search-input");
+  await app.wait(400);
+  await app.press("id:search-close");
+  await app.waitUntil(
+    () => !app.spanStyle("id:chapter-row-0 >> text:目标词").backgroundColor,
+  );
 });

@@ -1,4 +1,4 @@
-import { computed, effect, Image, mount, platform, resource, signal, Text, token, View } from "nsh";
+import { computed, effect, Image, mount, platform, resource, signal, Text, token, untracked, View } from "nsh";
 import { AlertDialog, createNavStack, NavStack, Tab, Tabs } from "nsh/base";
 import { Icon as TabBarIcon, TabBar, type TabBarItem } from "nsh/mobile";
 import { Application } from "nsh/desktop";
@@ -352,7 +352,7 @@ function App() {
       readerState() !== null &&
       !stacks.some((routes) => routes.some((route) => route.name === "reader"))
     ) {
-      handleDismiss();
+      untracked(() => handleDismiss());
     }
   });
 

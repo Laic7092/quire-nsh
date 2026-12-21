@@ -10,6 +10,8 @@ export interface BookAnnotation {
   start?: number | null;
   blockId?: string;
   blockOffset?: number;
+  endBlockId?: string;
+  endBlockOffset?: number;
   text: string;
   note?: string;
   createdAt: number;
@@ -21,6 +23,8 @@ export interface SelectionInfo {
   start: number | null;
   blockId?: string;
   blockOffset?: number;
+  endBlockId?: string;
+  endBlockOffset?: number;
 }
 
 function validAnchor(
@@ -46,6 +50,8 @@ export function sameHighlightRegion(
     start?: number | null;
     blockId?: string;
     blockOffset?: number;
+    endBlockId?: string;
+    endBlockOffset?: number;
   },
 ): boolean {
   if (annotation.chapter !== selection.chapter) return false;
@@ -53,16 +59,26 @@ export function sameHighlightRegion(
   const existing = validAnchor(annotation.blockId, annotation.blockOffset);
   const selected = validAnchor(selection.blockId, selection.blockOffset);
   if (existing || selected) {
-    return (
-      !!existing &&
-      !!selected &&
-      existing.blockId === selected.blockId &&
-      existing.blockOffset === selected.blockOffset
-    );
+    if (
+      !existing ||
+      !selected ||
+      existing.blockId !== selected.blockId ||
+      existing.blockOffset !== selected.blockOffset
+    ) {
+      return false;
+    }
+    const existingEnd = validAnchor(annotation.endBlockId, annotation.endBlockOffset);
+    const selectedEnd = validAnchor(selection.endBlockId, selection.endBlockOffset);
+    if (existingEnd && selectedEnd) {
+      return (
+        existingEnd.blockId === selectedEnd.blockId &&
+        existingEnd.blockOffset === selectedEnd.blockOffset
+      );
+    }
+    return true;
   }
   const aStart = typeof annotation.start === "number" ? annotation.start : null;
   const bStart = typeof selection.start === "number" ? selection.start : null;
-  if (aStart === null || bStart === null) return aStart === bStart;
   return aStart === bStart;
 }
 
@@ -90,15 +106,19 @@ export async function loadAnnotations(bookId: string): Promise<BookAnnotation[]>
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(isAnnotation).map((item) => {
-      const anchor = validAnchor(item.blockId, item.blockOffset);
+      const start = validAnchor(item.blockId, item.blockOffset);
+      const rawEnd = validAnchor(item.endBlockId, item.endBlockOffset);
+      const end = start ? rawEnd : null;
       return {
         ...item,
         chapter: Math.max(0, Math.floor(item.chapter)),
         fraction: Math.min(1, Math.max(0, item.fraction ?? 0)),
         note: typeof item.note === "string" ? item.note : undefined,
         createdAt: item.createdAt ?? 0,
-        blockId: anchor?.blockId,
-        blockOffset: anchor?.blockOffset,
+        blockId: start?.blockId,
+        blockOffset: start?.blockOffset,
+        endBlockId: end?.blockId,
+        endBlockOffset: end?.blockOffset,
       };
     });
   } catch {

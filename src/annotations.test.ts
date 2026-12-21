@@ -101,3 +101,79 @@ test("loads annotation anchors defensively", async () => {
   expect(loaded[2].blockId).toBeUndefined();
   expect(loaded[2].blockOffset).toBeUndefined();
 });
+
+test("matches cross-block highlight regions by start and end anchors", () => {
+  const range = annotation({
+    text: "风起\n中间\n海风",
+    blockId: "b1",
+    blockOffset: 1,
+    endBlockId: "b3",
+    endBlockOffset: 2,
+  });
+  expect(
+    sameHighlightRegion(range, {
+      chapter: 0,
+      text: "风起\n中间\n海风",
+      start: 3,
+      blockId: "b1",
+      blockOffset: 1,
+      endBlockId: "b3",
+      endBlockOffset: 2,
+    }),
+  ).toBe(true);
+  expect(
+    sameHighlightRegion(range, {
+      chapter: 0,
+      text: "风起\n中间\n海风",
+      start: 3,
+      blockId: "b1",
+      blockOffset: 1,
+      endBlockId: "b3",
+      endBlockOffset: 3,
+    }),
+  ).toBe(false);
+  expect(
+    sameHighlightRegion(range, {
+      chapter: 0,
+      text: "风起\n中间\n海风",
+      start: 3,
+      blockId: "b1",
+      blockOffset: 1,
+    }),
+  ).toBe(true);
+});
+
+test("drops invalid ends when loading annotation anchors", async () => {
+  const items = [
+    {
+      id: "h1",
+      kind: "highlight",
+      chapter: 0,
+      fraction: 0.5,
+      text: "风起",
+      blockId: "b1",
+      blockOffset: 1,
+      endBlockId: "b3",
+      endBlockOffset: -1,
+      createdAt: 5,
+    },
+    {
+      id: "h2",
+      kind: "highlight",
+      chapter: 0,
+      fraction: 0.5,
+      text: "海风",
+      blockId: "b1",
+      blockOffset: 1,
+      endBlockId: "b3",
+      endBlockOffset: 2,
+      createdAt: 6,
+    },
+  ];
+  await Storage.setItem(annotationKey("annrange1"), JSON.stringify(items));
+  const loaded = await loadAnnotations("annrange1");
+  expect(loaded[0].endBlockId).toBeUndefined();
+  expect(loaded[0].endBlockOffset).toBeUndefined();
+  expect(loaded[1].endBlockId).toBe("b3");
+  expect(loaded[1].endBlockOffset).toBe(2);
+});

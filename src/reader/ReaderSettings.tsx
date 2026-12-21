@@ -25,6 +25,18 @@ const FONT_LABELS: { font: "book" | "serif" | "sans-serif"; label: string }[] = 
   { font: "sans-serif", label: "无衬线" },
 ];
 
+function swatchBorder(theme: ReaderTheme, palette: Palette): string {
+  if (theme === "auto") return palette.border;
+  return PALETTES[theme].border;
+}
+
+function swatchHalf(theme: ReaderTheme, half: 0 | 1): string {
+  if (theme === "auto") {
+    return half === 0 ? PALETTES.light.background : PALETTES.dark.background;
+  }
+  return PALETTES[theme].background;
+}
+
 function SegmentedControl<T extends string>(props: {
   label: string;
   options: { value: T; label: string }[];
@@ -243,7 +255,7 @@ export function ReaderSettingsPanel(props: {
                   testID={`theme-${entry().theme}`}
                   role="button"
                   accessibilityLabel={`背景 ${entry().label}`}
-                  onPress={() => change({ theme: entry().theme as ReaderTheme })}
+                  onPress={() => change({ theme: entry().theme })}
                   class="flex-1 flex-row items-center justify-center gap-1.5 transition-transform duration-150 ease-spring-[620,36] active:scale-[0.96] active:opacity-80 motion-reduce:active:scale-100"
                   style={{
                     height: 40,
@@ -256,15 +268,25 @@ export function ReaderSettingsPanel(props: {
                   }}
                 >
                   <View
+                    class="flex-row"
                     style={{
                       width: 16,
                       height: 16,
                       borderRadius: 8,
-                      backgroundColor: PALETTES[entry().theme].background,
+                      overflow: "hidden",
                       borderWidth: 1,
-                      borderColor: PALETTES[entry().theme].border,
+                      borderColor: swatchBorder(entry().theme, p()),
                     }}
-                  />
+                  >
+                    <View
+                      class="flex-1"
+                      style={{ backgroundColor: swatchHalf(entry().theme, 0) }}
+                    />
+                    <View
+                      class="flex-1"
+                      style={{ backgroundColor: swatchHalf(entry().theme, 1) }}
+                    />
+                  </View>
                   <Text
                     class="text-xs"
                     style={{

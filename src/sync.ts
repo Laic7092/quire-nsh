@@ -191,9 +191,13 @@ function clip(text: string, max: number): string {
 
 function normalizeSettings(value: unknown): ReaderSettings {
   const parsed = (value ?? {}) as Partial<ReaderSettings>;
-  const theme = parsed.theme === "sepia" || parsed.theme === "dark" || parsed.theme === "light"
-    ? parsed.theme
-    : DEFAULT_SETTINGS.theme;
+  const theme =
+    parsed.theme === "auto" ||
+    parsed.theme === "sepia" ||
+    parsed.theme === "dark" ||
+    parsed.theme === "light"
+      ? parsed.theme
+      : DEFAULT_SETTINGS.theme;
   const mode = parsed.mode === "paged" || parsed.mode === "scroll" ? parsed.mode : DEFAULT_SETTINGS.mode;
   const pageAnimation =
     parsed.pageAnimation === "slide" || parsed.pageAnimation === "fade"

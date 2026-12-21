@@ -3,6 +3,7 @@ use nsh_core::LineHeight;
 use nsh_base::{context_menu, menu_item, MenuButtonItem};
 use nsh_core::prelude::*;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::str::FromStr;
 
@@ -48,6 +49,7 @@ pub struct PageHandlers {
     pub link: Rc<dyn Fn(u32, String)>,
     pub link_action: Rc<dyn Fn(u32, String, String)>,
     pub image: Rc<dyn Fn(String, String)>,
+    pub annotation: Rc<dyn Fn(String)>,
 }
 
 impl PageHandlers {
@@ -56,6 +58,7 @@ impl PageHandlers {
             link: Rc::new(|_, _| {}),
             link_action: Rc::new(|_, _, _| {}),
             image: Rc::new(|_, _| {}),
+            annotation: Rc::new(|_| {}),
         }
     }
 }
@@ -146,16 +149,16 @@ fn color_of(v: &Value, key: &str, palette: &Palette) -> Option<Hsla> {
     parse_color(raw, palette)
 }
 
-#[derive(Clone, PartialEq)]
-struct HighlightNeedle {
-    text: String,
-    block_id: Option<String>,
-    block_offset: Option<usize>,
+#[derive(Clone)]
+pub(crate) struct HighlightRange {
+    start: usize,
+    end: usize,
+    id: String,
 }
 
 #[derive(Clone)]
 struct ChapterHighlights {
-    needles: Vec<HighlightNeedle>,
+    ranges: HashMap<String, Vec<HighlightRange>>,
     color: Hsla,
 }
 
@@ -189,6 +192,38 @@ fn find_text_range(plain: &str, needle: &str, ranges: &mut Vec<(usize, usize)>) 
     }
 }
 
+fn parse_offset(value: Option<&Value>) -> Option<usize> {
+    let number = value?.as_f64()?;
+    if !number.is_finite() || number < 0.0 {
+        return None;
+    }
+    Some(number.floor() as usize)
+}
+
+fn push_range(
+    map: &mut HashMap<String, Vec<HighlightRange>>,
+    block_id: &str,
+    start: usize,
+    end: usize,
+    id: &str,
+) {
+    if block_id.is_empty() || end <= start {
+        return;
+    }
+    let list = map.entry(block_id.to_string()).or_default();
+    if list
+        .iter()
+        .any(|range| start < range.end && end > range.start)
+    {
+        return;
+    }
+    list.push(HighlightRange {
+        start,
+        end,
+        id: id.to_string(),
+    });
+}
+
 impl ChapterHighlights {
     fn from_annotations(
         annotations: &Value,
@@ -196,17 +231,22 @@ impl ChapterHighlights {
         palette: &Palette,
         raw: &Value,
     ) -> Self {
-        let block_ids: Vec<&str> = raw
+        let blocks = raw
             .get("blocks")
             .and_then(Value::as_array)
-            .map(|blocks| {
-                blocks
-                    .iter()
-                    .filter_map(|block| block.get("id").and_then(Value::as_str))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut needles: Vec<HighlightNeedle> = Vec::new();
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let mut entries: Vec<(&str, &str)> = Vec::with_capacity(blocks.len());
+        let mut block_index: HashMap<String, usize> = HashMap::new();
+        for (index, block) in blocks.iter().enumerate() {
+            let id = block.get("id").and_then(Value::as_str).unwrap_or("");
+            let plain = block.get("plain").and_then(Value::as_str).unwrap_or("");
+            if !id.is_empty() {
+                block_index.insert(id.to_string(), index);
+            }
+            entries.push((id, plain));
+        }
+        let mut ranges: HashMap<String, Vec<HighlightRange>> = HashMap::new();
         if let Some(list) = annotations.as_array() {
             for item in list {
                 let ch = item
@@ -228,65 +268,116 @@ impl ChapterHighlights {
                 if text.is_empty() {
                     continue;
                 }
-                let anchored = match item.get("blockId").and_then(Value::as_str) {
-                    Some(id)
-                        if !id.is_empty() && block_ids.iter().any(|known| *known == id) =>
+                let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+                let start = match (
+                    item.get("blockId").and_then(Value::as_str),
+                    parse_offset(item.get("blockOffset")),
+                ) {
+                    (Some(block_id), Some(offset))
+                        if block_index.contains_key(block_id) =>
                     {
-                        Some(id)
+                        Some((block_id.to_string(), offset))
                     }
                     _ => None,
                 };
-                let needle = HighlightNeedle {
-                    text: text.to_string(),
-                    block_id: anchored.map(str::to_string),
-                    block_offset: if anchored.is_some() {
-                        item.get("blockOffset")
-                            .and_then(Value::as_u64)
-                            .map(|offset| offset as usize)
-                    } else {
-                        None
-                    },
+                let end = match (
+                    item.get("endBlockId").and_then(Value::as_str),
+                    parse_offset(item.get("endBlockOffset")),
+                ) {
+                    (Some(block_id), Some(offset))
+                        if block_index.contains_key(block_id) =>
+                    {
+                        Some((block_id.to_string(), offset))
+                    }
+                    _ => None,
                 };
-                if !needles.contains(&needle) {
-                    needles.push(needle);
-                }
-            }
-        }
-        let highlight = if palette.dark { "#facc1555" } else { "#fde68a" };
-        let color = Hsla::from_str(highlight)
-            .unwrap_or_else(|_| Hsla::from(rgb(0xfde68a)));
-        Self { needles, color }
-    }
-
-    fn ranges(&self, plain: &str, block_id: &str) -> Vec<(usize, usize)> {
-        if self.needles.is_empty() || plain.is_empty() {
-            return Vec::new();
-        }
-        let mut ranges: Vec<(usize, usize)> = Vec::new();
-        for needle in &self.needles {
-            let text_len = utf16_len(&needle.text);
-            if text_len == 0 {
-                continue;
-            }
-            match needle.block_id.as_deref() {
-                Some(id) if id == block_id => {
-                    if let Some(offset) = needle.block_offset {
-                        let end = offset.saturating_add(text_len);
-                        if end <= utf16_len(plain)
-                            && slice_utf16(plain, offset, end) == needle.text
+                if let (Some((start_id, start_off)), Some((end_id, end_off))) =
+                    (&start, &end)
+                {
+                    let si = block_index[start_id];
+                    let ei = block_index[end_id];
+                    let (_, start_plain) = entries[si];
+                    let (_, end_plain) = entries[ei];
+                    if si == ei {
+                        let len = utf16_len(start_plain);
+                        if *end_off > *start_off
+                            && *end_off <= len
+                            && slice_utf16(start_plain, *start_off, *end_off) == text
                         {
-                            add_range(&mut ranges, offset, end);
+                            push_range(&mut ranges, start_id, *start_off, *end_off, id);
+                            continue;
+                        }
+                        let mut found = Vec::new();
+                        find_text_range(start_plain, text, &mut found);
+                        if let Some((a, b)) = found.first() {
+                            push_range(&mut ranges, start_id, *a, *b, id);
+                        }
+                        continue;
+                    }
+                    if si < ei {
+                        let start_len = utf16_len(start_plain);
+                        let end_len = utf16_len(end_plain);
+                        if *start_off <= start_len && *end_off <= end_len {
+                            push_range(&mut ranges, start_id, *start_off, start_len, id);
+                            for middle in (si + 1)..ei {
+                                let (mid_id, mid_plain) = entries[middle];
+                                push_range(&mut ranges, mid_id, 0, utf16_len(mid_plain), id);
+                            }
+                            push_range(&mut ranges, end_id, 0, *end_off, id);
                             continue;
                         }
                     }
-                    find_text_range(plain, &needle.text, &mut ranges);
                 }
-                Some(_) => {}
-                None => find_text_range(plain, &needle.text, &mut ranges),
+                if let Some((start_id, start_off)) = &start {
+                    let si = block_index[start_id];
+                    let (_, plain) = entries[si];
+                    let len = utf16_len(plain);
+                    let text_len = utf16_len(text);
+                    if *start_off + text_len <= len
+                        && slice_utf16(plain, *start_off, *start_off + text_len) == text
+                    {
+                        push_range(
+                            &mut ranges,
+                            start_id,
+                            *start_off,
+                            *start_off + text_len,
+                            id,
+                        );
+                        continue;
+                    }
+                    let mut found = Vec::new();
+                    find_text_range(plain, text, &mut found);
+                    if let Some((a, b)) = found.first() {
+                        push_range(&mut ranges, start_id, *a, *b, id);
+                    }
+                    continue;
+                }
+                for (block_id, plain) in &entries {
+                    if block_id.is_empty() {
+                        continue;
+                    }
+                    let mut found = Vec::new();
+                    find_text_range(plain, text, &mut found);
+                    if let Some((a, b)) = found.first() {
+                        push_range(&mut ranges, block_id, *a, *b, id);
+                    }
+                }
             }
         }
-        ranges.sort_by_key(|range| range.0);
-        ranges
+        for list in ranges.values_mut() {
+            list.sort_by_key(|range| range.start);
+        }
+        let highlight = if palette.dark { "#facc1555" } else { "#fde68a" };
+        let color =
+            Hsla::from_str(highlight).unwrap_or_else(|_| Hsla::from(rgb(0xfde68a)));
+        Self { ranges, color }
+    }
+
+    fn ranges(&self, block_id: &str) -> &[HighlightRange] {
+        self.ranges
+            .get(block_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 }
 
@@ -397,77 +488,243 @@ fn find_occurrences(haystack: &[u16], needle: &[u16]) -> Vec<usize> {
     out
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectionAnchor {
+    pub block_id: String,
+    pub block_offset: usize,
+    pub end_block_id: String,
+    pub end_block_offset: usize,
+}
+
+pub fn trimmed_selection(
+    text: &str,
+    start: Option<usize>,
+) -> (String, Option<usize>) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return (String::new(), start);
+    }
+    let leading_bytes = text.len() - text.trim_start().len();
+    let leading_units = utf16_len(&text[..leading_bytes]);
+    (trimmed.to_string(), start.map(|value| value + leading_units))
+}
+
+struct VisibleBlock {
+    id: String,
+    plain: String,
+    plain_units: Vec<u16>,
+    rendered: Vec<u16>,
+    map: Vec<usize>,
+}
+
+impl VisibleBlock {
+    fn plain_len(&self) -> usize {
+        self.plain_units.len()
+    }
+}
+
+fn collect_visible_blocks(raw: &Value, block_indices: &[usize]) -> Vec<VisibleBlock> {
+    let blocks = raw
+        .get("blocks")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let mut out = Vec::new();
+    for &index in block_indices {
+        let Some(block) = blocks.get(index) else {
+            continue;
+        };
+        let id = block.get("id").and_then(Value::as_str).unwrap_or("");
+        if id.is_empty() {
+            continue;
+        }
+        let plain = block
+            .get("plain")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let plain_units: Vec<u16> = plain.encode_utf16().collect();
+        let (rendered, map) = rendered_block_units(block, &plain);
+        out.push(VisibleBlock {
+            id: id.to_string(),
+            plain,
+            plain_units,
+            rendered,
+            map,
+        });
+    }
+    out
+}
+
+fn selection_distance(
+    start: Option<usize>,
+    plain_offset: usize,
+    newline_offset: usize,
+) -> usize {
+    match start {
+        Some(target) => plain_offset
+            .abs_diff(target)
+            .min(newline_offset.abs_diff(target)),
+        None => 0,
+    }
+}
+
+fn push_unique_anchor(candidates: &mut Vec<(SelectionAnchor, usize)>, anchor: SelectionAnchor, distance: usize) {
+    if let Some(existing) = candidates.iter_mut().find(|(value, _)| *value == anchor) {
+        if distance < existing.1 {
+            existing.1 = distance;
+        }
+        return;
+    }
+    candidates.push((anchor, distance));
+}
+
 pub fn locate_selection(
     raw: &Value,
     block_indices: &[usize],
     start: Option<usize>,
     text: &str,
-) -> Option<(String, usize)> {
+) -> Option<SelectionAnchor> {
+    if text.is_empty() {
+        return None;
+    }
+    let blocks = collect_visible_blocks(raw, block_indices);
+    if blocks.is_empty() {
+        return None;
+    }
     let needle: Vec<u16> = text.encode_utf16().collect();
     if needle.is_empty() {
         return None;
     }
-    let blocks = raw.get("blocks").and_then(Value::as_array)?;
-    let mut best: Option<(usize, String, usize)> = None;
-    let mut candidates = 0usize;
-    let mut cursor = 0usize;
-    for &index in block_indices {
-        let Some(block) = blocks.get(index) else {
-            continue;
-        };
-        let id = block
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        if id.is_empty() {
-            continue;
+    let text_len = needle.len();
+    let mut single: Vec<(SelectionAnchor, usize)> = Vec::new();
+    let mut plain_cursor = 0usize;
+    let mut newline_cursor = 0usize;
+    for (block_index, block) in blocks.iter().enumerate() {
+        if block_index > 0 {
+            newline_cursor += 1;
         }
-        let plain = block.get("plain").and_then(Value::as_str).unwrap_or("");
-        let plain_units: Vec<u16> = plain.encode_utf16().collect();
-        let (rendered, map) = rendered_block_units(block, plain);
-        let rendered_len = rendered.len();
-        for local in find_occurrences(&rendered, &needle) {
-            let view_offset = cursor + local;
-            let mut plain_offset = map.get(local).copied().unwrap_or(0);
-            if slice_utf16(plain, plain_offset, plain_offset + needle.len()) != text {
-                let closest = find_occurrences(&plain_units, &needle)
-                    .into_iter()
-                    .min_by_key(|candidate| candidate.abs_diff(plain_offset));
-                let Some(found) = closest else {
-                    continue;
-                };
-                plain_offset = found;
-            }
-            if slice_utf16(plain, plain_offset, plain_offset + needle.len()) != text {
+        let rendered_len = block.rendered.len();
+        let mut local_offset = 0usize;
+        while local_offset + text_len <= rendered_len {
+            if block.rendered[local_offset..local_offset + text_len] != needle[..] {
+                local_offset += 1;
                 continue;
             }
-            candidates += 1;
-            match start {
-                Some(target) => {
-                    let distance = view_offset.abs_diff(target);
-                    if best
-                        .as_ref()
-                        .map_or(true, |(best_distance, _, _)| distance < *best_distance)
-                    {
-                        best = Some((distance, id.clone(), plain_offset));
-                    }
-                }
-                None => {
-                    best = if candidates == 1 {
-                        Some((0, id.clone(), plain_offset))
-                    } else {
-                        None
-                    };
-                }
+            let plain_start = block.map.get(local_offset).copied().unwrap_or(0);
+            let mut offset = plain_start;
+            if slice_utf16(&block.plain, offset, offset + text_len) != text {
+                let plain_occurrences = find_occurrences(&block.plain_units, &needle);
+                let chosen = plain_occurrences
+                    .into_iter()
+                    .min_by_key(|candidate| candidate.abs_diff(offset));
+                let Some(found) = chosen else {
+                    local_offset += 1;
+                    continue;
+                };
+                offset = found;
+            }
+            if slice_utf16(&block.plain, offset, offset + text_len) != text {
+                local_offset += 1;
+                continue;
+            }
+            let anchor = SelectionAnchor {
+                block_id: block.id.clone(),
+                block_offset: offset,
+                end_block_id: block.id.clone(),
+                end_block_offset: offset + text_len,
+            };
+            let distance = selection_distance(
+                start,
+                plain_cursor + local_offset,
+                newline_cursor + local_offset,
+            );
+            push_unique_anchor(&mut single, anchor, distance);
+            local_offset += 1;
+        }
+        plain_cursor += rendered_len;
+        newline_cursor += rendered_len;
+    }
+    if !single.is_empty() {
+        if start.is_some() {
+            return single
+                .into_iter()
+                .min_by_key(|(_, distance)| *distance)
+                .map(|(anchor, _)| anchor);
+        }
+        return if single.len() == 1 {
+            single.into_iter().next().map(|(anchor, _)| anchor)
+        } else {
+            None
+        };
+    }
+    let mut cross: Vec<(SelectionAnchor, usize)> = Vec::new();
+    for separated in [true, false] {
+        let mut units: Vec<u16> = Vec::new();
+        let mut positions: Vec<Option<(usize, usize)>> = Vec::new();
+        for (block_index, block) in blocks.iter().enumerate() {
+            if separated && block_index > 0 {
+                units.push('\n' as u16);
+                positions.push(None);
+            }
+            for (unit_index, unit) in block.rendered.iter().enumerate() {
+                units.push(*unit);
+                positions.push(Some((
+                    block_index,
+                    block.map.get(unit_index).copied().unwrap_or(0),
+                )));
             }
         }
-        cursor += rendered_len;
+        if needle.len() > units.len() {
+            continue;
+        }
+        let mut local_offset = 0usize;
+        while local_offset + text_len <= units.len() {
+            if units[local_offset..local_offset + text_len] != needle[..] {
+                local_offset += 1;
+                continue;
+            }
+            let last_index = local_offset + text_len - 1;
+            let first = positions[local_offset];
+            let last = positions[last_index];
+            if let (Some((start_block, start_plain)), Some((end_block, end_plain))) = (first, last) {
+                if start_block < end_block {
+                    let start_block_ref = &blocks[start_block];
+                    let end_block_ref = &blocks[end_block];
+                    let end_offset = end_plain + 1;
+                    if start_plain < start_block_ref.plain_len()
+                        && end_plain < end_block_ref.plain_len()
+                    {
+                        let anchor = SelectionAnchor {
+                            block_id: start_block_ref.id.clone(),
+                            block_offset: start_plain,
+                            end_block_id: end_block_ref.id.clone(),
+                            end_block_offset: end_offset,
+                        };
+                        let distance = match start {
+                            Some(target) => local_offset.abs_diff(target),
+                            None => 0,
+                        };
+                        push_unique_anchor(&mut cross, anchor, distance);
+                    }
+                }
+            }
+            local_offset += 1;
+        }
     }
-    match start {
-        Some(_) => best.map(|(_, id, offset)| (id, offset)),
-        None if candidates == 1 => best.map(|(_, id, offset)| (id, offset)),
-        None => None,
+    if cross.is_empty() {
+        return None;
+    }
+    if start.is_some() {
+        return cross
+            .into_iter()
+            .min_by_key(|(_, distance)| *distance)
+            .map(|(anchor, _)| anchor);
+    }
+    if cross.len() == 1 {
+        cross.into_iter().next().map(|(anchor, _)| anchor)
+    } else {
+        None
     }
 }
 
@@ -564,6 +821,7 @@ fn push_text_piece(
     content: &str,
     params: &InlineParams,
     background: Option<Hsla>,
+    interaction: Option<(&PageHandlers, &str)>,
 ) {
     if content.is_empty() {
         return;
@@ -571,6 +829,11 @@ fn push_text_piece(
     let mut el = apply_style(text(content.to_string()), params, false);
     if let Some(color) = background {
         el = el.bg(color);
+    }
+    if let Some((handlers, id)) = interaction {
+        let handler = handlers.annotation.clone();
+        let id = id.to_string();
+        el = el.on_press(move || handler(id.clone()));
     }
     out.push(el.into_element());
 }
@@ -583,8 +846,9 @@ fn render_inline(
     handlers: &PageHandlers,
     chapter: u32,
     palette: &Palette,
-    ranges: &[(usize, usize)],
-    highlight: Option<Hsla>,
+    ranges: &[HighlightRange],
+    range_color: Option<Hsla>,
+    inherited: Option<Hsla>,
     cursor: &mut usize,
 ) -> Vec<AnyElement> {
     let mut out: Vec<AnyElement> = Vec::new();
@@ -600,6 +864,7 @@ fn render_inline(
             .get("highlight")
             .and_then(Value::as_str)
             .and_then(|raw| parse_color(raw, palette));
+        let base_highlight = node_highlight.or(inherited);
         match kind {
             "text" => {
                 let content = node.get("text").and_then(Value::as_str).unwrap_or("");
@@ -610,42 +875,44 @@ fn render_inline(
                 let len = utf16_len(content);
                 let end = start + len;
                 *cursor = end;
-                let overlapping: Vec<&(usize, usize)> = ranges
+                let overlapping: Vec<&HighlightRange> = ranges
                     .iter()
-                    .filter(|(rs, re)| *rs < end && *re > start)
+                    .filter(|range| range.start < end && range.end > start)
                     .collect();
                 if overlapping.is_empty() {
                     push_text_piece(
                         &mut out,
                         content,
                         &params,
-                        node_highlight.or(highlight),
+                        base_highlight,
+                        None,
                     );
                     continue;
                 }
                 let mut local = 0usize;
-                for (rs, re) in overlapping {
-                    let from = rs.saturating_sub(start).min(len);
-                    let to = re.saturating_sub(start).min(len);
+                for range in overlapping {
+                    let from = range.start.saturating_sub(start).min(len);
+                    let to = range.end.saturating_sub(start).min(len);
                     if to <= from {
                         continue;
                     }
                     if from > local {
                         let piece = slice_utf16(content, local, from);
-                        push_text_piece(&mut out, &piece, &params, node_highlight);
+                        push_text_piece(&mut out, &piece, &params, base_highlight, None);
                     }
                     let inner = slice_utf16(content, from, to);
                     push_text_piece(
                         &mut out,
                         &inner,
                         &params,
-                        node_highlight.or(highlight),
+                        base_highlight.or(range_color),
+                        Some((handlers, range.id.as_str())),
                     );
                     local = to;
                 }
                 if local < len {
                     let piece = slice_utf16(content, local, len);
-                    push_text_piece(&mut out, &piece, &params, node_highlight);
+                    push_text_piece(&mut out, &piece, &params, base_highlight, None);
                 }
             }
             "br" => {
@@ -671,7 +938,8 @@ fn render_inline(
                     chapter,
                     palette,
                     ranges,
-                    highlight.or(node_highlight),
+                    range_color,
+                    base_highlight,
                     cursor,
                 );
                 let mut el = apply_style(text(""), &params, false);
@@ -738,7 +1006,8 @@ fn render_inline(
                     chapter,
                     palette,
                     ranges,
-                    highlight,
+                    range_color,
+                    base_highlight,
                     cursor,
                 );
                 *cursor += utf16_len(rt);
@@ -796,8 +1065,8 @@ pub(crate) fn build_text_block(
     handlers: &PageHandlers,
     chapter: u32,
     palette: &Palette,
-    highlight: Option<Hsla>,
-    ranges: &[(usize, usize)],
+    ranges: &[HighlightRange],
+    range_color: Option<Hsla>,
 ) -> Text {
     let params = inline_style(style, palette);
     let indent = block_indent(style, width);
@@ -813,7 +1082,8 @@ pub(crate) fn build_text_block(
                 chapter,
                 palette,
                 ranges,
-                highlight,
+                range_color,
+                None,
                 &mut cursor,
             ) {
                 root = root.child(child);
@@ -1065,8 +1335,12 @@ pub fn render_page_content(
                 .unwrap_or(&[]);
             let plain = block.get("plain").and_then(Value::as_str).unwrap_or("");
             let block_id = block.get("id").and_then(Value::as_str).unwrap_or("");
-            let ranges = highlights.ranges(plain, block_id);
-            let highlight_color = if ranges.is_empty() { None } else { Some(highlights.color) };
+            let ranges = highlights.ranges(block_id);
+            let range_color = if ranges.is_empty() {
+                None
+            } else {
+                Some(highlights.color)
+            };
             let mut el = build_text_block(
                 style,
                 styles,
@@ -1076,8 +1350,8 @@ pub fn render_page_content(
                 handlers,
                 chapter,
                 palette,
-                highlight_color,
-                &ranges,
+                ranges,
+                range_color,
             )
             .absolute()
             .left(px(x as f32))
@@ -1164,6 +1438,14 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn range_pairs(highlights: &ChapterHighlights, block_id: &str) -> Vec<(usize, usize)> {
+        highlights
+            .ranges(block_id)
+            .iter()
+            .map(|range| (range.start, range.end))
+            .collect()
+    }
+
     #[test]
     fn primitive_index_returns_only_visible_blocks() {
         let blocks: Vec<Value> = (0..120)
@@ -1194,8 +1476,8 @@ mod tests {
         ]);
         let highlights =
             ChapterHighlights::from_annotations(&annotations, 0, &Palette::light(), &raw);
-        assert_eq!(highlights.ranges("重复 重复", "b1"), vec![(3, 5)]);
-        assert_eq!(highlights.ranges("重复结束", "b2"), vec![(0, 2)]);
+        assert_eq!(range_pairs(&highlights, "b1"), vec![(3, 5)]);
+        assert_eq!(range_pairs(&highlights, "b2"), vec![(0, 2)]);
     }
 
     #[test]
@@ -1211,7 +1493,7 @@ mod tests {
         ]);
         let highlights =
             ChapterHighlights::from_annotations(&annotations, 0, &Palette::light(), &raw);
-        assert_eq!(highlights.ranges("a x a", "b1"), vec![(0, 1), (2, 3)]);
+        assert_eq!(range_pairs(&highlights, "b1"), vec![(0, 1), (2, 3)]);
     }
 
     #[test]
@@ -1240,11 +1522,87 @@ mod tests {
             ]
         });
         let blocks = vec![0usize, 1, 2];
-        assert_eq!(locate_selection(&raw, &blocks, Some(4), "海风"), Some(("b1".into(), 4)));
-        assert_eq!(locate_selection(&raw, &blocks, Some(9), "海风"), Some(("b2".into(), 2)));
-        assert_eq!(locate_selection(&raw, &blocks, Some(12), "海风"), Some(("b3".into(), 2)));
-        assert_eq!(locate_selection(&raw, &blocks, Some(13), "海风"), Some(("b3".into(), 2)));
+        let anchor = |block: &str, offset: usize, end_block: &str, end: usize| SelectionAnchor {
+            block_id: block.into(),
+            block_offset: offset,
+            end_block_id: end_block.into(),
+            end_block_offset: end,
+        };
+        assert_eq!(
+            locate_selection(&raw, &blocks, Some(4), "海风"),
+            Some(anchor("b1", 4, "b1", 6))
+        );
+        assert_eq!(
+            locate_selection(&raw, &blocks, Some(9), "海风"),
+            Some(anchor("b2", 2, "b2", 4))
+        );
+        assert_eq!(
+            locate_selection(&raw, &blocks, Some(12), "海风"),
+            Some(anchor("b3", 2, "b3", 4))
+        );
+        assert_eq!(
+            locate_selection(&raw, &blocks, Some(13), "海风"),
+            Some(anchor("b3", 2, "b3", 4))
+        );
         assert_eq!(locate_selection(&raw, &blocks, None, "海风"), None);
+    }
+
+    #[test]
+    fn locate_selection_spans_multiple_blocks() {
+        let raw = json!({
+            "blocks": [
+                {"id": "b1", "plain": "海风起", "nodes": [{"type": "text", "text": "海风起"}]},
+                {"id": "b2", "plain": "中间句", "nodes": [{"type": "text", "text": "中间句"}]},
+                {"id": "b3", "plain": "海风落", "nodes": [{"type": "text", "text": "海风落"}]}
+            ]
+        });
+        let blocks = vec![0usize, 1, 2];
+        let expected = SelectionAnchor {
+            block_id: "b1".into(),
+            block_offset: 1,
+            end_block_id: "b3".into(),
+            end_block_offset: 2,
+        };
+        assert_eq!(
+            locate_selection(&raw, &blocks, Some(1), "风起\n中间句\n海风"),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            locate_selection(&raw, &blocks, Some(1), "风起中间句海风"),
+            Some(expected.clone())
+        );
+        let (trimmed, start) = trimmed_selection(" 风起 ", Some(0));
+        assert_eq!(trimmed, "风起");
+        assert_eq!(start, Some(1));
+    }
+
+    #[test]
+    fn highlights_render_across_block_boundaries() {
+        let raw = json!({
+            "blocks": [
+                {"id": "b1", "plain": "海风起"},
+                {"id": "b2", "plain": "中间句"},
+                {"id": "b3", "plain": "海风落"}
+            ]
+        });
+        let annotations = json!([
+            {
+                "id": "h1",
+                "kind": "highlight",
+                "chapter": 0,
+                "text": "风起\n中间句\n海风",
+                "blockId": "b1",
+                "blockOffset": 1,
+                "endBlockId": "b3",
+                "endBlockOffset": 2
+            }
+        ]);
+        let highlights =
+            ChapterHighlights::from_annotations(&annotations, 0, &Palette::light(), &raw);
+        assert_eq!(range_pairs(&highlights, "b1"), vec![(1, 3)]);
+        assert_eq!(range_pairs(&highlights, "b2"), vec![(0, 3)]);
+        assert_eq!(range_pairs(&highlights, "b3"), vec![(0, 2)]);
+        assert_eq!(highlights.ranges("b1")[0].id, "h1");
     }
 
 }
