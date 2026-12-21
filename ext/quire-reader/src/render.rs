@@ -509,6 +509,42 @@ pub fn trimmed_selection(
     (trimmed.to_string(), start.map(|value| value + leading_units))
 }
 
+pub struct SelectionPayload {
+    pub text: SharedString,
+    pub start: f64,
+    pub block_id: SharedString,
+    pub block_offset: f64,
+    pub end_block_id: SharedString,
+    pub end_block_offset: f64,
+}
+
+pub fn selection_payload(
+    layout: &Value,
+    block_indices: &[usize],
+    event: &TextSelectionEvent,
+) -> SelectionPayload {
+    let (selected, locate_start) =
+        trimmed_selection(event.text.as_str(), event.start.map(|value| value as usize));
+    match locate_selection(layout, block_indices, locate_start, &selected) {
+        Some(anchor) => SelectionPayload {
+            text: event.text.clone().into(),
+            start: event.start.map(|value| value as f64).unwrap_or(-1.0),
+            block_id: anchor.block_id.into(),
+            block_offset: anchor.block_offset as f64,
+            end_block_id: anchor.end_block_id.into(),
+            end_block_offset: anchor.end_block_offset as f64,
+        },
+        None => SelectionPayload {
+            text: event.text.clone().into(),
+            start: event.start.map(|value| value as f64).unwrap_or(-1.0),
+            block_id: "".into(),
+            block_offset: -1.0,
+            end_block_id: "".into(),
+            end_block_offset: -1.0,
+        },
+    }
+}
+
 struct VisibleBlock {
     id: String,
     plain: String,

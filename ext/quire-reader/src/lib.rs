@@ -1,6 +1,7 @@
 use nsh_core::prelude::*;
 
 mod chapter;
+mod host;
 mod measure;
 mod paged;
 mod render;

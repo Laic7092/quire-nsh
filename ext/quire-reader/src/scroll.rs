@@ -2,13 +2,16 @@ use crate::chapter::{
     apply_chapter_json, ensure_chapter_loaded, now_ms, typography_key, ChapterStore,
     EnsureOutcome,
 };
+use crate::host::{
+    bind_chapter_effects, bind_measure_and_image_effects, chapter_count, json_or_null,
+    page_handlers, page_margin, parse_jump, ReaderAction,
+};
 use crate::measure::MeasureCoordinator;
 use crate::render::{
-    anchor_y, block_y, locate_selection, num, render_page_content, trimmed_selection,
-    PageHandlers, Palette, RenderIndex,
+    anchor_y, block_y, num, render_page_content, selection_payload, Palette, RenderIndex,
 };
 use nsh_core::prelude::*;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -135,17 +138,16 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         scroll_target: None,
     }));
     {
-        let jump: Value =
-            serde_json::from_str(&props.jump_json.get_untracked()).unwrap_or(Value::Null);
+        let jump = parse_jump(&props.jump_json.get_untracked());
         let mut s = state.borrow_mut();
-        s.chapter = jump.get("chapter").and_then(Value::as_u64).unwrap_or(0) as u32;
-        s.fraction = jump.get("fraction").and_then(Value::as_f64).unwrap_or(0.0);
+        s.chapter = jump.chapter;
+        s.fraction = jump.fraction;
         s.window_lo = s.chapter;
         s.window_hi = s.chapter;
         s.pending_scroll = Some(s.fraction);
-        s.pending_anchor = jump.get("anchor").and_then(Value::as_str).map(str::to_string);
-        s.pending_target = jump.get("target").cloned();
-        s.last_jump = jump.get("seq").and_then(Value::as_i64).unwrap_or(0);
+        s.pending_anchor = jump.anchor;
+        s.pending_target = jump.target;
+        s.last_jump = jump.seq;
     }
 
     let rebuild: Rc<dyn Fn()> = Rc::new({
@@ -162,9 +164,8 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         let cx = cx;
         let scroller = scroller;
         move || {
-            let chapters: Value =
-                serde_json::from_str(&props.chapters_json.get_untracked()).unwrap_or(json!([]));
-            let chapter_count = chapters.as_array().map(|a| a.len()).unwrap_or(0) as u32;
+            let chapters = json_or_null(&props.chapters_json.get_untracked());
+            let chapter_count = chapter_count(&chapters);
             if chapter_count == 0 {
                 return;
             }
@@ -176,8 +177,8 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             let settings_json = props.settings_json.get_untracked().to_string();
             let font_revision = props.font_revision.get_untracked();
             let img_rev = image_rev.get_untracked();
-            let settings: Value = serde_json::from_str(&settings_json).unwrap_or(Value::Null);
-            let margin = num(&settings, "pageMargin", 20.0).clamp(8.0, 48.0);
+            let settings = json_or_null(&settings_json);
+            let margin = page_margin(&settings);
             let content_width = (w - margin * 2.0).max(1.0);
             let layout_height = {
                 let h = st.borrow().viewport_h;
@@ -510,20 +511,11 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         }
     });
 
+    bind_measure_and_image_effects(&measure, image_rev, rebuild.clone());
     {
         let rebuild = rebuild.clone();
-        let measure = measure.clone();
         effect(move || {
-            let _ = measure.tick.get();
-            rebuild();
-        });
-    }
-
-    {
-        let rebuild = rebuild.clone();
-        let tick = rebuild_tick;
-        effect(move || {
-            let _ = tick.get();
+            let _ = rebuild_tick.get();
             rebuild();
         });
     }
@@ -533,9 +525,8 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         let rebuild = rebuild.clone();
         let layout_state = state.clone();
         let layout_key = computed(move || {
-            let settings: Value = serde_json::from_str(&props.settings_json.get())
-                .unwrap_or(Value::Null);
-            let margin = num(&settings, "pageMargin", 20.0).clamp(8.0, 48.0);
+            let settings = json_or_null(&props.settings_json.get());
+            let margin = page_margin(&settings);
             let w = list_width.get();
             let content_width = (w - margin * 2.0).max(1.0);
             let height = {
@@ -555,32 +546,12 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             rebuild();
         });
     }
-    {
-        let rebuild = rebuild.clone();
-        effect(move || {
-            let _ = image_rev.get();
-            rebuild();
-        });
-    }
-    {
-        let props = props.clone();
-        let store = store.clone();
-        let rebuild = rebuild.clone();
-        effect(move || {
-            let raw = props.chapter_update_json.get();
-            if apply_chapter_json(&store, &raw) {
-                rebuild();
-            }
-        });
-    }
-    {
-        let props = props.clone();
-        let rebuild = rebuild.clone();
-        effect(move || {
-            let _ = props.chapters_json.get();
-            rebuild();
-        });
-    }
+    bind_chapter_effects(
+        props.chapter_update_json,
+        props.chapters_json,
+        store.clone(),
+        rebuild.clone(),
+    );
 
     {
         let props = props.clone();
@@ -588,26 +559,23 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         let rebuild = rebuild.clone();
         let cx = cx;
         effect(move || {
-            let jump_raw = props.jump_json.get();
-            let jump: Value = serde_json::from_str(&jump_raw).unwrap_or(Value::Null);
-            let seq = jump.get("seq").and_then(Value::as_i64).unwrap_or(0);
-            if seq == st.borrow().last_jump {
+            let jump = parse_jump(&props.jump_json.get());
+            if jump.seq == st.borrow().last_jump {
                 return;
             }
-            let chapter = jump.get("chapter").and_then(Value::as_u64).unwrap_or(0) as u32;
-            let fraction = jump.get("fraction").and_then(Value::as_f64).unwrap_or(0.0);
+            let chapter = jump.chapter;
             {
                 let mut s = st.borrow_mut();
-                s.last_jump = seq;
+                s.last_jump = jump.seq;
                 s.chapter = chapter;
-                s.fraction = fraction;
+                s.fraction = jump.fraction;
                 s.window_lo = chapter;
                 s.window_hi = chapter;
                 s.want_next = false;
                 s.want_prev = false;
-                s.pending_scroll = Some(fraction);
-                s.pending_anchor = jump.get("anchor").and_then(Value::as_str).map(str::to_string);
-                s.pending_target = jump.get("target").cloned();
+                s.pending_scroll = Some(jump.fraction);
+                s.pending_anchor = jump.anchor;
+                s.pending_target = jump.target;
                 s.scroll_seq = s.scroll_seq.wrapping_add(1);
                 s.scroll_target = None;
             }
@@ -776,15 +744,10 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                     let cx = cx;
                     move || {
                         let list = rows.get();
-                        let palette = Palette::from_json(
-                            &serde_json::from_str(&props.palette_json.get()).unwrap_or(Value::Null),
-                        );
-                        let annotations: Value =
-                            serde_json::from_str(&props.annotations_json.get())
-                                .unwrap_or(Value::Null);
-                        let live_settings: Value =
-                            serde_json::from_str(&props.settings_json.get()).unwrap_or(Value::Null);
-                        let margin = num(&live_settings, "pageMargin", 20.0).clamp(8.0, 48.0);
+                        let palette = Palette::from_json(&json_or_null(&props.palette_json.get()));
+                        let annotations = json_or_null(&props.annotations_json.get());
+                        let live_settings = json_or_null(&props.settings_json.get());
+                        let margin = page_margin(&live_settings);
                         let mut out: Vec<AnyElement> = Vec::new();
                         for row in list {
                             let layout_height = (row.height - ROW_PADDING_TOP - ROW_PADDING_BOTTOM)
@@ -809,38 +772,35 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                                     if bottom <= top {
                                         return view().into_element();
                                     }
-                                    let handlers = PageHandlers {
-                                        link: {
-                                            let st = state.clone();
-                                            Rc::new(move |ch, url| {
-                                                st.borrow_mut().suppress_until = now_ms() + 350.0;
-                                                cx.emit(ScrollViewEvent::Link {
-                                                    chapter: ch,
-                                                    url: url.into(),
-                                                });
-                                            })
+                                    let handler_state = state.clone();
+                                    let handlers = page_handlers(
+                                        move || {
+                                            handler_state.borrow_mut().suppress_until =
+                                                now_ms() + 350.0;
                                         },
-                                        link_action: {
-                                            let st = state.clone();
-                                            Rc::new(move |ch, url, action| {
-                                                st.borrow_mut().suppress_until = now_ms() + 350.0;
+                                        move |action| match action {
+                                            ReaderAction::Link { chapter, url } => {
+                                                cx.emit(ScrollViewEvent::Link { chapter, url });
+                                            }
+                                            ReaderAction::LinkAction {
+                                                chapter,
+                                                url,
+                                                action,
+                                            } => {
                                                 cx.emit(ScrollViewEvent::LinkAction {
-                                                    chapter: ch,
-                                                    url: url.into(),
-                                                    action: action.into(),
+                                                    chapter,
+                                                    url,
+                                                    action,
                                                 });
-                                            })
+                                            }
+                                            ReaderAction::Image { src, alt } => {
+                                                cx.emit(ScrollViewEvent::Image { src, alt });
+                                            }
+                                            ReaderAction::Annotation { id } => {
+                                                cx.emit(ScrollViewEvent::Annotation { id });
+                                            }
                                         },
-                                        image: Rc::new(move |src, alt| {
-                                            cx.emit(ScrollViewEvent::Image {
-                                                src: src.into(),
-                                                alt: alt.into(),
-                                            });
-                                        }),
-                                        annotation: Rc::new(move |id| {
-                                            cx.emit(ScrollViewEvent::Annotation { id: id.into() });
-                                        }),
-                                    };
+                                    );
                                     let visible = row.index.range(top, bottom);
                                     let children = render_page_content(
                                         &row.layout,
@@ -885,40 +845,19 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                                         } else {
                                             Vec::new()
                                         };
-                                        let (selected, locate_start) = trimmed_selection(
-                                            event.text.as_str(),
-                                            event.start.map(|value| value as usize),
-                                        );
-                                        let (
-                                            block_id,
-                                            block_offset,
-                                            end_block_id,
-                                            end_block_offset,
-                                        ) = match locate_selection(
+                                        let payload = selection_payload(
                                             &selection_row.layout,
                                             &blocks,
-                                            locate_start,
-                                            &selected,
-                                        ) {
-                                            Some(anchor) => (
-                                                anchor.block_id.into(),
-                                                anchor.block_offset as f64,
-                                                anchor.end_block_id.into(),
-                                                anchor.end_block_offset as f64,
-                                            ),
-                                            None => ("".into(), -1.0, "".into(), -1.0),
-                                        };
+                                            event,
+                                        );
                                         cx.emit(ScrollViewEvent::Selection {
                                             chapter: selection_row.chapter,
-                                            text: event.text.clone().into(),
-                                            start: event
-                                                .start
-                                                .map(|value| value as f64)
-                                                .unwrap_or(-1.0),
-                                            block_id,
-                                            block_offset,
-                                            end_block_id,
-                                            end_block_offset,
+                                            text: payload.text,
+                                            start: payload.start,
+                                            block_id: payload.block_id,
+                                            block_offset: payload.block_offset,
+                                            end_block_id: payload.end_block_id,
+                                            end_block_offset: payload.end_block_offset,
                                         });
                                     }
                                 })

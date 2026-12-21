@@ -75,9 +75,9 @@ Quire 是一个用 [nsh](https://nsh.dev)（当前 0.10.1）编写的原生 **EP
 ## 架构
 
 - **TSX 外壳**：`App.tsx` 管理路由、标签页、书架状态、导入、同步、删除与元数据编辑；`Reader.tsx` 负责阅读器外壳与浮层，向 Rust 视图传 `chaptersJson`、增量章节 `chapterUpdateJson`（`{seq, chapter, html, css}`）、`settingsJson`、`paletteJson`、`annotationsJson`、`jumpJson` 与 `fontRevision`，并接收位置、需要章节、链接、图片、选区、高亮/笔记、翻页等事件。TSX 按需 `loadChapter` 返回 `{html, css}`：本地章节去脚本/样式、内联 SVG 转图片、图片重写为 `quire-img:<key>`，样式通过 `css` 字段交给 Rust；在线章节直接返回引擎产出的 HTML；图片解析为 data URL。图片尺寸由 Rust 向原生 `Image` 查询。
-- **纯函数边界**：`types.ts` 定义共享模型；`settings.ts` 统一设置默认值与取值范围；`bookModel.ts` 负责书籍元数据、`BookMeta` 与阅读进度的编码/校验；`bookStorage.ts` 封装文件系统与键值存储两种内容后端；`search.ts`、`reader/searchState.ts`、`reader/history.ts`、`dedupe.ts`、`shelf.ts`、`reading.ts`、`legado/sourceJson.ts` 与 `sync.ts` 的合并/同步计划都是纯函数或纯数据转换，IO 与界面只负责调用它们。阅读器浮层集中放在 `reader/ReaderPanels.tsx`，`Reader.tsx` 只保留阅读状态与事件编排。
-- **`quire-layout`**：HTML → arena → CSS 级联（UA 默认样式、按最右复合选择器建规则索引、CSS 变量、`@media` 宽高/print/speech）→ richflow 流式布局（块盒、行盒、图片、列表、表格、ruby、锚点、文本块）→ 生成原生 `Text` 测量请求；测量结果回传后完成最终布局与分页（`break-before/after/inside`、标题跟随、表格行跨页；孤行寡行默认交给贪心铺满，仅按书中 CSS 显式 `orphans`/`widows` 调整）。HTML 解析与级联结果按 html + 排版参数缓存（16 项），供测量与布局两遍复用。`extractSearchText` 是唯一暴露给 JS 的模块函数，其余通过 Rust API 供 `quire-reader` 调用。
-- **`quire-reader`**：纯 Rust 阅读视图。`chapter.rs` 的 `ChapterStore` 缓存每章原始 HTML、布局结果、页计划与 `RenderIndex`，按排版键（字号、行距、段间距、字体、宽高、字体修订、是否分页）整体失效；主题、翻页动画、标注和高亮不参与排版键；图片尺寸到达时只失效引用该图的章节。`measure.rs` 用隐藏的原生 `Text` 层分批（每批 24 个）测量真实行盒，批间自动推进，整章完成后才唤醒视图重建。`RenderIndex` 按 y 建立 boxes / images / blocks 索引与分页页桶，翻页和滚动只取可见图元；滚动模式以 512pt 对齐渲染窗口并带 500pt 预渲染。分页与滚动各自持有 `ChapterStore`，切换模式会挂载另一视图并按当前章位置重排。
+- **纯函数边界**：`types.ts` 定义共享模型；`settings.ts` 统一设置默认值与取值范围；`bookModel.ts` 负责书籍元数据、`BookMeta` 与阅读进度的编码/校验；`bookStorage.ts` 封装文件系统与键值存储两种内容后端；`statsModel.ts` 负责统计页的聚合、排行、成就与图表序列推导；`search.ts`、`reader/searchState.ts`、`reader/history.ts`、`dedupe.ts`、`shelf.ts`、`reading.ts`、`legado/sourceJson.ts` 与 `sync.ts` 的合并/同步计划都是纯函数或纯数据转换，IO 与界面只负责调用它们。阅读器浮层集中放在 `reader/ReaderPanels.tsx`，`Reader.tsx` 只保留阅读状态与事件编排；统计页的展示面板与图表组件拆在 `statsPanels.tsx` / `statsCharts.tsx`。
+- **`quire-layout`**：HTML → arena → CSS 级联（UA 默认样式、按最右复合选择器建规则索引、CSS 变量、`@media` 宽高/print/speech）→ richflow 流式布局（块盒、行盒、图片、列表、表格、ruby、锚点、文本块）→ 生成原生 `Text` 测量请求；测量结果回传后完成最终布局与分页（`break-before/after/inside`、标题跟随、表格行跨页；孤行寡行默认交给贪心铺满，仅按书中 CSS 显式 `orphans`/`widows` 调整）。HTML 解析与级联结果按 html + 排版参数缓存（16 项），供测量与布局两遍复用。`richflow/` 按职责拆为 `style.rs`（基础样式与设置）、`selector.rs`（选择器解析/匹配）、`css.rs`（声明、规则与级联）、`inline.rs`（行内节点）、`types.rs`（布局输出模型）、`json.rs`（样式/结果序列化）、`layout.rs`（块级排版与表格）、`output.rs`（分页与输出）、`introspect.rs`（图片源与搜索文本抽取），`mod.rs` 负责缓存与对外 API。`extractSearchText` 是唯一暴露给 JS 的模块函数，其余通过 Rust API 供 `quire-reader` 调用。
+- **`quire-reader`**：纯 Rust 阅读视图。`chapter.rs` 的 `ChapterStore` 缓存每章原始 HTML、布局结果、页计划与 `RenderIndex`，按排版键（字号、行距、段间距、字体、宽高、字体修订、是否分页）整体失效；主题、翻页动画、标注和高亮不参与排版键；图片尺寸到达时只失效引用该图的章节。`host.rs` 统一分页/滚动共用的跳转参数解析、章节计数、重建 effect 绑定、页边距、交互事件抑制与页面处理器；`render.rs` 统一选区文本定位与 `SelectionPayload` 输出。`measure.rs` 用隐藏的原生 `Text` 层分批（每批 24 个）测量真实行盒，批间自动推进，整章完成后才唤醒视图重建。`RenderIndex` 按 y 建立 boxes / images / blocks 索引与分页页桶，翻页和滚动只取可见图元；滚动模式以 512pt 对齐渲染窗口并带 500pt 预渲染。分页与滚动各自持有 `ChapterStore`，切换模式会挂载另一视图并按当前章位置重排。
 - **性能回归**：`tests/ReaderPerformance.test.tsx` 用 `app.workCounts()` 断言：切换主题 `textMeasures` 增量为 0；同一渲染块内滚动 `ops / commits / mountItems / layouts / textMeasures` 增量均为 0；翻页与搜索跳转 `textMeasures` 增量不超过 8。
 
 ## 存储布局
@@ -155,7 +155,10 @@ src/reading.ts                位置/跳转/链接解析、TXT 章节标题
 src/search.ts                 全文搜索：抽取、归一化、分批扫描、片段高亮
 src/annotations.ts            书签、高亮、笔记的本地存储
 src/stats.ts                  阅读统计模型、聚合与格式化
-src/StatsPage.tsx             统计页（nsh/base/plot 图表、成就、排行）
+src/statsModel.ts             统计页纯函数：排行、成就、卡片、图表序列与提示文案
+src/StatsPage.tsx             统计页状态与布局编排
+src/statsPanels.tsx           统计页报告卡、概览卡、热力图、成就与排行面板
+src/statsCharts.tsx           统计页阅读时长、趋势、格式构成与时段图表
 src/DiscoverPage.tsx          发现页：书源搜索、发现分类、RSS 订阅
 src/discover/                 书源导入/管理/变量与 Cookie 会话、书籍详情页、内置 WebView、列表状态组件
 src/legado/                   Legado 引擎适配、书源/订阅源存储、源 JSON 解析、搜索/发现/RSS、浏览器桥
@@ -173,8 +176,8 @@ src/pack.ts / src/dedupe.ts / src/hash.ts  内容包、重复检测、SHA-256
 src/types.ts / src/theme.ts / src/gbk-table.ts / src/shelf.ts
 src/ui/                       Page、Sheet、CenterDialog、FullscreenDialog、IconButton、Card、Field、BookCover、EmptyState、Loading、Haptics 等
 src/icons/*.svg               界面图标
-ext/quire-layout/             原生排版引擎：lib.rs（模块导出 + Rust API）、richflow.rs（解析/CSS/布局/分页/搜索抽取）、measure.rs（测量结果解析）
-ext/quire-reader/             纯 Rust 阅读视图：lib.rs、chapter.rs（章节缓存/失效）、measure.rs（批量测量层）、paged.rs、scroll.rs、render.rs（绘制与 RenderIndex）
+ext/quire-layout/             原生排版引擎：lib.rs（模块导出 + Rust API）、richflow/（按样式、选择器、CSS、行内、布局、输出与搜索抽取拆分）、measure.rs（测量结果解析）
+ext/quire-reader/             纯 Rust 阅读视图：lib.rs、host.rs（视图共用协议与处理器）、chapter.rs（章节缓存/失效）、measure.rs（批量测量层）、paged.rs、scroll.rs、render.rs（绘制与 RenderIndex）
 ext/quire-epub/               原生文件与 ZIP 访问：流式导入、按需解压、图片尺寸、SHA-256
 ext/quire-legado/             Legado 引擎 FFI：lib.rs（模块接口）、build.rs（下载/链接预编译库）、windows_prebuilt.rs（Windows 预编译 `.lib` 符号修补）
 tests/                        界面/端到端测试：App、ReaderFeatures、ReaderScrollStability、ReaderPerformance、Shelf、Stats、Sync 与 testStorage.ts

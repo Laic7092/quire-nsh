@@ -2,14 +2,17 @@ use crate::chapter::{
     apply_chapter_json, chapter_title, ensure_chapter_loaded, now_ms, typography_key,
     ChapterStore, EnsureOutcome,
 };
+use crate::host::{
+    bind_chapter_effects, bind_measure_and_image_effects, chapter_count, json_or_null,
+    page_handlers, page_margin, parse_jump, ReaderAction,
+};
 use crate::measure::MeasureCoordinator;
 use crate::render::{
-    anchor_y, block_y, locate_selection, num, render_page_content, trimmed_selection,
-    PageHandlers, Palette, RenderIndex,
+    anchor_y, block_y, num, render_page_content, selection_payload, Palette, RenderIndex,
 };
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -87,9 +90,7 @@ struct PageMetrics {
 }
 
 fn page_metrics(settings: &Value, width: f64, height: f64) -> PageMetrics {
-    let margin = num(settings, "pageMargin", 20.0)
-        .clamp(8.0, 48.0)
-        .min(width * 0.25);
+    let margin = page_margin(settings).min(width * 0.25);
     let content_width = (width - margin * 2.0).max(1.0);
     let body_line = (num(settings, "fontSize", 18.0) * num(settings, "lineHeight", 1.7))
         .round()
@@ -198,12 +199,12 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
         suppress_until: 0.0,
     }));
 
-    let jump: Value = serde_json::from_str(&props.jump_json.get_untracked()).unwrap_or(Value::Null);
+    let jump = parse_jump(&props.jump_json.get_untracked());
     {
         let mut st = state.borrow_mut();
-        st.chapter = jump.get("chapter").and_then(Value::as_u64).unwrap_or(0) as u32;
-        st.fraction = jump.get("fraction").and_then(Value::as_f64).unwrap_or(0.0);
-        st.last_jump = jump.get("seq").and_then(Value::as_i64).unwrap_or(0);
+        st.chapter = jump.chapter;
+        st.fraction = jump.fraction;
+        st.last_jump = jump.seq;
     }
 
     let rebuild: Rc<dyn Fn()> = Rc::new({
@@ -219,8 +220,8 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
         let measure = measure.clone();
         let cx = cx;
         move || {
-            let chapters: Value = serde_json::from_str(&props.chapters_json.get_untracked()).unwrap_or(json!([]));
-            let chapter_count = chapters.as_array().map(|a| a.len()).unwrap_or(0) as u32;
+            let chapters = json_or_null(&props.chapters_json.get_untracked());
+            let chapter_count = chapter_count(&chapters);
             if chapter_count == 0 {
                 return;
             }
@@ -233,7 +234,7 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
             let settings_json = props.settings_json.get_untracked().to_string();
             let font_revision = props.font_revision.get_untracked();
             let img_rev = image_rev.get_untracked();
-            let settings: Value = serde_json::from_str(&settings_json).unwrap_or(Value::Null);
+            let settings = json_or_null(&settings_json);
             let metrics = page_metrics(&settings, w, h);
             let content_width = metrics.content_width;
             let content_height = metrics.text_height;
@@ -335,8 +336,7 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
         let width = width;
         let height = height;
         let layout_key = computed(move || {
-            let settings: Value = serde_json::from_str(&props.settings_json.get())
-                .unwrap_or(Value::Null);
+            let settings = json_or_null(&props.settings_json.get());
             let w = width.get();
             let h = height.get();
             let metrics = page_metrics(&settings, w, h);
@@ -351,11 +351,10 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
         effect(move || {
             let _ = layout_key.get();
             if let Some(entry) = entries.get_untracked().get(index.get_untracked()).cloned() {
-                let chapter_count = serde_json::from_str::<Value>(&props.chapters_json.get_untracked())
-                    .ok()
-                    .and_then(|value| value.as_array().map(|items| items.len() as u32))
-                    .unwrap_or(1)
-                    .max(1);
+                let chapter_count = chapter_count(&json_or_null(
+                    &props.chapters_json.get_untracked(),
+                ))
+                .max(1);
                 let mut s = st.borrow_mut();
                 if s.fraction <= 0.0 || s.page == 0 {
                     s.fraction = page_fraction(
@@ -369,40 +368,13 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
             rebuild();
         });
     }
-    {
-        let rebuild = rebuild.clone();
-        effect(move || {
-            let _ = image_rev.get();
-            rebuild();
-        });
-    }
-    {
-        let props = props.clone();
-        let store = store.clone();
-        let rebuild = rebuild.clone();
-        effect(move || {
-            let raw = props.chapter_update_json.get();
-            if apply_chapter_json(&store, &raw) {
-                rebuild();
-            }
-        });
-    }
-    {
-        let props = props.clone();
-        let rebuild = rebuild.clone();
-        effect(move || {
-            let _ = props.chapters_json.get();
-            rebuild();
-        });
-    }
-    {
-        let rebuild = rebuild.clone();
-        let measure = measure.clone();
-        effect(move || {
-            let _ = measure.tick.get();
-            rebuild();
-        });
-    }
+    bind_measure_and_image_effects(&measure, image_rev, rebuild.clone());
+    bind_chapter_effects(
+        props.chapter_update_json,
+        props.chapters_json,
+        store.clone(),
+        rebuild.clone(),
+    );
     {
         let props = props.clone();
         let st = state.clone();
@@ -411,22 +383,19 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
         let index = index;
         let building = building;
         effect(move || {
-            let jump_str = props.jump_json.get();
-            let jump: Value = serde_json::from_str(&jump_str).unwrap_or(Value::Null);
-            let seq = jump.get("seq").and_then(Value::as_i64).unwrap_or(0);
-            if seq == st.borrow().last_jump {
+            let jump = parse_jump(&props.jump_json.get());
+            if jump.seq == st.borrow().last_jump {
                 return;
             }
-            let chapter = jump.get("chapter").and_then(Value::as_u64).unwrap_or(0) as u32;
-            let fraction = jump.get("fraction").and_then(Value::as_f64).unwrap_or(0.0);
+            let chapter = jump.chapter;
             {
                 let mut s = st.borrow_mut();
-                s.last_jump = seq;
+                s.last_jump = jump.seq;
                 s.chapter = chapter;
-                s.fraction = fraction;
+                s.fraction = jump.fraction;
                 s.page = usize::MAX;
-                s.pending_anchor = jump.get("anchor").and_then(Value::as_str).map(str::to_string);
-                s.pending_target = jump.get("target").cloned();
+                s.pending_anchor = jump.anchor;
+                s.pending_target = jump.target;
             }
             entries.set(Vec::new());
             index.set(0);
@@ -475,19 +444,18 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                 index.set(target);
                 let mut s = st.borrow_mut();
                 s.page = e.page_index;
-                let chapter_count = serde_json::from_str::<Value>(&props.chapters_json.get_untracked())
-                    .ok()
-                    .and_then(|value| value.as_array().map(|items| items.len() as u32))
-                    .unwrap_or(1)
-                    .max(1);
+                let chapter_count = chapter_count(&json_or_null(
+                    &props.chapters_json.get_untracked(),
+                ))
+                .max(1);
                 s.fraction = page_fraction(e.chapter, chapter_count, e.page_index, e.page_count);
                 let fraction = s.fraction;
                 drop(s);
                 cx.emit(PagedEvent::Position { chapter: e.chapter, fraction });
                 return true;
             }
-            let chapters: Value = serde_json::from_str(&props.chapters_json.get_untracked()).unwrap_or(json!([]));
-            let count = chapters.as_array().map(|a| a.len()).unwrap_or(0) as u32;
+            let chapters = json_or_null(&props.chapters_json.get_untracked());
+            let count = chapter_count(&chapters);
             if dir > 0 && entry.chapter + 1 < count {
                 let next_ch = entry.chapter + 1;
                 {
@@ -585,8 +553,8 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                 if cur + 1 < list.len() {
                     true
                 } else {
-                    let chapters: Value = serde_json::from_str(&props.chapters_json.get_untracked()).unwrap_or(json!([]));
-                    let count = chapters.as_array().map(|a| a.len()).unwrap_or(0) as u32;
+                    let chapters = json_or_null(&props.chapters_json.get_untracked());
+                    let count = chapter_count(&chapters);
                     entry.chapter + 1 < count
                 }
             } else if cur > 0 {
@@ -810,9 +778,9 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                         let turning_on = turning.get();
                         let w = content_width.get().max(1.0);
                         let h = content_height.get().max(1.0);
-                        let live_settings: Value = serde_json::from_str(&props.settings_json.get()).unwrap_or(Value::Null);
-                        let palette = Palette::from_json(&serde_json::from_str(&props.palette_json.get()).unwrap_or(Value::Null));
-                        let annotations: Value = serde_json::from_str(&props.annotations_json.get()).unwrap_or(Value::Null);
+                        let live_settings = json_or_null(&props.settings_json.get());
+                        let palette = Palette::from_json(&json_or_null(&props.palette_json.get()));
+                        let annotations = json_or_null(&props.annotations_json.get());
                         let live_fade = live_settings
                             .get("pageAnimation")
                             .and_then(Value::as_str)
@@ -824,7 +792,7 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                         let footer_h = metrics.footer_h;
                         let text_top = metrics.text_top;
                         let text_height = metrics.text_height;
-                        let chapters: Value = serde_json::from_str(&props.chapters_json.get()).unwrap_or(json!([]));
+                        let chapters = json_or_null(&props.chapters_json.get());
                         let wf = w as f32;
                         let prev_entry = if i > 0 {
                             list.get(i - 1).cloned()
@@ -869,38 +837,19 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                                 .overflow_hidden()
                                 .selectable(true)
                                 .on_text_selection_change(move |event: &TextSelectionEvent| {
-                                    let (selected, locate_start) = trimmed_selection(
-                                        event.text.as_str(),
-                                        event.start.map(|value| value as usize),
+                                    let payload = selection_payload(
+                                        &selection_layout,
+                                        &page_blocks,
+                                        event,
                                     );
-                                    let (block_id, block_offset, end_block_id, end_block_offset) =
-                                        match locate_selection(
-                                            &selection_layout,
-                                            &page_blocks,
-                                            locate_start,
-                                            &selected,
-                                        ) {
-                                            Some(anchor) => (
-                                                anchor.block_id.into(),
-                                                anchor.block_offset as f64,
-                                                anchor.end_block_id.into(),
-                                                anchor.end_block_offset as f64,
-                                            ),
-                                            None => (
-                                                "".into(),
-                                                -1.0,
-                                                "".into(),
-                                                -1.0,
-                                            ),
-                                        };
                                     cx.emit(PagedEvent::Selection {
                                         chapter: entry.chapter,
-                                        text: event.text.clone().into(),
-                                        start: event.start.map(|value| value as f64).unwrap_or(-1.0),
-                                        block_id,
-                                        block_offset,
-                                        end_block_id,
-                                        end_block_offset,
+                                        text: payload.text,
+                                        start: payload.start,
+                                        block_id: payload.block_id,
+                                        block_offset: payload.block_offset,
+                                        end_block_id: payload.end_block_id,
+                                        end_block_offset: payload.end_block_offset,
                                     });
                                 })
                                 .selection_menu(vec![
@@ -914,28 +863,34 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                             if active {
                                 page_text = page_text.test_id("page-text");
                             }
-                            let st_link = state.clone();
-                            let st_action = state.clone();
-                            let handlers = PageHandlers {
-                                link: Rc::new(move |ch, url| {
-                                    st_link.borrow_mut().suppress_until = now_ms() + 350.0;
-                                    cx.emit(PagedEvent::Link { chapter: ch, url: url.into() });
-                                }),
-                                link_action: Rc::new(move |ch, url, action| {
-                                    st_action.borrow_mut().suppress_until = now_ms() + 350.0;
-                                    cx.emit(PagedEvent::LinkAction {
-                                        chapter: ch,
-                                        url: url.into(),
-                                        action: action.into(),
-                                    });
-                                }),
-                                image: Rc::new(move |src, alt| {
-                                    cx.emit(PagedEvent::Image { src: src.into(), alt: alt.into() });
-                                }),
-                                annotation: Rc::new(move |id| {
-                                    cx.emit(PagedEvent::Annotation { id: id.into() });
-                                }),
-                            };
+                            let handler_state = state.clone();
+                            let handlers = page_handlers(
+                                move || {
+                                    handler_state.borrow_mut().suppress_until = now_ms() + 350.0;
+                                },
+                                move |action| match action {
+                                    ReaderAction::Link { chapter, url } => {
+                                        cx.emit(PagedEvent::Link { chapter, url });
+                                    }
+                                    ReaderAction::LinkAction {
+                                        chapter,
+                                        url,
+                                        action,
+                                    } => {
+                                        cx.emit(PagedEvent::LinkAction {
+                                            chapter,
+                                            url,
+                                            action,
+                                        });
+                                    }
+                                    ReaderAction::Image { src, alt } => {
+                                        cx.emit(PagedEvent::Image { src, alt });
+                                    }
+                                    ReaderAction::Annotation { id } => {
+                                        cx.emit(PagedEvent::Annotation { id });
+                                    }
+                                },
+                            );
                             let children = render_page_content(
                                 &p.layout,
                                 &visible,
@@ -961,7 +916,7 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                             }
                             let page_percent = {
                                 let count = p.page_count.max(1);
-                                let ch_count_int = chapters.as_array().map(|a| a.len()).unwrap_or(1).max(1) as u32;
+                                let ch_count_int = chapter_count(&chapters).max(1);
                                 let fraction = page_fraction(p.chapter, ch_count_int, p.page_index, count);
                                 (((p.chapter as f64 + fraction) / ch_count_int as f64) * 100.0)
                                     .clamp(0.0, 100.0)
