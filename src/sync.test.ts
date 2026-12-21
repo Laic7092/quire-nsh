@@ -8,6 +8,7 @@ import {
   unpackBook,
   type SyncCatalog,
 } from "./sync";
+import { emptyStats } from "./stats";
 import { DEFAULT_SETTINGS, type BookContent, type BookMeta } from "./types";
 
 const BOOK: BookContent = {
@@ -46,6 +47,13 @@ function catalog(patch: Partial<SyncCatalog> = {}): SyncCatalog {
     removed: {},
     settings: { ...DEFAULT_SETTINGS },
     settingsUpdatedAt: 0,
+    annotations: {},
+    annotationRemoved: {},
+    sources: [],
+    rssSources: [],
+    sourcesRemoved: {},
+    rssSourcesRemoved: {},
+    stats: emptyStats(),
     ...patch,
   };
 }
@@ -177,4 +185,195 @@ test("plans local drops, cover moves and remote cleanup", () => {
   expect(plan.uploadCandidates.map((row) => row.id)).toEqual(["local"]);
   expect(plan.downloadCandidates.map((row) => row.id)).toEqual(["cloud"]);
   expect(plan.removals.map((row) => row.path)).toEqual(["blob-hg", "cover-gone"]);
+});
+
+test("merges annotations and sources by timestamp with tombstones", () => {
+  const local = catalog({
+    shelf: [book("a", 100), book("b", 100)],
+    annotations: {
+      a: [
+        {
+          id: "h1",
+          kind: "highlight",
+          chapter: 0,
+          fraction: 0.1,
+          text: "旧",
+          createdAt: 10,
+          updatedAt: 20,
+        },
+        {
+          id: "h2",
+          kind: "note",
+          chapter: 0,
+          fraction: 0.2,
+          text: "保留",
+          note: "本地",
+          createdAt: 10,
+          updatedAt: 30,
+        },
+      ],
+      gone: [
+        {
+          id: "h9",
+          kind: "bookmark",
+          chapter: 0,
+          fraction: 0,
+          text: "",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    },
+    annotationRemoved: { a: { h3: 50 } },
+    sources: [
+      {
+        id: "s1",
+        name: "source",
+        url: "s1",
+        group: "",
+        enabled: true,
+        json: "{\"v\":1}",
+        addedAt: 1,
+        updatedAt: 10,
+      },
+    ],
+    sourcesRemoved: { s2: 40 },
+  });
+  const remote = catalog({
+    shelf: [book("a", 100), book("b", 100)],
+    annotations: {
+      a: [
+        {
+          id: "h1",
+          kind: "highlight",
+          chapter: 0,
+          fraction: 0.1,
+          text: "新",
+          createdAt: 10,
+          updatedAt: 40,
+        },
+        {
+          id: "h2",
+          kind: "note",
+          chapter: 0,
+          fraction: 0.2,
+          text: "保留",
+          note: "远端旧",
+          createdAt: 10,
+          updatedAt: 25,
+        },
+        {
+          id: "h3",
+          kind: "highlight",
+          chapter: 1,
+          fraction: 0.5,
+          text: "已删",
+          createdAt: 5,
+          updatedAt: 30,
+        },
+      ],
+    },
+    sources: [
+      {
+        id: "s1",
+        name: "source",
+        url: "s1",
+        group: "",
+        enabled: true,
+        json: "{\"v\":2}",
+        addedAt: 1,
+        updatedAt: 20,
+      },
+      {
+        id: "s2",
+        name: "deleted",
+        url: "s2",
+        group: "",
+        enabled: true,
+        json: "{}",
+        addedAt: 1,
+        updatedAt: 20,
+      },
+    ],
+  });
+  const merged = mergeCatalogs(local, remote);
+  expect(merged.annotations.a.map((item) => item.id)).toEqual(["h1", "h2"]);
+  expect(merged.annotations.a[0].text).toBe("新");
+  expect(merged.annotations.a[1].note).toBe("本地");
+  expect(merged.annotations.gone).toBeUndefined();
+  expect(merged.annotationRemoved.a).toEqual({ h3: 50 });
+  expect(merged.sources.map((item) => item.json)).toEqual(["{\"v\":2}"]);
+  expect(merged.sourcesRemoved).toEqual({ s2: 40 });
+});
+
+test("merges reading stats per device without double counting", () => {
+  const local = catalog({
+    stats: {
+      version: 1,
+      goalMinutes: 30,
+      days: { "2026-01-01": { seconds: 100, pages: 1, chapters: 0 } },
+      books: {},
+      hours: Array.from({ length: 24 }, () => 0),
+      updatedAt: 100,
+      goalUpdatedAt: 100,
+      resetAt: 0,
+      devices: {
+        devA: {
+          updatedAt: 100,
+          days: { "2026-01-01": { seconds: 100, pages: 1, chapters: 0 } },
+          books: {},
+          hours: Array.from({ length: 24 }, () => 0),
+        },
+      },
+    },
+  });
+  const remote = catalog({
+    stats: {
+      version: 1,
+      goalMinutes: 45,
+      days: { "2026-01-01": { seconds: 60, pages: 2, chapters: 1 } },
+      books: {},
+      hours: Array.from({ length: 24 }, () => 0),
+      updatedAt: 200,
+      goalUpdatedAt: 200,
+      resetAt: 0,
+      devices: {
+        devA: {
+          updatedAt: 100,
+          days: { "2026-01-01": { seconds: 100, pages: 1, chapters: 0 } },
+          books: {},
+          hours: Array.from({ length: 24 }, () => 0),
+        },
+        devB: {
+          updatedAt: 200,
+          days: { "2026-01-01": { seconds: 60, pages: 2, chapters: 1 } },
+          books: {},
+          hours: Array.from({ length: 24 }, () => 0),
+        },
+      },
+    },
+  });
+  const merged = mergeCatalogs(local, remote);
+  expect(merged.stats.days["2026-01-01"].seconds).toBe(160);
+  expect(merged.stats.goalMinutes).toBe(45);
+  const again = mergeCatalogs(catalog({ stats: merged.stats }), catalog({ stats: merged.stats }));
+  expect(again.stats.days["2026-01-01"].seconds).toBe(160);
+  expect(again.data).toBe(0);
+
+  const reset = catalog({
+    stats: {
+      version: 1,
+      goalMinutes: 30,
+      days: {},
+      books: {},
+      hours: Array.from({ length: 24 }, () => 0),
+      updatedAt: 500,
+      goalUpdatedAt: 100,
+      resetAt: 500,
+      devices: {},
+    },
+  });
+  const cleared = mergeCatalogs(catalog({ stats: merged.stats }), reset);
+  expect(cleared.stats.days).toEqual({});
+  expect(cleared.stats.resetAt).toBe(500);
 });

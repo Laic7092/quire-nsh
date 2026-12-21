@@ -199,7 +199,7 @@ export function SourceWebView(props: {
               <Text class="flex-1 text-xs text-muted-foreground">
                 {finishing()
                   ? "正在读取网页状态…"
-                  : "登录或验证完成后点“完成”，状态会同步给书源引擎。"}
+                  : "在网页中完成登录或验证"}
               </Text>
               <TextButton
                 testID="source-webview-done"

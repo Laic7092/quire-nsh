@@ -51,7 +51,7 @@ export function ActivityCard(props: {
         note={
           props.summary().peakMinutes > 0
             ? `日均 ${props.summary().averageMinutes} 分钟 · 最投入 ${formatHour(props.summary().topHour)}`
-            : "每次阅读都会自动累计"
+            : undefined
         }
       >
         <View
@@ -97,7 +97,6 @@ export function ActivityCard(props: {
           <ChartEmpty
             icon={statsIcon}
             title="还没有阅读记录"
-            note="打开一本书翻几页，这里就会开始生长"
           />
         }
       >
@@ -163,14 +162,13 @@ export function TrendCard(props: {
   };
   return (
     <Card style={{ padding: 16, gap: 12 }}>
-      <CardHeader title="专注趋势" note="最近 14 天 · 分钟" />
+      <CardHeader title="专注趋势" note="最近 14 天" />
       <If
         when={props.summary().totalSeconds > 0}
         else={
           <ChartEmpty
             icon={hourglassIcon}
-            title="等待第一条曲线"
-            note="每天读一点，趋势会越来越好看"
+            title="还没有趋势数据"
           />
         }
       >
@@ -325,7 +323,7 @@ export function HourCard(props: {
         note={
           props.summary().peakMinutes > 0
             ? `最常在 ${formatHour(props.summary().topHour)} 阅读 · ${props.summary().peakMinutes} 分钟`
-            : "记录你最投入的阅读时间"
+            : undefined
         }
       />
       <If
@@ -334,7 +332,6 @@ export function HourCard(props: {
           <ChartEmpty
             icon={calendarIcon}
             title="还没有时段数据"
-            note="阅读时会在后台按小时累计"
           />
         }
       >

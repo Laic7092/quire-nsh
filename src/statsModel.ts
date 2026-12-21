@@ -71,10 +71,10 @@ export const FORMAT_NAMES: readonly FormatName[] = ["EPUB", "TXT", "在线"];
 
 export function greetingForNow(now = new Date()): string {
   const hour = now.getHours();
-  if (hour < 6) return "夜深了，还在读吗";
-  if (hour < 12) return "早上好，读一会儿吧";
-  if (hour < 18) return "下午好，继续阅读";
-  return "晚上好，享受阅读";
+  if (hour < 6) return "夜深了";
+  if (hour < 12) return "早上好";
+  if (hour < 18) return "下午好";
+  return "晚上好";
 }
 
 export function formatPercent(percent: number): string {

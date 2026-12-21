@@ -407,3 +407,40 @@ export async function importWebViewCapture(
     ),
   );
 }
+
+export async function probeSearchSource(
+  sourceJson: string,
+  key: string,
+): Promise<Record<string, unknown>[]> {
+  await openEngine();
+  const parsed = JSON.parse(
+    await invoke(withTimeout(Legado.search(sourceJson, key, 1), "测试超时，已跳过")),
+  ) as unknown;
+  return Array.isArray(parsed) ? (parsed as Record<string, unknown>[]) : [];
+}
+
+export async function probeExploreSource(
+  sourceJson: string,
+  url: string,
+  key: string,
+): Promise<SourceBook[]> {
+  await openEngine();
+  const parsed = JSON.parse(
+    await invoke(withTimeout(Legado.explorePage(sourceJson, url, key, 1), "测试超时，已跳过")),
+  ) as unknown;
+  return Array.isArray(parsed) ? (parsed as SourceBook[]) : [];
+}
+
+export async function probeRssSource(
+  sourceJson: string,
+  sortUrl: string,
+): Promise<RssPage> {
+  await openEngine();
+  const parsed = JSON.parse(
+    await invoke(withTimeout(Legado.rssArticles(sourceJson, sortUrl), "测试超时，已跳过")),
+  ) as Partial<RssPage>;
+  return {
+    articles: Array.isArray(parsed.articles) ? (parsed.articles as RssArticle[]) : [],
+    nextUrl: typeof parsed.nextUrl === "string" ? parsed.nextUrl : "",
+  };
+}

@@ -2,8 +2,10 @@ import { expect, test } from "nsh/test";
 import { Storage } from "nsh";
 import {
   annotationKey,
+  loadAnnotationRemovals,
   loadAnnotations,
   sameHighlightRegion,
+  saveAnnotations,
   selectionAnchorOf,
   selectionOfAnnotation,
   type BookAnnotation,
@@ -206,4 +208,20 @@ test("derives selection anchors and annotation selections without losing ends", 
   expect(selection.blockId).toBe("b2");
   expect(selection.endBlockId).toBe("b3");
   expect(selection.endBlockOffset).toBe(3);
+});
+
+test("stamps annotation updates and records removal tombstones", async () => {
+  const first = annotation({ id: "h1", createdAt: 100 });
+  await saveAnnotations("annsync1", [first]);
+  const loaded = await loadAnnotations("annsync1");
+  expect(loaded[0].updatedAt).toBeGreaterThan(0);
+  const stamp = loaded[0].updatedAt!;
+  await saveAnnotations("annsync1", [{ ...loaded[0], note: "补充" }]);
+  const edited = await loadAnnotations("annsync1");
+  expect(edited[0].note).toBe("补充");
+  expect(edited[0].updatedAt!).toBeGreaterThanOrEqual(stamp);
+  await saveAnnotations("annsync1", []);
+  expect(await loadAnnotations("annsync1")).toEqual([]);
+  const removed = await loadAnnotationRemovals();
+  expect(removed.annsync1.h1).toBeGreaterThan(0);
 });

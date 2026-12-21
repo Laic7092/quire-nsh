@@ -17,7 +17,7 @@ import {
   rssCategoriesFor,
   rssContentHtml,
 } from "../legado/rss";
-import { loadRssSources } from "../legado/sources";
+import { loadRssSources, sourcesRevision } from "../legado/sources";
 import type { RssArticle, RssSourceEntry } from "../legado/types";
 import { messageOf } from "../theme";
 import { EmptyState } from "../ui/EmptyState";
@@ -64,6 +64,7 @@ export function RssPage(props: RssPageProps) {
   };
 
   effect(() => {
+    void sourcesRevision();
     void loadRssSources().then((list) => {
       if (cancelled) return;
       rssSources.set(list);
@@ -81,7 +82,7 @@ export function RssPage(props: RssPageProps) {
       rssNextUrl.set("");
       rssNote.set(
         rssSources().length === 0
-          ? "还没有订阅源，可以在导入书源里一起导入"
+          ? "还没有订阅源"
           : "没有启用的订阅源",
       );
       return;
@@ -192,7 +193,7 @@ export function RssPage(props: RssPageProps) {
       largeTitle={false}
       testID="discover-rss-page"
       desktopBack={{ label: "返回发现", testID: "discover-rss-back", onPress: props.onBack }}
-      desktopSubtitle={rssSource() ? `订阅 · ${rssSource()?.name}` : "订阅源文章"}
+      desktopSubtitle={rssSource()?.name ?? ""}
     >
       <View class="flex-1 bg-background">
         <View class="px-4 pb-1.5 pt-1">
@@ -268,10 +269,7 @@ export function RssPage(props: RssPageProps) {
               note={
                 rssBusy()
                   ? rssNote() || "正在加载…"
-                  : rssNote() ||
-                    (rssSources().length === 0
-                      ? "还没有订阅源，可以在导入书源里一起导入"
-                      : "选择上面的订阅源加载文章")
+                  : rssNote() || (rssSources().length === 0 ? "还没有订阅源" : undefined)
               }
             />
           }

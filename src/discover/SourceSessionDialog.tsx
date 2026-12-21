@@ -180,7 +180,7 @@ export function SourceSessionDialog(props: {
     web.set({
       url,
       title: `登录 ${source.name}`,
-      note: "在网页里完成登录或验证，然后点“完成”。Cookie 会同步给这个书源。",
+      note: "在网页中完成登录或验证",
       harvest: true,
       onDone: (capture) => {
         void syncWebLogin(source, capture);
@@ -258,9 +258,9 @@ export function SourceSessionDialog(props: {
               <View class="gap-2">
                 <View class="gap-0.5">
                   <Text class="text-xs font-medium text-muted-foreground">书源变量</Text>
-                  <Text class="text-xs text-muted-foreground">
-                    {variableHint() || "给书源脚本保存的一些配置值，按名称和值填写即可。"}
-                  </Text>
+                  <If when={variableHint().length > 0}>
+                    <Text class="text-xs text-muted-foreground">{variableHint()}</Text>
+                  </If>
                 </View>
                 <If when={variableMode() === "raw"}>
                   <Input
@@ -272,9 +272,6 @@ export function SourceSessionDialog(props: {
                     class="rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground"
                     style={{ minHeight: 80 }}
                   />
-                  <Text class="text-xs text-muted-foreground">
-                    当前变量不是键值对象，按原文本编辑。
-                  </Text>
                 </If>
                 <If when={variableMode() === "pairs"}>
                   <View testID="source-variable-editor" class="gap-2">
@@ -332,9 +329,6 @@ export function SourceSessionDialog(props: {
               <View class="gap-2">
                 <View class="gap-0.5">
                   <Text class="text-xs font-medium text-muted-foreground">Cookie</Text>
-                  <Text class="text-xs text-muted-foreground">
-                    保存后会随这个书源的请求自动带上。
-                  </Text>
                 </View>
                 <If when={canWebLogin() || cookieRows().length > 0}>
                   <View class="flex-row flex-wrap items-center gap-2">
@@ -406,9 +400,11 @@ export function SourceSessionDialog(props: {
                 </View>
               </View>
             </If>
-            <Text testID="source-session-note" class="text-xs text-muted-foreground">
-              {note() || "修改只影响当前书源"}
-            </Text>
+            <If when={note().length > 0}>
+              <Text testID="source-session-note" class="text-xs text-muted-foreground">
+                {note()}
+              </Text>
+            </If>
           </View>
         </Scroll>
       </View>

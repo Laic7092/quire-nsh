@@ -12,6 +12,7 @@ import { findDuplicateBook } from "./dedupe";
 import { parseTxt } from "./txt";
 import { fetchOnlineChapterHtml } from "./legado/search";
 import { encodeStoredMeta, parseBookMeta, parseReadingProgress, parseStoredMeta, storedMetaOfBook } from "./bookModel";
+import { clearAnnotations } from "./annotations";
 import { normalizeSettings } from "./settings";
 import {
   DEFAULT_SETTINGS,
@@ -225,7 +226,7 @@ export async function deleteContent(id: string): Promise<void> {
   await removeContentFiles(id, open.get(id));
   await Storage.removeItem(PROGRESS_PREFIX + id);
   await Storage.removeItem(COVER_CACHE_PREFIX + id);
-  await Storage.removeItem("quire.annotations." + id);
+  await clearAnnotations(id);
 }
 
 export async function releaseContent(id: string): Promise<void> {
@@ -564,6 +565,17 @@ export async function saveOnlineBook(input: {
   });
   await storage.writeMeta(metaJson);
   open.delete(id);
+  const online: OnlineBookRef = {
+    ...input.online,
+    ...(input.chapters.length > 0
+      ? {
+          chapters: input.chapters.map((chapter) => ({
+            title: chapter.title,
+            url: chapter.url,
+          })),
+        }
+      : {}),
+  };
   return {
     id,
     title: input.name,
@@ -576,8 +588,32 @@ export async function saveOnlineBook(input: {
     local: true,
     cloud: false,
     ...(cover ? { cover } : {}),
-    online: input.online,
+    online,
   };
+}
+
+export async function ensureOnlineBook(book: BookMeta): Promise<BookMeta> {
+  const online = book.online;
+  if (!online) return book;
+  const existing = await loadBook(book.id).catch(() => null);
+  if (existing) return { ...book, local: true };
+  const chapters = (online.chapters ?? []).map((chapter, index) => ({
+    title: chapter.title || "未命名章节",
+    src: chapter.url || `#${index}`,
+  }));
+  const metaJson = encodeStoredMeta({
+    title: book.title,
+    author: book.author,
+    format: book.format,
+    toc: chapters.map((chapter, index) => ({ title: chapter.title, chapter: index })),
+    chapters,
+    images: book.cover ? [{ key: book.cover.key, mime: book.cover.mime }] : [],
+    ...(book.cover ? { cover: book.cover } : {}),
+    online,
+  });
+  await bookStorage(book.id).writeMeta(metaJson);
+  open.delete(book.id);
+  return { ...book, local: true };
 }
 
 export class DuplicateBookError extends Error {

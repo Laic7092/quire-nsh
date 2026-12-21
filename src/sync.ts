@@ -27,6 +27,19 @@ import { sha256Hex } from "./hash";
 import { packBook, unpackBook } from "./pack";
 import { normalizeSettings } from "./settings";
 import { parseBookMeta, parseReadingProgress } from "./bookModel";
+import {
+  parseAnnotations,
+  parseAnnotationRemovals,
+  type BookAnnotation,
+} from "./annotations";
+import type { SourceEntry } from "./legado/types";
+import { parseSourceEntries, parseSourceRemovals } from "./legado/sources";
+import {
+  emptyStats,
+  mergeReadingStats,
+  parseReadingStats,
+  type ReadingStats,
+} from "./stats";
 
 export { sha256Hex } from "./hash";
 export { packBook, unpackBook } from "./pack";
@@ -121,6 +134,13 @@ export interface SyncCatalog {
   removed: Record<string, number>;
   settings: ReaderSettings;
   settingsUpdatedAt: number;
+  annotations: Record<string, BookAnnotation[]>;
+  annotationRemoved: Record<string, Record<string, number>>;
+  sources: SourceEntry[];
+  rssSources: SourceEntry[];
+  sourcesRemoved: Record<string, number>;
+  rssSourcesRemoved: Record<string, number>;
+  stats: ReadingStats;
 }
 
 export interface SyncProblem {
@@ -135,6 +155,7 @@ export interface SyncReport {
   deleted: number;
   added: number;
   places: number;
+  data: number;
   problems: SyncProblem[];
   stopped: boolean;
 }
@@ -146,6 +167,7 @@ export function syncReportText(report: SyncReport): string {
     report.deleted === 0 &&
     report.added === 0 &&
     report.places === 0 &&
+    report.data === 0 &&
     report.problems.length === 0 &&
     !report.stopped
   ) {
@@ -157,6 +179,7 @@ export function syncReportText(report: SyncReport): string {
   if (report.uploaded > 0) parts.push(`上传 ${report.uploaded} 个文件`);
   if (report.deleted > 0) parts.push(`删除 ${report.deleted} 个文件`);
   if (report.places > 0) parts.push(`更新 ${report.places} 处进度`);
+  if (report.data > 0) parts.push(`更新 ${report.data} 项数据`);
   if (report.problems.length > 0) parts.push(`${report.problems.length} 项没有完成`);
   const head = report.stopped ? "已停止（做完了这些）" : "已同步";
   return head + " · " + parts.join(" · ");
@@ -209,6 +232,13 @@ export function parseCatalog(text: string | null): SyncCatalog | null {
     const progress = Array.isArray(raw.progress)
       ? raw.progress.map(parseProgressEntry).filter((entry): entry is SyncProgressEntry => entry !== null)
       : [];
+    const annotations: Record<string, BookAnnotation[]> = {};
+    if (raw.annotations && typeof raw.annotations === "object" && !Array.isArray(raw.annotations)) {
+      for (const [bookId, list] of Object.entries(raw.annotations as Record<string, unknown>)) {
+        const parsed = parseAnnotations(list);
+        if (parsed.length > 0) annotations[bookId] = parsed;
+      }
+    }
     return {
       version: numberOr(raw.version, 1),
       updated: numberOr(raw.updated, 0),
@@ -217,6 +247,13 @@ export function parseCatalog(text: string | null): SyncCatalog | null {
       removed: normalizeRemoved(raw.removed),
       settings: normalizeSettings(raw.settings),
       settingsUpdatedAt: numberOr(raw.settingsUpdatedAt, 0),
+      annotations,
+      annotationRemoved: parseAnnotationRemovals(raw.annotationRemoved),
+      sources: parseSourceEntries(raw.sources),
+      rssSources: parseSourceEntries(raw.rssSources),
+      sourcesRemoved: parseSourceRemovals(raw.sourcesRemoved),
+      rssSourcesRemoved: parseSourceRemovals(raw.rssSourcesRemoved),
+      stats: raw.stats ? parseReadingStats(raw.stats) : emptyStats(),
     };
   } catch {
     return null;
@@ -229,8 +266,165 @@ export interface MergeResult {
   removed: Record<string, number>;
   settings: ReaderSettings;
   settingsUpdatedAt: number;
+  annotations: Record<string, BookAnnotation[]>;
+  annotationRemoved: Record<string, Record<string, number>>;
+  sources: SourceEntry[];
+  rssSources: SourceEntry[];
+  sourcesRemoved: Record<string, number>;
+  rssSourcesRemoved: Record<string, number>;
+  stats: ReadingStats;
   added: number;
   places: number;
+  data: number;
+}
+
+function sourceSignature(source: SourceEntry): string {
+  return JSON.stringify([
+    source.name,
+    source.url,
+    source.group,
+    source.enabled,
+    source.json,
+    source.addedAt ?? 0,
+    source.updatedAt ?? 0,
+  ]);
+}
+
+function sourceListSignature(entries: SourceEntry[], removed: Record<string, number>): string {
+  const rows = [...entries].sort((a, b) => a.id.localeCompare(b.id)).map(sourceSignature);
+  const gone = Object.entries(removed).sort((a, b) => a[0].localeCompare(b[0]));
+  return JSON.stringify([rows, gone]);
+}
+
+function mergeSources(
+  localEntries: SourceEntry[],
+  localRemoved: Record<string, number>,
+  remoteEntries: SourceEntry[],
+  remoteRemoved: Record<string, number>,
+): { entries: SourceEntry[]; removed: Record<string, number>; changed: boolean } {
+  const removed: Record<string, number> = { ...localRemoved };
+  for (const [id, at] of Object.entries(remoteRemoved)) {
+    removed[id] = Math.max(removed[id] ?? 0, at);
+  }
+  const byId = new Map<string, SourceEntry>();
+  for (const source of localEntries) byId.set(source.id, { ...source });
+  for (const source of remoteEntries) {
+    const current = byId.get(source.id);
+    if (!current) {
+      byId.set(source.id, { ...source });
+    } else if ((source.updatedAt ?? 0) > (current.updatedAt ?? 0)) {
+      byId.set(source.id, { ...source });
+    }
+  }
+  const entries: SourceEntry[] = [];
+  for (const source of byId.values()) {
+    const at = removed[source.id];
+    const updatedAt = source.updatedAt ?? source.addedAt ?? 0;
+    if (at !== undefined) {
+      if (at >= updatedAt) continue;
+      delete removed[source.id];
+    }
+    entries.push(source);
+  }
+  const changed =
+    sourceListSignature(entries, removed) !== sourceListSignature(localEntries, localRemoved);
+  return { entries, removed, changed };
+}
+
+function annotationSignature(item: BookAnnotation): string {
+  return JSON.stringify([
+    item.kind,
+    item.chapter,
+    item.fraction,
+    item.start ?? null,
+    item.blockId ?? null,
+    item.blockOffset ?? null,
+    item.endBlockId ?? null,
+    item.endBlockOffset ?? null,
+    item.text,
+    item.note ?? null,
+    item.createdAt ?? 0,
+    item.updatedAt ?? item.createdAt ?? 0,
+  ]);
+}
+
+function annotationMapSignature(
+  active: Record<string, BookAnnotation[]>,
+  removed: Record<string, Record<string, number>>,
+  shelfIds: Set<string>,
+): string {
+  const books = new Set<string>([...Object.keys(active), ...Object.keys(removed)]);
+  const rows: unknown[] = [];
+  for (const bookId of [...books].sort()) {
+    if (!shelfIds.has(bookId)) continue;
+    const list = [...(active[bookId] ?? [])]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map(annotationSignature);
+    const gone = Object.entries(removed[bookId] ?? {}).sort((a, b) => a[0].localeCompare(b[0]));
+    if (list.length > 0 || gone.length > 0) rows.push([bookId, list, gone]);
+  }
+  return JSON.stringify(rows);
+}
+
+function mergeAnnotations(
+  local: Record<string, BookAnnotation[]>,
+  localRemoved: Record<string, Record<string, number>>,
+  remote: Record<string, BookAnnotation[]>,
+  remoteRemoved: Record<string, Record<string, number>>,
+  shelfIds: Set<string>,
+): {
+  active: Record<string, BookAnnotation[]>;
+  removed: Record<string, Record<string, number>>;
+  changed: boolean;
+} {
+  const removed: Record<string, Record<string, number>> = {};
+  for (const [bookId, row] of Object.entries(localRemoved)) {
+    if (!shelfIds.has(bookId)) continue;
+    removed[bookId] = { ...row };
+  }
+  for (const [bookId, row] of Object.entries(remoteRemoved)) {
+    if (!shelfIds.has(bookId)) continue;
+    const target = { ...(removed[bookId] ?? {}) };
+    for (const [id, at] of Object.entries(row)) {
+      target[id] = Math.max(target[id] ?? 0, at);
+    }
+    removed[bookId] = target;
+  }
+  const books = new Set<string>([
+    ...Object.keys(local),
+    ...Object.keys(remote),
+    ...Object.keys(removed),
+  ]);
+  const active: Record<string, BookAnnotation[]> = {};
+  for (const bookId of books) {
+    if (!shelfIds.has(bookId)) continue;
+    const records = new Map<string, BookAnnotation>();
+    for (const item of local[bookId] ?? []) records.set(item.id, item);
+    for (const item of remote[bookId] ?? []) {
+      const current = records.get(item.id);
+      const nextAt = item.updatedAt ?? item.createdAt ?? 0;
+      const currentAt = current ? (current.updatedAt ?? current.createdAt ?? 0) : -1;
+      if (!current || nextAt > currentAt) records.set(item.id, item);
+    }
+    const tombstones = { ...(removed[bookId] ?? {}) };
+    const list: BookAnnotation[] = [];
+    for (const item of records.values()) {
+      const updatedAt = item.updatedAt ?? item.createdAt ?? 0;
+      const at = tombstones[item.id];
+      if (at !== undefined) {
+        if (at >= updatedAt) continue;
+        delete tombstones[item.id];
+      }
+      list.push(item);
+    }
+    if (list.length > 0) active[bookId] = list;
+    if (Object.keys(tombstones).length > 0) removed[bookId] = tombstones;
+    else delete removed[bookId];
+  }
+  const changed =
+    annotationMapSignature(active, removed, shelfIds) !==
+    annotationMapSignature(local, localRemoved, shelfIds);
+  return { active, removed, changed };
 }
 
 export function mergeCatalogs(local: SyncCatalog, remote: SyncCatalog | null): MergeResult {
@@ -270,6 +464,9 @@ export function mergeCatalogs(local: SyncCatalog, remote: SyncCatalog | null): M
         if (existing.bytes === undefined && row.bytes !== undefined) existing.bytes = row.bytes;
         if (hasCloudCopy(row) && !hasCloudCopy(existing)) existing.cloud = true;
         if (!existing.cover && row.cover) existing.cover = { ...row.cover };
+        if (row.online) {
+          existing.online = { ...row.online, ...(existing.online ?? {}) };
+        }
         if (existing.addedAt === 0 && row.addedAt > 0) existing.addedAt = row.addedAt;
         if (row.addedAt > 0 && row.addedAt < existing.addedAt) existing.addedAt = row.addedAt;
         if (row.openedAt > existing.openedAt) existing.openedAt = row.openedAt;
@@ -334,14 +531,49 @@ export function mergeCatalogs(local: SyncCatalog, remote: SyncCatalog | null): M
     settings = remote.settings;
     settingsUpdatedAt = remote.settingsUpdatedAt;
   }
+
+  const mergedAnnotations = mergeAnnotations(
+    local.annotations,
+    local.annotationRemoved,
+    remote?.annotations ?? {},
+    remote?.annotationRemoved ?? {},
+    shelfIds,
+  );
+  const mergedSources = mergeSources(
+    local.sources,
+    local.sourcesRemoved,
+    remote?.sources ?? [],
+    remote?.sourcesRemoved ?? {},
+  );
+  const mergedRss = mergeSources(
+    local.rssSources,
+    local.rssSourcesRemoved,
+    remote?.rssSources ?? [],
+    remote?.rssSourcesRemoved ?? {},
+  );
+  const stats = mergeReadingStats(local.stats, remote?.stats ?? null);
+  const statsChanged = JSON.stringify(stats) !== JSON.stringify(local.stats);
+  const data =
+    (mergedAnnotations.changed ? 1 : 0) +
+    (mergedSources.changed ? 1 : 0) +
+    (mergedRss.changed ? 1 : 0) +
+    (statsChanged ? 1 : 0);
   return {
     books,
     progress,
     removed,
     settings,
     settingsUpdatedAt,
+    annotations: mergedAnnotations.active,
+    annotationRemoved: mergedAnnotations.removed,
+    sources: mergedSources.entries,
+    rssSources: mergedRss.entries,
+    sourcesRemoved: mergedSources.removed,
+    rssSourcesRemoved: mergedRss.removed,
+    stats,
     added,
     places,
+    data,
   };
 }
 
@@ -354,6 +586,13 @@ function catalogOf(input: SyncInput): SyncCatalog {
     removed: input.removed,
     settings: input.settings,
     settingsUpdatedAt: input.settingsUpdatedAt,
+    annotations: input.annotations,
+    annotationRemoved: input.annotationRemoved,
+    sources: input.sources,
+    rssSources: input.rssSources,
+    sourcesRemoved: input.sourcesRemoved,
+    rssSourcesRemoved: input.rssSourcesRemoved,
+    stats: input.stats,
   };
 }
 
@@ -372,6 +611,20 @@ function cleanBook(book: BookMeta): BookMeta {
     ...(book.contentHash ? { contentHash: book.contentHash } : {}),
     ...(book.sourceHash ? { sourceHash: book.sourceHash } : {}),
     ...(book.bytes !== undefined ? { bytes: book.bytes } : {}),
+    ...(book.online
+      ? {
+          online: {
+            sourceId: book.online.sourceId,
+            bookUrl: book.online.bookUrl,
+            ...(book.online.tocUrl ? { tocUrl: book.online.tocUrl } : {}),
+            ...(book.online.coverUrl ? { coverUrl: book.online.coverUrl } : {}),
+            ...(book.online.intro ? { intro: book.online.intro } : {}),
+            ...(book.online.chapters && book.online.chapters.length > 0
+              ? { chapters: book.online.chapters }
+              : {}),
+          },
+        }
+      : {}),
   };
 }
 
@@ -454,6 +707,13 @@ function catalogOfMerge(merged: MergeResult, updated: number): SyncCatalog {
     removed: merged.removed,
     settings: merged.settings,
     settingsUpdatedAt: merged.settingsUpdatedAt,
+    annotations: merged.annotations,
+    annotationRemoved: merged.annotationRemoved,
+    sources: merged.sources,
+    rssSources: merged.rssSources,
+    sourcesRemoved: merged.sourcesRemoved,
+    rssSourcesRemoved: merged.rssSourcesRemoved,
+    stats: merged.stats,
   };
 }
 
@@ -464,6 +724,13 @@ export interface SyncInput {
   settings: ReaderSettings;
   settingsUpdatedAt: number;
   removed: Record<string, number>;
+  annotations: Record<string, BookAnnotation[]>;
+  annotationRemoved: Record<string, Record<string, number>>;
+  sources: SourceEntry[];
+  rssSources: SourceEntry[];
+  sourcesRemoved: Record<string, number>;
+  rssSourcesRemoved: Record<string, number>;
+  stats: ReadingStats;
   onProgress?: (done: number, total: number) => void;
   shouldStop?: () => boolean;
 }
@@ -474,6 +741,13 @@ export interface SyncOutcome {
   settings: ReaderSettings;
   settingsUpdatedAt: number;
   removed: Record<string, number>;
+  annotations: Record<string, BookAnnotation[]>;
+  annotationRemoved: Record<string, Record<string, number>>;
+  sources: SourceEntry[];
+  rssSources: SourceEntry[];
+  sourcesRemoved: Record<string, number>;
+  rssSourcesRemoved: Record<string, number>;
+  stats: ReadingStats;
   report: SyncReport;
   droppedLocal: string[];
 }
@@ -487,6 +761,7 @@ export async function performSync(input: SyncInput): Promise<SyncOutcome> {
     deleted: 0,
     added: 0,
     places: 0,
+    data: 0,
     problems: [],
     stopped: false,
   };
@@ -506,6 +781,7 @@ export async function performSync(input: SyncInput): Promise<SyncOutcome> {
   const merged = mergeCatalogs(local, remote);
   report.added = merged.added;
   report.places = merged.places;
+  report.data = merged.data;
 
   const operations = planSyncOperations(local, remote, merged);
   const uploadCovers: { book: BookMeta; bytes: Uint8Array }[] = [];
@@ -568,6 +844,13 @@ export async function performSync(input: SyncInput): Promise<SyncOutcome> {
     settings: merged.settings,
     settingsUpdatedAt: merged.settingsUpdatedAt,
     removed: merged.removed,
+    annotations: merged.annotations,
+    annotationRemoved: merged.annotationRemoved,
+    sources: merged.sources,
+    rssSources: merged.rssSources,
+    sourcesRemoved: merged.sourcesRemoved,
+    rssSourcesRemoved: merged.rssSourcesRemoved,
+    stats: merged.stats,
     report,
     droppedLocal: operations.droppedLocal,
   };

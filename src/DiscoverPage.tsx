@@ -32,6 +32,7 @@ import {
   loadRssSources,
   loadSources,
   seedSourceVariable,
+  sourcesRevision,
 } from "./legado/sources";
 import type {
   BookSourceEntry,
@@ -89,6 +90,7 @@ function MoreMenu(props: {
 
   const trigger = (
     <View
+      testID="discover-more"
       class="items-center justify-center rounded-full active:opacity-70"
       style={{ width: 44, height: 44, borderRadius: 22 }}
     >
@@ -159,10 +161,11 @@ export function DiscoverPage(props: DiscoverPageProps) {
     const source = exploreSource();
     const category = exploreCategories().find((item) => item.url === exploreCategoryUrl());
     if (source && category) return `${source.name} · ${category.title}`;
-    return "发现书源分类";
+    return "";
   });
 
   effect(() => {
+    void sourcesRevision();
     void reloadSources();
     return () => {
       cancelled = true;
@@ -183,9 +186,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
     if (list.length === 0) {
       exploreHits.set([]);
       exploreNote.set(
-        sources().length === 0
-          ? "还没有书源，点右上角菜单选择「导入书源」"
-          : "没有启用带发现页（exploreUrl）的书源",
+        sources().length === 0 ? "还没有书源" : "没有可用的发现书源",
       );
       return;
     }
@@ -461,9 +462,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
                 exploreBusy()
                   ? exploreNote() || "正在加载…"
                   : exploreNote() ||
-                    (exploreSources().length === 0
-                      ? "没有启用的书源带发现页"
-                      : "选择上面的分类加载书籍")
+                    (exploreSources().length === 0 ? "没有可用的发现书源" : undefined)
               }
             />
           }

@@ -142,6 +142,28 @@ function parseFont(value: unknown): BookFont | null {
   };
 }
 
+export function parseOnlineRef(value: unknown): OnlineBookRef | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Partial<OnlineBookRef>;
+  if (typeof row.sourceId !== "string" || typeof row.bookUrl !== "string") return null;
+  const chapters = Array.isArray(row.chapters)
+    ? row.chapters
+        .filter(
+          (chapter): chapter is { title: string; url: string } =>
+            !!chapter && typeof chapter.title === "string" && typeof chapter.url === "string",
+        )
+        .map((chapter) => ({ title: chapter.title, url: chapter.url }))
+    : [];
+  return {
+    sourceId: row.sourceId,
+    bookUrl: row.bookUrl,
+    ...(typeof row.tocUrl === "string" && row.tocUrl ? { tocUrl: row.tocUrl } : {}),
+    ...(typeof row.coverUrl === "string" && row.coverUrl ? { coverUrl: row.coverUrl } : {}),
+    ...(typeof row.intro === "string" && row.intro ? { intro: row.intro } : {}),
+    ...(chapters.length > 0 ? { chapters } : {}),
+  };
+}
+
 function parseCover(value: unknown): BookCover | null {
   const image = parseImage(value);
   return image ? { key: image.key, mime: image.mime } : null;
@@ -166,8 +188,7 @@ export function parseStoredMeta(raw: string): BookText | null {
       .map(parseFont)
       .filter((font): font is BookFont => font !== null);
     const cover = parseCover(parsed.cover);
-    const online =
-      parsed.online && typeof parsed.online === "object" ? parsed.online : undefined;
+    const online = parseOnlineRef(parsed.online) ?? undefined;
     return {
       title: String(parsed.title ?? ""),
       author: String(parsed.author ?? ""),
@@ -217,7 +238,7 @@ export function parseBookMeta(value: unknown): BookMeta | null {
     ...(sourceHash ? { sourceHash } : {}),
     ...(typeof row.bytes === "number" && Number.isFinite(row.bytes) ? { bytes: row.bytes } : {}),
     ...(row.local === false ? { local: false } : {}),
-    ...(row.online && typeof row.online === "object" ? { online: row.online } : {}),
+    ...(parseOnlineRef(row.online) ? { online: parseOnlineRef(row.online)! } : {}),
     cloud,
   };
 }

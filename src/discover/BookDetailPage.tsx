@@ -319,9 +319,6 @@ export function BookDetailPage(props: {
               <If when={(detail()?.downloads.length ?? 0) > 0}>
                 <View class="gap-2 rounded-xl border border-border bg-card p-3">
                   <Text class="text-sm font-medium text-foreground">下载全本</Text>
-                  <Text class="text-xs text-muted-foreground">
-                    TXT 下载完成后会自动导入书架并分章，可直接离线阅读。
-                  </Text>
                   <View class="flex-row flex-wrap gap-2">
                     <Each
                       of={detail()?.downloads ?? []}

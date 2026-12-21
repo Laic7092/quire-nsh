@@ -6,6 +6,7 @@ export interface SourceEntry {
   enabled: boolean;
   json: string;
   addedAt: number;
+  updatedAt?: number;
 }
 
 export type BookSourceEntry = SourceEntry;

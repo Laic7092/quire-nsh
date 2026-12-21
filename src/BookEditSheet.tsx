@@ -181,9 +181,11 @@ export function BookEditSheet(props: {
           testID="book-edit-author"
           onChange={author.set}
         />
-        <Text testID="book-edit-note" class="text-xs text-muted-foreground">
-          {note() || "修改只影响书架上的信息和封面，不会改动正文内容"}
-        </Text>
+        <If when={note().length > 0}>
+          <Text testID="book-edit-note" class="text-xs text-muted-foreground">
+            {note()}
+          </Text>
+        </If>
       </View>
     </Sheet>
   );

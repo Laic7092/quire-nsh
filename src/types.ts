@@ -67,6 +67,7 @@ export interface OnlineBookRef {
   tocUrl?: string;
   coverUrl?: string;
   intro?: string;
+  chapters?: { title: string; url: string }[];
 }
 
 export interface BookText {

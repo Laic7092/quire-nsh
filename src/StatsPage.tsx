@@ -3,7 +3,6 @@ import {
   effect,
   Scroll,
   signal,
-  Text,
   token,
   untracked,
   View,
@@ -179,7 +178,6 @@ export function StatsPage(props: StatsPageProps) {
       testID="stats-page"
       iosHeaderItems={iosHeaderItems()}
       actions={headerActions}
-      desktopSubtitle="阅读统计 · 数据仅保存在本机"
     >
       <View class="flex-1" style={{ backgroundColor: token("background") }}>
         <Scroll class="flex-1" keyboardDismissMode="interactive">
@@ -245,9 +243,6 @@ export function StatsPage(props: StatsPageProps) {
             <HeatmapCard cells={heatCells} />
             <AchievementsCard achievements={achievements} wide={wide} />
             <RankingCard entries={topBooksList} covers={covers} onOpen={props.onOpen} />
-            <Text class="text-xs text-muted-foreground" style={{ textAlign: "center" }}>
-              所有统计只保存在这台设备 · 打开书就会自动记录
-            </Text>
           </View>
         </Scroll>
       </View>

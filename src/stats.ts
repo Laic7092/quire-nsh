@@ -16,6 +16,13 @@ export interface BookReading {
   lastAt: number;
 }
 
+export interface StatsBucket {
+  updatedAt: number;
+  days: Record<string, DayReading>;
+  books: Record<string, BookReading>;
+  hours: number[];
+}
+
 export interface ReadingStats {
   version: 1;
   goalMinutes: number;
@@ -23,6 +30,9 @@ export interface ReadingStats {
   books: Record<string, BookReading>;
   hours: number[];
   updatedAt: number;
+  goalUpdatedAt?: number;
+  resetAt?: number;
+  devices?: Record<string, StatsBucket>;
 }
 
 export interface DayPoint {
@@ -60,6 +70,18 @@ export interface StatsSummary {
 export const GOAL_OPTIONS = [15, 30, 45, 60];
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
+const DEVICE_KEY = "quire.stats.device";
+let cachedDeviceId: string | null = null;
+
+export function emptyBucket(): StatsBucket {
+  return {
+    updatedAt: 0,
+    days: {},
+    books: {},
+    hours: Array.from({ length: 24 }, () => 0),
+  };
+}
+
 export function emptyStats(goalMinutes = 30): ReadingStats {
   return {
     version: 1,
@@ -68,6 +90,9 @@ export function emptyStats(goalMinutes = 30): ReadingStats {
     books: {},
     hours: Array.from({ length: 24 }, () => 0),
     updatedAt: 0,
+    goalUpdatedAt: 0,
+    resetAt: 0,
+    devices: {},
   };
 }
 
@@ -92,50 +117,187 @@ export function addDays(date: Date, days: number): Date {
   return next;
 }
 
-function normalize(raw: unknown): ReadingStats {
+function normalizeDays(value: unknown): Record<string, DayReading> {
+  const out: Record<string, DayReading> = {};
+  if (!value || typeof value !== "object") return out;
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (!dayOfKey(key) || !item || typeof item !== "object") continue;
+    const row = item as Partial<DayReading>;
+    out[key] = {
+      seconds: Math.max(0, Number(row.seconds) || 0),
+      pages: Math.max(0, Number(row.pages) || 0),
+      chapters: Math.max(0, Number(row.chapters) || 0),
+    };
+  }
+  return out;
+}
+
+function normalizeBooks(value: unknown): Record<string, BookReading> {
+  const out: Record<string, BookReading> = {};
+  if (!value || typeof value !== "object") return out;
+  for (const [id, item] of Object.entries(value as Record<string, unknown>)) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Partial<BookReading>;
+    out[id] = {
+      seconds: Math.max(0, Number(row.seconds) || 0),
+      pages: Math.max(0, Number(row.pages) || 0),
+      chapters: Math.max(0, Number(row.chapters) || 0),
+      days: Array.isArray(row.days) ? row.days.filter((day) => typeof day === "string") : [],
+      lastAt: Math.max(0, Number(row.lastAt) || 0),
+    };
+  }
+  return out;
+}
+
+function normalizeHours(value: unknown): number[] {
+  const out = Array.from({ length: 24 }, () => 0);
+  if (!Array.isArray(value)) return out;
+  for (let i = 0; i < 24; i += 1) out[i] = Math.max(0, Number(value[i]) || 0);
+  return out;
+}
+
+function normalizeBucket(value: unknown): StatsBucket {
+  const row = (value ?? {}) as Partial<StatsBucket>;
+  return {
+    updatedAt: Math.max(0, Number(row.updatedAt) || 0),
+    days: normalizeDays(row.days),
+    books: normalizeBooks(row.books),
+    hours: normalizeHours(row.hours),
+  };
+}
+
+function combineBuckets(devices: Record<string, StatsBucket>): {
+  days: Record<string, DayReading>;
+  books: Record<string, BookReading>;
+  hours: number[];
+} {
+  const days: Record<string, DayReading> = {};
+  const books: Record<string, BookReading> = {};
+  const hours = Array.from({ length: 24 }, () => 0);
+  for (const bucket of Object.values(devices)) {
+    for (const [key, row] of Object.entries(bucket.days)) {
+      const day = days[key] ?? { seconds: 0, pages: 0, chapters: 0 };
+      day.seconds += row.seconds;
+      day.pages += row.pages;
+      day.chapters += row.chapters;
+      days[key] = day;
+    }
+    for (const [id, row] of Object.entries(bucket.books)) {
+      const book = books[id] ?? { seconds: 0, pages: 0, chapters: 0, days: [], lastAt: 0 };
+      book.seconds += row.seconds;
+      book.pages += row.pages;
+      book.chapters += row.chapters;
+      book.lastAt = Math.max(book.lastAt, row.lastAt);
+      const seen = new Set(book.days);
+      for (const day of row.days) {
+        if (!seen.has(day)) {
+          seen.add(day);
+          book.days.push(day);
+        }
+      }
+      books[id] = book;
+    }
+    for (let hour = 0; hour < 24; hour += 1) {
+      hours[hour] += bucket.hours[hour] ?? 0;
+    }
+  }
+  return { days, books, hours };
+}
+
+function withDevices(stats: ReadingStats, devices: Record<string, StatsBucket>): ReadingStats {
+  const aggregate = combineBuckets(devices);
+  return {
+    ...stats,
+    ...aggregate,
+    devices,
+  };
+}
+
+function bucketOfAggregate(stats: ReadingStats): StatsBucket {
+  return {
+    updatedAt: Math.max(0, stats.updatedAt || 0),
+    days: normalizeDays(stats.days),
+    books: normalizeBooks(stats.books),
+    hours: normalizeHours(stats.hours),
+  };
+}
+
+function statsHasData(stats: ReadingStats): boolean {
+  return (
+    Object.keys(stats.days).length > 0 ||
+    Object.keys(stats.books).length > 0 ||
+    stats.hours.some((value) => value > 0)
+  );
+}
+
+export function parseReadingStats(value: unknown): ReadingStats {
   const base = emptyStats();
-  if (!raw || typeof raw !== "object") return base;
-  const value = raw as Partial<ReadingStats>;
-  const goal = Number(value.goalMinutes);
-  base.goalMinutes = Number.isFinite(goal) && goal >= 5 && goal <= 240 ? Math.round(goal) : 30;
-  if (value.days && typeof value.days === "object") {
-    for (const [key, item] of Object.entries(value.days)) {
-      if (!dayOfKey(key) || !item || typeof item !== "object") continue;
-      const row = item as Partial<DayReading>;
-      base.days[key] = {
-        seconds: Math.max(0, Number(row.seconds) || 0),
-        pages: Math.max(0, Number(row.pages) || 0),
-        chapters: Math.max(0, Number(row.chapters) || 0),
-      };
+  if (!value || typeof value !== "object") return base;
+  const row = value as Partial<ReadingStats>;
+  const goal = Number(row.goalMinutes);
+  const updatedAt = Math.max(0, Number(row.updatedAt) || 0);
+  const goalUpdatedAt = Math.max(0, Number(row.goalUpdatedAt) || updatedAt);
+  const resetAt = Math.max(0, Number(row.resetAt) || 0);
+  const devicesRaw = row.devices;
+  let parsedDevices: Record<string, StatsBucket> | undefined;
+  if (devicesRaw && typeof devicesRaw === "object" && !Array.isArray(devicesRaw)) {
+    parsedDevices = {};
+    for (const [id, bucket] of Object.entries(devicesRaw as Record<string, unknown>)) {
+      parsedDevices[id] = normalizeBucket(bucket);
     }
   }
-  if (value.books && typeof value.books === "object") {
-    for (const [id, item] of Object.entries(value.books)) {
-      if (!item || typeof item !== "object") continue;
-      const row = item as Partial<BookReading>;
-      base.books[id] = {
-        seconds: Math.max(0, Number(row.seconds) || 0),
-        pages: Math.max(0, Number(row.pages) || 0),
-        chapters: Math.max(0, Number(row.chapters) || 0),
-        days: Array.isArray(row.days) ? row.days.filter((day) => typeof day === "string") : [],
-        lastAt: Math.max(0, Number(row.lastAt) || 0),
-      };
-    }
+  const next: ReadingStats = {
+    version: 1,
+    goalMinutes: Number.isFinite(goal) && goal >= 5 && goal <= 240 ? Math.round(goal) : 30,
+    days: {},
+    books: {},
+    hours: Array.from({ length: 24 }, () => 0),
+    updatedAt,
+    goalUpdatedAt,
+    resetAt,
+    ...(parsedDevices !== undefined ? { devices: parsedDevices } : {}),
+  };
+  if (parsedDevices !== undefined) return withDevices(next, parsedDevices);
+  return {
+    ...next,
+    days: normalizeDays(row.days),
+    books: normalizeBooks(row.books),
+    hours: normalizeHours(row.hours),
+  };
+}
+
+async function getDeviceId(): Promise<string> {
+  if (cachedDeviceId) return cachedDeviceId;
+  const stored = await Storage.getItem(DEVICE_KEY);
+  if (stored) {
+    cachedDeviceId = stored;
+    return stored;
   }
-  if (Array.isArray(value.hours)) {
-    for (let i = 0; i < 24; i += 1) {
-      base.hours[i] = Math.max(0, Number(value.hours[i]) || 0);
-    }
-  }
-  base.updatedAt = Math.max(0, Number(value.updatedAt) || 0);
-  return base;
+  const id = `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  cachedDeviceId = id;
+  await Storage.setItem(DEVICE_KEY, id);
+  return id;
 }
 
 export async function loadStats(): Promise<ReadingStats> {
   const raw = await Storage.getItem(STATS_KEY);
   if (!raw) return emptyStats();
   try {
-    return normalize(JSON.parse(raw));
+    const parsed = JSON.parse(raw) as unknown;
+    const hasDevices =
+      !!parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      "devices" in parsed &&
+      !!(parsed as Partial<ReadingStats>).devices &&
+      typeof (parsed as Partial<ReadingStats>).devices === "object";
+    let stats = parseReadingStats(parsed);
+    if (!hasDevices) {
+      const id = await getDeviceId();
+      stats = withDevices(stats, { [id]: bucketOfAggregate(stats) });
+      await Storage.setItem(STATS_KEY, JSON.stringify(stats));
+    }
+    return stats;
   } catch {
     return emptyStats();
   }
@@ -154,6 +316,57 @@ function enqueue<T>(work: () => Promise<T>): Promise<T> {
   return next;
 }
 
+function bucketMap(stats: ReadingStats, fallbackKey: string): Record<string, StatsBucket> {
+  if (stats.devices && Object.keys(stats.devices).length > 0) return stats.devices;
+  if (statsHasData(stats)) return { [fallbackKey]: bucketOfAggregate(stats) };
+  return {};
+}
+
+export function mergeReadingStats(
+  local: ReadingStats,
+  remote: ReadingStats | null,
+): ReadingStats {
+  const localReset = Math.max(0, local.resetAt ?? 0);
+  const remoteReset = Math.max(0, remote?.resetAt ?? 0);
+  const resetAt = Math.max(localReset, remoteReset);
+  const devices: Record<string, StatsBucket> = {};
+  const mergeBuckets = (source: Record<string, StatsBucket>) => {
+    for (const [id, bucket] of Object.entries(source)) {
+      if (resetAt > 0 && bucket.updatedAt <= resetAt) continue;
+      const current = devices[id];
+      if (!current || bucket.updatedAt > current.updatedAt) {
+        devices[id] = normalizeBucket(bucket);
+      }
+    }
+  };
+  mergeBuckets(bucketMap(local, "local"));
+  if (remote) mergeBuckets(bucketMap(remote, "remote"));
+  const localGoalAt = Math.max(0, local.goalUpdatedAt ?? local.updatedAt ?? 0);
+  const remoteGoalAt = Math.max(0, remote?.goalUpdatedAt ?? remote?.updatedAt ?? 0);
+  const useRemoteGoal = !!remote && remoteGoalAt > localGoalAt;
+  const goalMinutes = useRemoteGoal ? remote!.goalMinutes : local.goalMinutes;
+  const goalUpdatedAt = Math.max(localGoalAt, remoteGoalAt);
+  const updatedAt = Math.max(
+    Math.max(0, local.updatedAt ?? 0),
+    Math.max(0, remote?.updatedAt ?? 0),
+    resetAt,
+  );
+  return withDevices(
+    {
+      version: 1,
+      goalMinutes,
+      days: {},
+      books: {},
+      hours: Array.from({ length: 24 }, () => 0),
+      updatedAt,
+      goalUpdatedAt,
+      resetAt,
+      devices,
+    },
+    devices,
+  );
+}
+
 export function recordReading(
   bookId: string,
   seconds: number,
@@ -167,18 +380,21 @@ export function recordReading(
   return enqueue(async () => {
     const stats = await loadStats();
     const now = Date.now();
+    const id = await getDeviceId();
+    const devices = { ...(stats.devices ?? {}) };
+    const bucket = devices[id]
+      ? normalizeBucket(devices[id])
+      : emptyBucket();
     const today = new Date(now);
     const key = dateKey(today);
-    const day = stats.days[key] ?? { seconds: 0, pages: 0, chapters: 0 };
+    const day = bucket.days[key] ?? { seconds: 0, pages: 0, chapters: 0 };
     day.seconds += addSeconds;
     day.pages += addPages;
     day.chapters += addChapters;
-    stats.days[key] = day;
-
+    bucket.days[key] = day;
     const hour = today.getHours();
-    stats.hours[hour] = (stats.hours[hour] ?? 0) + addSeconds;
-
-    const book = stats.books[bookId] ?? {
+    bucket.hours[hour] = (bucket.hours[hour] ?? 0) + addSeconds;
+    const book = bucket.books[bookId] ?? {
       seconds: 0,
       pages: 0,
       chapters: 0,
@@ -190,10 +406,13 @@ export function recordReading(
     book.chapters += addChapters;
     if (addSeconds > 0 && !book.days.includes(key)) book.days.push(key);
     book.lastAt = now;
-    stats.books[bookId] = book;
-
-    await writeStats(stats);
-    return stats;
+    bucket.books[bookId] = book;
+    bucket.updatedAt = now;
+    devices[id] = bucket;
+    const next = withDevices(stats, devices);
+    next.goalUpdatedAt = stats.goalUpdatedAt ?? stats.updatedAt;
+    await writeStats(next);
+    return next;
   });
 }
 
@@ -201,18 +420,34 @@ export function setGoalMinutes(minutes: number): Promise<ReadingStats> {
   const goal = Math.max(5, Math.min(240, Math.round(minutes)));
   return enqueue(async () => {
     const stats = await loadStats();
-    stats.goalMinutes = goal;
-    await writeStats(stats);
-    return stats;
+    const next = {
+      ...stats,
+      goalMinutes: goal,
+      goalUpdatedAt: Date.now(),
+    };
+    await writeStats(next);
+    return next;
   });
 }
 
 export function resetStats(): Promise<ReadingStats> {
   return enqueue(async () => {
     const current = await loadStats();
+    const now = Date.now();
     const stats = emptyStats(current.goalMinutes);
-    await writeStats(stats);
+    stats.goalUpdatedAt = current.goalUpdatedAt ?? current.updatedAt;
+    stats.resetAt = now;
+    stats.updatedAt = now;
+    await Storage.setItem(STATS_KEY, JSON.stringify(stats));
     return stats;
+  });
+}
+
+export function saveSyncedStats(stats: ReadingStats): Promise<ReadingStats> {
+  return enqueue(async () => {
+    const next = stats.devices ? withDevices(stats, stats.devices) : parseReadingStats(stats);
+    await Storage.setItem(STATS_KEY, JSON.stringify(next));
+    return next;
   });
 }
 

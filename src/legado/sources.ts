@@ -1,4 +1,4 @@
-import { Storage } from "nsh";
+import { signal, Storage } from "nsh";
 import { fromBase64 } from "../text";
 import { loginUrlOf, parseSourceJson } from "./sourceJson";
 import {
@@ -17,57 +17,245 @@ import type {
 
 const SOURCES_KEY = "quire.sources";
 const RSS_SOURCES_KEY = "quire.rssSources";
+const SOURCES_REMOVED_KEY = "quire.sources.removed";
+const RSS_SOURCES_REMOVED_KEY = "quire.rssSources.removed";
+const SOURCE_GROUPS_KEY = "quire.sourceGroups";
+const RSS_SOURCE_GROUPS_KEY = "quire.rssSourceGroups";
 
-function createSourceStore(key: string) {
+export const sourcesRevision = signal(0);
+
+function bumpSourcesRevision(): void {
+  sourcesRevision.set(sourcesRevision() + 1);
+}
+
+export function parseSourceEntries(value: unknown): SourceEntry[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter(
+      (item): item is SourceEntry =>
+        !!item &&
+        typeof (item as SourceEntry).id === "string" &&
+        typeof (item as SourceEntry).json === "string",
+    )
+    .map((item) => {
+      const addedAt = Math.max(0, Number(item.addedAt) || 0);
+      return {
+        ...item,
+        name: typeof item.name === "string" ? item.name : item.id,
+        url: typeof item.url === "string" ? item.url : item.id,
+        group: typeof item.group === "string" ? item.group : "",
+        enabled: item.enabled !== false,
+        addedAt,
+        updatedAt: Math.max(0, Number(item.updatedAt) || addedAt),
+      };
+    });
+}
+
+export function parseSourceRemovals(value: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return out;
+  for (const [id, at] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof id === "string" && typeof at === "number" && Number.isFinite(at)) out[id] = at;
+  }
+  return out;
+}
+
+function sourceSignature(source: SourceEntry): string {
+  return JSON.stringify([
+    source.name,
+    source.url,
+    source.group,
+    source.enabled,
+    source.json,
+    source.addedAt ?? 0,
+  ]);
+}
+
+export function parseGroupNames(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const name = item.trim();
+    if (!name || name === "未分组" || seen.has(name)) continue;
+    seen.add(name);
+    names.push(name);
+  }
+  return names;
+}
+
+function createSourceStore(key: string, removedKey: string, groupsKey: string) {
   async function load(): Promise<SourceEntry[]> {
     const raw = await Storage.getItem(key);
     if (!raw) return [];
     try {
-      const parsed: unknown = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return [];
-      return parsed.filter(
-        (item): item is SourceEntry =>
-          !!item &&
-          typeof (item as SourceEntry).id === "string" &&
-          typeof (item as SourceEntry).json === "string",
-      );
+      return parseSourceEntries(JSON.parse(raw));
     } catch {
       return [];
     }
   }
 
-  async function save(list: SourceEntry[]): Promise<void> {
+  async function writeRaw(list: SourceEntry[]): Promise<void> {
     await Storage.setItem(key, JSON.stringify(list));
+    bumpSourcesRevision();
+  }
+
+  async function loadRemovals(): Promise<Record<string, number>> {
+    const raw = await Storage.getItem(removedKey);
+    if (!raw) return {};
+    try {
+      return parseSourceRemovals(JSON.parse(raw));
+    } catch {
+      return {};
+    }
+  }
+
+  async function saveRemovals(removed: Record<string, number>): Promise<void> {
+    if (Object.keys(removed).length === 0) {
+      await Storage.removeItem(removedKey);
+      return;
+    }
+    await Storage.setItem(removedKey, JSON.stringify(removed));
+  }
+
+  async function save(list: SourceEntry[]): Promise<void> {
+    const previous = await load();
+    const previousById = new Map(previous.map((item) => [item.id, item]));
+    const now = Date.now();
+    const stamped = list.map((source) => {
+      const old = previousById.get(source.id);
+      if (old && sourceSignature(old) === sourceSignature(source)) {
+        return {
+          ...source,
+          updatedAt: old.updatedAt ?? old.addedAt ?? now,
+        };
+      }
+      return { ...source, updatedAt: now };
+    });
+    await writeRaw(stamped);
+    const removed = await loadRemovals();
+    let changed = false;
+    for (const source of stamped) {
+      if (removed[source.id] !== undefined && (source.updatedAt ?? 0) >= removed[source.id]) {
+        delete removed[source.id];
+        changed = true;
+      }
+    }
+    if (changed) await saveRemovals(removed);
   }
 
   async function remove(id: string): Promise<SourceEntry[]> {
-    const next = (await load()).filter((source) => source.id !== id);
-    await save(next);
+    return await removeMany([id]);
+  }
+
+  async function removeMany(ids: string[]): Promise<SourceEntry[]> {
+    const wanted = new Set(ids);
+    const current = await load();
+    const next = current.filter((source) => !wanted.has(source.id));
+    if (next.length !== current.length) {
+      await writeRaw(next);
+      const removed = await loadRemovals();
+      const now = Date.now();
+      for (const source of current) {
+        if (wanted.has(source.id)) removed[source.id] = now;
+      }
+      await saveRemovals(removed);
+    }
     return next;
   }
 
   async function setEnabled(id: string, enabled: boolean): Promise<SourceEntry[]> {
+    return await setEnabledMany([id], enabled);
+  }
+
+  async function setEnabledMany(ids: string[], enabled: boolean): Promise<SourceEntry[]> {
+    const wanted = new Set(ids);
     const next = (await load()).map((source) =>
-      source.id === id ? { ...source, enabled } : source,
+      wanted.has(source.id) ? { ...source, enabled } : source,
     );
     await save(next);
     return next;
   }
 
-  return { load, save, remove, setEnabled };
+  async function setGroupMany(ids: string[], group: string): Promise<SourceEntry[]> {
+    const wanted = new Set(ids);
+    const value = group.trim();
+    const next = (await load()).map((source) =>
+      wanted.has(source.id) ? { ...source, group: value } : source,
+    );
+    await save(next);
+    return next;
+  }
+
+  async function loadGroups(): Promise<string[]> {
+    const raw = await Storage.getItem(groupsKey);
+    if (!raw) return [];
+    try {
+      return parseGroupNames(JSON.parse(raw));
+    } catch {
+      return [];
+    }
+  }
+
+  async function saveGroups(names: string[]): Promise<void> {
+    const normalized = parseGroupNames(names);
+    if (normalized.length === 0) {
+      await Storage.removeItem(groupsKey);
+      return;
+    }
+    await Storage.setItem(groupsKey, JSON.stringify(normalized));
+  }
+
+  async function applySynced(
+    list: SourceEntry[],
+    removed: Record<string, number>,
+  ): Promise<void> {
+    await writeRaw(parseSourceEntries(list));
+    await saveRemovals(parseSourceRemovals(removed));
+  }
+
+  return {
+    load,
+    save,
+    remove,
+    removeMany,
+    setEnabled,
+    setEnabledMany,
+    setGroupMany,
+    loadGroups,
+    saveGroups,
+    loadRemovals,
+    saveRemovals,
+    applySynced,
+  };
 }
 
-const bookStore = createSourceStore(SOURCES_KEY);
-const rssStore = createSourceStore(RSS_SOURCES_KEY);
+const bookStore = createSourceStore(SOURCES_KEY, SOURCES_REMOVED_KEY, SOURCE_GROUPS_KEY);
+const rssStore = createSourceStore(RSS_SOURCES_KEY, RSS_SOURCES_REMOVED_KEY, RSS_SOURCE_GROUPS_KEY);
 
 export const loadSources = bookStore.load;
 export const saveSources = bookStore.save;
 export const removeSource = bookStore.remove;
+export const removeSources = bookStore.removeMany;
 export const setSourceEnabled = bookStore.setEnabled;
+export const setSourcesEnabled = bookStore.setEnabledMany;
+export const setSourcesGroup = bookStore.setGroupMany;
+export const loadSourceGroupNames = bookStore.loadGroups;
+export const saveSourceGroupNames = bookStore.saveGroups;
+export const loadSourceRemovals = bookStore.loadRemovals;
+export const applySyncedSources = bookStore.applySynced;
 export const loadRssSources = rssStore.load;
 export const saveRssSources = rssStore.save;
 export const removeRssSource = rssStore.remove;
+export const removeRssSources = rssStore.removeMany;
 export const setRssSourceEnabled = rssStore.setEnabled;
+export const setRssSourcesEnabled = rssStore.setEnabledMany;
+export const setRssSourcesGroup = rssStore.setGroupMany;
+export const loadRssSourceGroupNames = rssStore.loadGroups;
+export const saveRssSourceGroupNames = rssStore.saveGroups;
+export const loadRssSourceRemovals = rssStore.loadRemovals;
+export const applySyncedRssSources = rssStore.applySynced;
 
 function decodePayload(raw: string): string {
   let text = raw.trim();
@@ -411,4 +599,25 @@ export function parseDownloadOptions(raw: unknown): SourceDownloadOption[] {
     options.push({ name: name || "下载", url });
   }
   return options;
+}
+
+export interface SourceGroup<T extends SourceEntry = SourceEntry> {
+  name: string;
+  items: { source: T; index: number }[];
+}
+
+export function groupSources<T extends SourceEntry>(list: T[]): SourceGroup<T>[] {
+  const groups: SourceGroup<T>[] = [];
+  const byName = new Map<string, SourceGroup<T>>();
+  for (const [index, source] of list.entries()) {
+    const name = source.group.trim() || "未分组";
+    let group = byName.get(name);
+    if (!group) {
+      group = { name, items: [] };
+      byName.set(name, group);
+      groups.push(group);
+    }
+    group.items.push({ source, index });
+  }
+  return groups;
 }

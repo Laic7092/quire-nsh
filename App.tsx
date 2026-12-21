@@ -53,6 +53,7 @@ import {
   deleteContent,
   updateBookMetadata,
   DuplicateBookError,
+  ensureOnlineBook,
   type BookMetadataEdit,
 } from "./src/store";
 import {
@@ -284,6 +285,10 @@ function App() {
     busy.set("正在打开…");
     try {
       let content = await loadBook(book.id);
+      if (!content && book.online) {
+        await ensureOnlineBook(book).catch(() => null);
+        content = await loadBook(book.id);
+      }
       if (!content) {
         if (!hasCloudCopy(book)) {
           throw new Error(
@@ -390,6 +395,37 @@ function App() {
       reportError(messageOf(e));
     }
     busy.set(null);
+  }
+
+  async function requestDeleteMany(targets: BookMeta[]): Promise<boolean> {
+    if (targets.length === 0) return false;
+    const result = await AlertDialog.show({
+      title: `删除 ${targets.length} 本书？`,
+      description: "选中的书会从书架上移除，阅读进度、标注和本机内容也一并删掉。",
+      actions: [
+        { id: "cancel", label: "取消", role: "cancel" },
+        { id: "delete", label: "删除", role: "destructive" },
+      ],
+    });
+    if (result.action !== "delete") return false;
+    busy.set("正在删除…");
+    const ids = new Set(targets.map((book) => book.id));
+    try {
+      for (const book of targets) await deleteContent(book.id);
+      const list = books().filter((item) => !ids.has(item.id));
+      books.set(list);
+      await saveLibrary(list);
+      const now = Date.now();
+      const removed = { ...sync().removed };
+      for (const book of targets) removed[book.id] = now;
+      await updateSyncStore({ removed });
+      return true;
+    } catch (e) {
+      reportError(messageOf(e));
+      return false;
+    } finally {
+      busy.set(null);
+    }
   }
 
   function handleSyncConfig(patch: Partial<SyncConfig>) {
@@ -632,6 +668,7 @@ function App() {
                         onImport={handleImport}
                         onSync={() => libraryNav.push({ name: "sync" })}
                         onDelete={requestDelete}
+                        onDeleteMany={requestDeleteMany}
                         onEdit={(book) => editingBook.set(book)}
                         onBackup={(book) => void handleBackup(book)}
                         onRelease={(book) => void handleRelease(book)}

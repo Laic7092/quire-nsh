@@ -27,7 +27,7 @@ import {
   rankSearchHits,
   searchSources,
 } from "../legado/search";
-import { loadSources, seedSourceVariable } from "../legado/sources";
+import { loadSources, seedSourceVariable, sourcesRevision } from "../legado/sources";
 import type { BookSourceEntry, SourceSearchHit } from "../legado/types";
 import { messageOf } from "../theme";
 import { EmptyState } from "../ui/EmptyState";
@@ -113,6 +113,7 @@ export function SearchPage(props: SearchPageProps) {
   });
 
   effect(() => {
+    void sourcesRevision();
     void loadSources().then((list) => {
       if (cancelled) return;
       sources.set(list);
@@ -370,7 +371,6 @@ export function SearchPage(props: SearchPageProps) {
       iosHeaderItems={iosHeaderItems()}
       actions={filterButton}
       desktopBack={{ label: "返回发现", testID: "discover-search-back", onPress: props.onBack }}
-      desktopSubtitle="搜索网络书源"
     >
       <View class="flex-1 bg-background">
         <View class="px-4 pb-1.5 pt-1">
@@ -480,7 +480,7 @@ export function SearchPage(props: SearchPageProps) {
               <EmptyState
                 testID="discover-filter-empty"
                 style={{ paddingVertical: 32 }}
-                note="当前筛选没有匹配结果，调整右上角筛选可查看全部"
+                note="当前筛选没有匹配结果"
               />
             </If>
           }
@@ -495,11 +495,8 @@ export function SearchPage(props: SearchPageProps) {
               }
               note={
                 !available
-                  ? "当前平台暂不支持书源引擎"
-                  : searchNote() ||
-                    (sources().length === 0
-                      ? "还没有书源，回到发现页打开菜单导入"
-                      : "输入书名或作者开始搜索")
+                  ? "当前平台不支持书源引擎"
+                  : searchNote() || (sources().length === 0 ? "还没有书源" : undefined)
               }
             />
           }

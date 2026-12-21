@@ -1,5 +1,6 @@
 import { expect, test } from "nsh/test";
 import {
+  groupSources,
   parseDownloadOptions,
   sourceExploreCategories,
   sourceLoginUrl,
@@ -126,4 +127,24 @@ test("resolves the source login browser URL", () => {
     ),
   ).toBe("https://example.test/user/login");
   expect(sourceLoginUrl(source({ bookSourceName: "none" }))).toBeNull();
+});
+
+test("groups sources by their group label with original indexes", () => {
+  const base = {
+    url: "u",
+    enabled: true,
+    json: "{}",
+    addedAt: 1,
+  };
+  const groups = groupSources([
+    { ...base, id: "a", name: "A", group: "小说" },
+    { ...base, id: "b", name: "B", group: "" },
+    { ...base, id: "c", name: "C", group: "小说" },
+  ]);
+  expect(groups.map((group) => group.name)).toEqual(["小说", "未分组"]);
+  expect(groups[0].items.map((entry) => [entry.source.id, entry.index])).toEqual([
+    ["a", 0],
+    ["c", 2],
+  ]);
+  expect(groups[1].items.map((entry) => [entry.source.id, entry.index])).toEqual([["b", 1]]);
 });

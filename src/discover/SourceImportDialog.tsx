@@ -69,9 +69,11 @@ export function SourceImportDialog(props: {
           class="rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground"
           style={{ minHeight: 140, maxHeight: 240 }}
         />
-        <Text testID="source-import-note" class="text-xs text-muted-foreground">
-          {note() || "支持书源、订阅源、数组和带 src 的分享链接"}
-        </Text>
+        <If when={note().length > 0}>
+          <Text testID="source-import-note" class="text-xs text-muted-foreground">
+            {note()}
+          </Text>
+        </If>
       </View>
     </Sheet>
   );

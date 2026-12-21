@@ -59,7 +59,7 @@ const ACHIEVEMENT_ICONS: Record<string, ImageAsset> = {
   finish: checkIcon,
 };
 
-export function ChartEmpty(props: { icon: ImageAsset; title: string; note: string }) {
+export function ChartEmpty(props: { icon: ImageAsset; title: string; note?: string }) {
   return (
     <EmptyState
       style={{ height: 150, gap: 8 }}
@@ -82,12 +82,14 @@ export function ChartEmpty(props: { icon: ImageAsset; title: string; note: strin
   );
 }
 
-export function CardHeader(props: { title: string; note: string; children?: JSX.Element }) {
+export function CardHeader(props: { title: string; note?: string; children?: JSX.Element }) {
   return (
     <View class="flex-row items-center" style={{ gap: 8 }}>
       <View class="flex-1" style={{ gap: 2 }}>
         <Text class="text-base font-semibold text-foreground">{props.title}</Text>
-        <Text class="text-xs text-muted-foreground">{props.note}</Text>
+        <If when={!!props.note}>
+          <Text class="text-xs text-muted-foreground">{props.note}</Text>
+        </If>
       </View>
       {props.children}
     </View>
@@ -127,11 +129,6 @@ export function ReportCard(props: {
           </Text>
           <Text class="font-bold text-foreground" style={{ fontSize: 26, lineHeight: 32 }}>
             {props.greeting()}
-          </Text>
-          <Text class="text-muted-foreground" style={{ fontSize: 13, lineHeight: 19 }}>
-            {props.summary().streak > 0
-              ? `已经连续阅读 ${props.summary().streak} 天，今天也读一会儿吧`
-              : "从今天开始，记录每一次翻页与专注"}
           </Text>
         </View>
         <View
@@ -299,7 +296,7 @@ export function StatCards(props: {
 export function HeatmapCard(props: { cells: Accessor<HeatCell[]> }) {
   return (
     <Card style={{ padding: 16, gap: 12 }}>
-      <CardHeader title="阅读热力图" note="最近 12 周 · 每一格是一天">
+      <CardHeader title="阅读热力图" note="最近 12 周">
         <View class="flex-row items-center" style={{ gap: 3 }}>
           <Text class="text-xs text-muted-foreground">少</Text>
           <Each of={HEAT_LEVELS} key={(level) => level}>
@@ -429,14 +426,13 @@ export function RankingCard(props: {
 }) {
   return (
     <Card style={{ padding: 16, gap: 12 }}>
-      <CardHeader title="阅读排行" note="按累计阅读时长排序" />
+      <CardHeader title="阅读排行" />
       <If
         when={props.entries().length > 0}
         else={
           <ChartEmpty
             icon={pagesIcon}
-            title="书架还是空的"
-            note="导入或添加一本书，这里会记录每一本的陪伴"
+            title="暂无阅读记录"
           />
         }
       >

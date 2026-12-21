@@ -59,9 +59,7 @@ export function browserTaskPage(
         : challenge
           ? `验证 · ${name}`
           : `网页 · ${name}`),
-    note: interactive
-      ? "完成登录或验证后点“完成”，登录状态会同步给书源引擎。"
-      : "正在等待网页加载完成…",
+    note: interactive ? "在网页中完成登录或验证" : "正在等待网页加载完成…",
     ...(request.headers && Object.keys(request.headers).length > 0
       ? { headers: request.headers }
       : {}),

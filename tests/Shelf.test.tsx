@@ -171,3 +171,67 @@ test("edits a book's title, author and cover", async () => {
   }[];
   expect(removed.find((book) => book.id === "a")?.cover).toBeUndefined();
 });
+
+test("adds list separators and batch deletes selected books", async () => {
+  const storage = {
+    ...shelfStorage(),
+    "quire.shelf.view": JSON.stringify({ layout: "list", sort: "manual" }),
+  };
+  const app = await open("../App.tsx", { platform: "linux", storage });
+  await app.waitFor("id:library-list");
+  expect(app.count("id:shelf-separator")).toBe(2);
+
+  expect(app.shows("id:sync-open")).toBe(false);
+  expect(app.shows("id:shelf-select")).toBe(false);
+  await app.press("id:shelf-display");
+  await app.press("id:shelf-select");
+  await app.waitFor("id:shelf-selection-bar");
+  const checkBox = app.layout("id:book-select-a");
+  const rowBox = app.layout("id:book-a");
+  expect(checkBox).not.toBeNull();
+  expect(rowBox).not.toBeNull();
+  expect(checkBox!.x - rowBox!.x).toBeLessThan(25);
+  expect(Math.abs(checkBox!.y + checkBox!.height / 2 - (rowBox!.y + rowBox!.height / 2))).toBeLessThan(3);
+  const before = app.viewStyle("id:book-select-a")?.backgroundColor;
+  await app.press("id:book-a");
+  await app.press("id:book-c");
+  await app.waitFor("text:已选 2 本");
+  expect(app.accessibility("id:book-a")?.checked).toBeTruthy();
+  expect(app.viewStyle("id:book-select-a")?.backgroundColor).not.toBe(before);
+
+  app.onDialog((dialog) => (dialog.buttons.includes("删除") ? "删除" : null));
+  await app.press("id:shelf-batch-delete");
+  await app.waitUntil(() => {
+    const rows = JSON.parse(app.storage()["quire.index"] ?? "[]") as { id: string }[];
+    return rows.length === 1 && rows[0].id === "b";
+  });
+  expect(app.layout("id:shelf-selection-bar")).toBeNull();
+  const sync = JSON.parse(app.storage()["quire.sync"] ?? "{}") as {
+    removed?: Record<string, number>;
+  };
+  expect(sync.removed?.a).toBeGreaterThan(0);
+  expect(sync.removed?.c).toBeGreaterThan(0);
+});
+
+test("selects and selects all books in grid layout", async () => {
+  const app = await open("../App.tsx", { platform: "linux", storage: shelfStorage() });
+  await app.waitFor("id:library-grid");
+  await app.press("id:shelf-display");
+  await app.press("id:shelf-select");
+  await app.waitFor("id:shelf-selection-bar");
+  const checkBox = app.layout("id:book-select-a");
+  const bookBox = app.layout("id:book-a");
+  expect(checkBox).not.toBeNull();
+  expect(bookBox).not.toBeNull();
+  expect(checkBox!.x + checkBox!.width / 2).toBeGreaterThan(bookBox!.x + bookBox!.width / 2);
+  expect(checkBox!.y + checkBox!.height / 2).toBeGreaterThan(bookBox!.y + bookBox!.height / 2);
+  await app.press("id:book-a");
+  await app.waitFor("text:已选 1 本");
+  expect(app.viewStyle("id:book-select-a")?.backgroundColor).not.toBe(
+    app.viewStyle("id:book-select-c")?.backgroundColor,
+  );
+  await app.press("id:shelf-select-all");
+  await app.waitFor("text:已选 3 本");
+  await app.press("id:shelf-select-done");
+  await app.waitUntil(() => app.layout("id:shelf-selection-bar") === null);
+});
