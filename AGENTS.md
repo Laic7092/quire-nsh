@@ -4,7 +4,7 @@
 
 ## 代码约定
 
-- 源码（TS/TSX、Rust、shell、CI 与配置、SVG）不写注释：不要添加行注释、块注释、JSDoc、`///` 文档注释或 JSX 注释，行为与设计说明统一写进 `README.md`。`nsh check` 对 Rust 导出项缺少文档注释的警告是预期结果，不要为此补回注释。
+- 源码（TS/TSX、Rust、shell、CI 与配置、SVG）不写注释：不要添加行注释、块注释、JSDoc、`///` 文档注释或 JSX 注释，`README.md` 只保留面向用户的说明。`nsh check` 对 Rust 导出项缺少文档注释的警告是预期结果，不要为此补回注释。
 - nsh 组件函数只运行一次，不会因 prop 变化而重新渲染：不要在函数体里把响应式 prop 读成常量（例如 `const cloud = hasCloudCopy(props.book)`），否则 UI 不会更新。响应式值必须在 JSX 绑定里直接读取（通过 Accessor 调用 prop），或放进 `computed` / `effect` 中跟踪。
 
 ## 验证
