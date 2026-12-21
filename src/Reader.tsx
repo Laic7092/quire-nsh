@@ -30,6 +30,7 @@ import tocIcon from "./icons/toc.svg";
 import {
   loadAnnotations,
   newAnnotationId,
+  sameHighlightRegion,
   saveAnnotations,
   type BookAnnotation,
   type SelectionInfo,
@@ -464,16 +465,36 @@ export function Reader(props: ReaderProps) {
     void saveAnnotations(props.meta.id, next);
   }
 
+  function selectionAnchor(
+    info: SelectionInfo,
+  ): { blockId: string; blockOffset: number } | undefined {
+    if (!info.blockId) return undefined;
+    if (
+      typeof info.blockOffset !== "number" ||
+      !Number.isFinite(info.blockOffset) ||
+      info.blockOffset < 0
+    ) {
+      return undefined;
+    }
+    return { blockId: info.blockId, blockOffset: Math.floor(info.blockOffset) };
+  }
+
   function reportSelection(info: SelectionInfo) {
     if (info.text.trim().length === 0) {
       const current = selection();
       if (!current || current.chapter === info.chapter) selection.set(null);
       return;
     }
+    const anchor = selectionAnchor(info);
+    const start =
+      typeof info.start === "number" && Number.isFinite(info.start) && info.start >= 0
+        ? info.start
+        : null;
     selection.set({
       chapter: info.chapter,
       text: info.text,
-      start: info.start,
+      start,
+      ...(anchor ?? {}),
     });
   }
 
@@ -496,14 +517,32 @@ export function Reader(props: ReaderProps) {
 
   function addHighlight(chapterIndex: number) {
     const info = selection();
-    if (!info || info.chapter !== chapterIndex || info.text.trim().length === 0) return;
+    const text = info?.text.trim() ?? "";
+    if (!info || info.chapter !== chapterIndex || text.length === 0) return;
+    const anchor = selectionAnchor(info);
+    const region = {
+      chapter: chapterIndex,
+      text,
+      start: info.start,
+      ...(anchor ?? {}),
+    };
+    const existing = annotations().filter(
+      (entry) => entry.kind === "highlight" && sameHighlightRegion(entry, region),
+    );
+    if (existing.length > 0) {
+      const ids = new Set(existing.map((entry) => entry.id));
+      storeAnnotations(annotations().filter((entry) => !ids.has(entry.id)));
+      selection.set(null);
+      return;
+    }
     const item: BookAnnotation = {
       id: newAnnotationId(),
       kind: "highlight",
       chapter: chapterIndex,
       fraction: chapterIndex === chapter() ? fraction() : 0,
       start: info.start,
-      text: info.text.trim(),
+      ...(anchor ?? {}),
+      text,
       createdAt: Date.now(),
     };
     storeAnnotations([...annotations(), item]);
@@ -522,12 +561,14 @@ export function Reader(props: ReaderProps) {
     const target = noteTarget();
     const note = noteDraft().trim();
     if (!target || note.length === 0) return;
+    const anchor = selectionAnchor(target);
     const item: BookAnnotation = {
       id: newAnnotationId(),
       kind: "note",
       chapter: target.chapter,
       fraction: target.chapter === chapter() ? fraction() : 0,
       start: target.start,
+      ...(anchor ?? {}),
       text: target.text.trim(),
       note,
       createdAt: Date.now(),

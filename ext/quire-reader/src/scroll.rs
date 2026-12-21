@@ -3,7 +3,7 @@ use crate::chapter::{
 };
 use crate::measure::MeasureCoordinator;
 use crate::render::{
-    anchor_y, block_y, num, render_page_content, PageHandlers, Palette, RenderIndex,
+    anchor_y, block_y, locate_selection, num, render_page_content, PageHandlers, Palette, RenderIndex,
 };
 use nsh_core::prelude::*;
 use serde_json::{json, Value};
@@ -35,7 +35,13 @@ pub enum ScrollViewEvent {
     Link { chapter: u32, url: SharedString },
     LinkAction { chapter: u32, url: SharedString, action: SharedString },
     Image { src: SharedString, alt: SharedString },
-    Selection { chapter: u32, text: SharedString, start: f64 },
+    Selection {
+        chapter: u32,
+        text: SharedString,
+        start: f64,
+        block_id: SharedString,
+        block_offset: f64,
+    },
     Highlight { chapter: u32 },
     Note { chapter: u32 },
 }
@@ -858,6 +864,8 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                                     content.into_element()
                                 }
                             });
+                            let selection_row = row.clone();
+                            let selection_layout_height = layout_height;
                             let mut selectable = view()
                                 .flex_none()
                                 .w_full()
@@ -865,12 +873,38 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                                 .test_id(&format!("chapter-select-{}", row.chapter))
                                 .on_text_selection_change({
                                     let cx = cx;
-                                    let chapter = row.chapter;
                                     move |event: &TextSelectionEvent| {
+                                        let abs_lo = render_lo.get_untracked();
+                                        let abs_hi = render_hi.get_untracked();
+                                        let content_abs = selection_row.offset + ROW_PADDING_TOP;
+                                        let top = (abs_lo - content_abs).max(0.0);
+                                        let bottom =
+                                            (abs_hi - content_abs).min(selection_layout_height);
+                                        let blocks = if bottom > top {
+                                            selection_row.index.range(top, bottom).blocks
+                                        } else {
+                                            Vec::new()
+                                        };
+                                        let selected = event.text.trim();
+                                        let start = event.start.map(|value| value as usize);
+                                        let (block_id, block_offset) = match locate_selection(
+                                            &selection_row.layout,
+                                            &blocks,
+                                            start,
+                                            selected,
+                                        ) {
+                                            Some((id, offset)) => (id.into(), offset as f64),
+                                            None => ("".into(), -1.0),
+                                        };
                                         cx.emit(ScrollViewEvent::Selection {
-                                            chapter,
+                                            chapter: selection_row.chapter,
                                             text: event.text.clone().into(),
-                                            start: event.start.unwrap_or(0) as f64,
+                                            start: event
+                                                .start
+                                                .map(|value| value as f64)
+                                                .unwrap_or(-1.0),
+                                            block_id,
+                                            block_offset,
                                         });
                                     }
                                 })

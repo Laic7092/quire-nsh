@@ -1,0 +1,103 @@
+import { expect, test } from "nsh/test";
+import { Storage } from "nsh";
+import {
+  annotationKey,
+  loadAnnotations,
+  sameHighlightRegion,
+  type BookAnnotation,
+} from "./annotations";
+
+function annotation(patch: Partial<BookAnnotation> = {}): BookAnnotation {
+  return {
+    id: "h1",
+    kind: "highlight",
+    chapter: 0,
+    fraction: 0.1,
+    text: "海风",
+    createdAt: 1,
+    ...patch,
+  };
+}
+
+test("matches highlights by precise anchor or fallback text position", () => {
+  const anchored = annotation({ blockId: "b2", blockOffset: 4 });
+  expect(
+    sameHighlightRegion(anchored, {
+      chapter: 0,
+      text: " 海风 ",
+      start: 20,
+      blockId: "b2",
+      blockOffset: 4,
+    }),
+  ).toBe(true);
+  expect(
+    sameHighlightRegion(anchored, {
+      chapter: 0,
+      text: "海风",
+      start: 2,
+      blockId: "b2",
+      blockOffset: 0,
+    }),
+  ).toBe(false);
+  expect(
+    sameHighlightRegion(anchored, {
+      chapter: 0,
+      text: "海风",
+      start: 2,
+    }),
+  ).toBe(false);
+
+  const legacy = annotation({ start: 12 });
+  expect(sameHighlightRegion(legacy, { chapter: 0, text: "海风", start: 12 })).toBe(true);
+  expect(sameHighlightRegion(legacy, { chapter: 0, text: "海风", start: 13 })).toBe(false);
+  expect(sameHighlightRegion(legacy, { chapter: 0, text: "海风", start: null })).toBe(false);
+  expect(sameHighlightRegion(annotation(), { chapter: 0, text: "海风", start: null })).toBe(true);
+  expect(sameHighlightRegion(legacy, { chapter: 1, text: "海风", start: 12 })).toBe(false);
+});
+
+test("loads annotation anchors defensively", async () => {
+  const items = [
+    {
+      id: "h1",
+      kind: "highlight",
+      chapter: 0.9,
+      fraction: 0.5,
+      text: "海风",
+      start: 3,
+      blockId: "b2",
+      blockOffset: 4.8,
+      createdAt: 5,
+    },
+    {
+      id: "h2",
+      kind: "note",
+      chapter: 0,
+      fraction: -1,
+      text: "雨",
+      blockId: "b1",
+      blockOffset: -2,
+      createdAt: 6,
+    },
+    {
+      id: "h3",
+      kind: "highlight",
+      chapter: 0,
+      fraction: 2,
+      text: "风",
+      blockId: "",
+      blockOffset: 1,
+      createdAt: 7,
+    },
+  ];
+  await Storage.setItem(annotationKey("annnorm1"), JSON.stringify(items));
+  const loaded = await loadAnnotations("annnorm1");
+  expect(loaded[0].chapter).toBe(0);
+  expect(loaded[0].blockId).toBe("b2");
+  expect(loaded[0].blockOffset).toBe(4);
+  expect(loaded[1].fraction).toBe(0);
+  expect(loaded[1].blockId).toBeUndefined();
+  expect(loaded[1].blockOffset).toBeUndefined();
+  expect(loaded[2].fraction).toBe(1);
+  expect(loaded[2].blockId).toBeUndefined();
+  expect(loaded[2].blockOffset).toBeUndefined();
+});

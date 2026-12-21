@@ -146,15 +146,67 @@ fn color_of(v: &Value, key: &str, palette: &Palette) -> Option<Hsla> {
     parse_color(raw, palette)
 }
 
+#[derive(Clone, PartialEq)]
+struct HighlightNeedle {
+    text: String,
+    block_id: Option<String>,
+    block_offset: Option<usize>,
+}
+
 #[derive(Clone)]
 struct ChapterHighlights {
-    needles: Vec<String>,
+    needles: Vec<HighlightNeedle>,
     color: Hsla,
 }
 
+fn add_range(ranges: &mut Vec<(usize, usize)>, start: usize, end: usize) -> bool {
+    if end <= start {
+        return false;
+    }
+    if ranges.iter().any(|(rs, re)| start < *re && end > *rs) {
+        return false;
+    }
+    ranges.push((start, end));
+    true
+}
+
+fn find_text_range(plain: &str, needle: &str, ranges: &mut Vec<(usize, usize)>) {
+    if needle.is_empty() {
+        return;
+    }
+    let mut from = 0usize;
+    while from < plain.len() {
+        let Some(found) = plain[from..].find(needle) else {
+            break;
+        };
+        let byte_at = from + found;
+        let start = utf16_len(&plain[..byte_at]);
+        let end = start + utf16_len(needle);
+        if add_range(ranges, start, end) {
+            return;
+        }
+        from = byte_at + needle.len();
+    }
+}
+
 impl ChapterHighlights {
-    fn from_annotations(annotations: &Value, chapter: u32, palette: &Palette) -> Self {
-        let mut needles = Vec::new();
+    fn from_annotations(
+        annotations: &Value,
+        chapter: u32,
+        palette: &Palette,
+        raw: &Value,
+    ) -> Self {
+        let block_ids: Vec<&str> = raw
+            .get("blocks")
+            .and_then(Value::as_array)
+            .map(|blocks| {
+                blocks
+                    .iter()
+                    .filter_map(|block| block.get("id").and_then(Value::as_str))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut needles: Vec<HighlightNeedle> = Vec::new();
         if let Some(list) = annotations.as_array() {
             for item in list {
                 let ch = item
@@ -173,8 +225,30 @@ impl ChapterHighlights {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .trim();
-                if !text.is_empty() && !needles.iter().any(|existing| existing == text) {
-                    needles.push(text.to_string());
+                if text.is_empty() {
+                    continue;
+                }
+                let anchored = match item.get("blockId").and_then(Value::as_str) {
+                    Some(id)
+                        if !id.is_empty() && block_ids.iter().any(|known| *known == id) =>
+                    {
+                        Some(id)
+                    }
+                    _ => None,
+                };
+                let needle = HighlightNeedle {
+                    text: text.to_string(),
+                    block_id: anchored.map(str::to_string),
+                    block_offset: if anchored.is_some() {
+                        item.get("blockOffset")
+                            .and_then(Value::as_u64)
+                            .map(|offset| offset as usize)
+                    } else {
+                        None
+                    },
+                };
+                if !needles.contains(&needle) {
+                    needles.push(needle);
                 }
             }
         }
@@ -184,25 +258,31 @@ impl ChapterHighlights {
         Self { needles, color }
     }
 
-    fn ranges(&self, plain: &str) -> Vec<(usize, usize)> {
+    fn ranges(&self, plain: &str, block_id: &str) -> Vec<(usize, usize)> {
         if self.needles.is_empty() || plain.is_empty() {
             return Vec::new();
         }
         let mut ranges: Vec<(usize, usize)> = Vec::new();
         for needle in &self.needles {
-            let mut from = 0usize;
-            while let Some(found) = plain[from..].find(needle.as_str()) {
-                let byte_at = from + found;
-                let start = utf16_len(&plain[..byte_at]);
-                let end = start + utf16_len(needle);
-                if !ranges.iter().any(|(rs, re)| start < *re && end > *rs) {
-                    ranges.push((start, end));
-                    break;
+            let text_len = utf16_len(&needle.text);
+            if text_len == 0 {
+                continue;
+            }
+            match needle.block_id.as_deref() {
+                Some(id) if id == block_id => {
+                    if let Some(offset) = needle.block_offset {
+                        let end = offset.saturating_add(text_len);
+                        if end <= utf16_len(plain)
+                            && slice_utf16(plain, offset, end) == needle.text
+                        {
+                            add_range(&mut ranges, offset, end);
+                            continue;
+                        }
+                    }
+                    find_text_range(plain, &needle.text, &mut ranges);
                 }
-                from = byte_at + needle.len();
-                if from >= plain.len() {
-                    break;
-                }
+                Some(_) => {}
+                None => find_text_range(plain, &needle.text, &mut ranges),
             }
         }
         ranges.sort_by_key(|range| range.0);
@@ -233,6 +313,162 @@ fn slice_utf16(text: &str, from: usize, to: usize) -> String {
         }
     }
     out
+}
+
+fn push_rendered_text(
+    value: &str,
+    out: &mut Vec<u16>,
+    map: &mut Vec<usize>,
+    plain_offset: &mut usize,
+) {
+    for unit in value.encode_utf16() {
+        out.push(unit);
+        map.push(*plain_offset);
+        *plain_offset += 1;
+    }
+}
+
+fn collect_rendered(
+    nodes: &[Value],
+    out: &mut Vec<u16>,
+    map: &mut Vec<usize>,
+    plain_offset: &mut usize,
+) {
+    for node in nodes {
+        match node.get("type").and_then(Value::as_str).unwrap_or("text") {
+            "text" => {
+                let content = node.get("text").and_then(Value::as_str).unwrap_or("");
+                push_rendered_text(content, out, map, plain_offset);
+            }
+            "br" => {
+                out.push('\n' as u16);
+                map.push(*plain_offset);
+                *plain_offset += 1;
+            }
+            "image" => {
+                *plain_offset += 1;
+            }
+            "ruby" => {
+                let base = node
+                    .get("base")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                collect_rendered(base, out, map, plain_offset);
+                let rt = node.get("rt").and_then(Value::as_str).unwrap_or("");
+                push_rendered_text(rt, out, map, plain_offset);
+            }
+            "group" => {
+                let children = node
+                    .get("children")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                collect_rendered(children, out, map, plain_offset);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn rendered_block_units(block: &Value, plain: &str) -> (Vec<u16>, Vec<usize>) {
+    let mut rendered = Vec::new();
+    let mut map = Vec::new();
+    let mut plain_offset = 0usize;
+    if let Some(nodes) = block.get("nodes").and_then(Value::as_array) {
+        collect_rendered(nodes, &mut rendered, &mut map, &mut plain_offset);
+    } else {
+        push_rendered_text(plain, &mut rendered, &mut map, &mut plain_offset);
+    }
+    (rendered, map)
+}
+
+fn find_occurrences(haystack: &[u16], needle: &[u16]) -> Vec<usize> {
+    let mut out = Vec::new();
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return out;
+    }
+    let last = haystack.len() - needle.len();
+    for index in 0..=last {
+        if &haystack[index..index + needle.len()] == needle {
+            out.push(index);
+        }
+    }
+    out
+}
+
+pub fn locate_selection(
+    raw: &Value,
+    block_indices: &[usize],
+    start: Option<usize>,
+    text: &str,
+) -> Option<(String, usize)> {
+    let needle: Vec<u16> = text.encode_utf16().collect();
+    if needle.is_empty() {
+        return None;
+    }
+    let blocks = raw.get("blocks").and_then(Value::as_array)?;
+    let mut best: Option<(usize, String, usize)> = None;
+    let mut candidates = 0usize;
+    let mut cursor = 0usize;
+    for &index in block_indices {
+        let Some(block) = blocks.get(index) else {
+            continue;
+        };
+        let id = block
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let plain = block.get("plain").and_then(Value::as_str).unwrap_or("");
+        let plain_units: Vec<u16> = plain.encode_utf16().collect();
+        let (rendered, map) = rendered_block_units(block, plain);
+        let rendered_len = rendered.len();
+        for local in find_occurrences(&rendered, &needle) {
+            let view_offset = cursor + local;
+            let mut plain_offset = map.get(local).copied().unwrap_or(0);
+            if slice_utf16(plain, plain_offset, plain_offset + needle.len()) != text {
+                let closest = find_occurrences(&plain_units, &needle)
+                    .into_iter()
+                    .min_by_key(|candidate| candidate.abs_diff(plain_offset));
+                let Some(found) = closest else {
+                    continue;
+                };
+                plain_offset = found;
+            }
+            if slice_utf16(plain, plain_offset, plain_offset + needle.len()) != text {
+                continue;
+            }
+            candidates += 1;
+            match start {
+                Some(target) => {
+                    let distance = view_offset.abs_diff(target);
+                    if best
+                        .as_ref()
+                        .map_or(true, |(best_distance, _, _)| distance < *best_distance)
+                    {
+                        best = Some((distance, id.clone(), plain_offset));
+                    }
+                }
+                None => {
+                    best = if candidates == 1 {
+                        Some((0, id.clone(), plain_offset))
+                    } else {
+                        None
+                    };
+                }
+            }
+        }
+        cursor += rendered_len;
+    }
+    match start {
+        Some(_) => best.map(|(_, id, offset)| (id, offset)),
+        None if candidates == 1 => best.map(|(_, id, offset)| (id, offset)),
+        None => None,
+    }
 }
 
 struct InlineParams {
@@ -747,7 +983,7 @@ pub fn render_page_content(
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let highlights = ChapterHighlights::from_annotations(annotations, chapter, palette);
+    let highlights = ChapterHighlights::from_annotations(annotations, chapter, palette, raw);
 
     if let Some(boxes) = raw.get("boxes").and_then(Value::as_array) {
         for &index in &visible.boxes {
@@ -828,7 +1064,8 @@ pub fn render_page_content(
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             let plain = block.get("plain").and_then(Value::as_str).unwrap_or("");
-            let ranges = highlights.ranges(plain);
+            let block_id = block.get("id").and_then(Value::as_str).unwrap_or("");
+            let ranges = highlights.ranges(plain, block_id);
             let highlight_color = if ranges.is_empty() { None } else { Some(highlights.color) };
             let mut el = build_text_block(
                 style,
@@ -941,6 +1178,73 @@ mod tests {
         let second_page = index.page(1, 900.0, 1800.0);
         assert!(!second_page.blocks.contains(&0));
         assert!(second_page.blocks.contains(&29));
+    }
+
+    #[test]
+    fn anchored_highlights_target_block_and_offset() {
+        let raw = json!({
+            "blocks": [
+                {"id": "b1", "plain": "重复 重复"},
+                {"id": "b2", "plain": "重复结束"}
+            ]
+        });
+        let annotations = json!([
+            {"kind": "highlight", "chapter": 0, "text": "重复", "blockId": "b1", "blockOffset": 3},
+            {"kind": "highlight", "chapter": 0, "text": "重复", "blockId": "b2", "blockOffset": 0}
+        ]);
+        let highlights =
+            ChapterHighlights::from_annotations(&annotations, 0, &Palette::light(), &raw);
+        assert_eq!(highlights.ranges("重复 重复", "b1"), vec![(3, 5)]);
+        assert_eq!(highlights.ranges("重复结束", "b2"), vec![(0, 2)]);
+    }
+
+    #[test]
+    fn highlight_anchors_fall_back_when_invalid_or_missing() {
+        let raw = json!({
+            "blocks": [
+                {"id": "b1", "plain": "a x a"}
+            ]
+        });
+        let annotations = json!([
+            {"kind": "highlight", "chapter": 0, "text": "x", "blockId": "b1", "blockOffset": 4},
+            {"kind": "highlight", "chapter": 0, "text": "a", "blockId": "gone", "blockOffset": 1}
+        ]);
+        let highlights =
+            ChapterHighlights::from_annotations(&annotations, 0, &Palette::light(), &raw);
+        assert_eq!(highlights.ranges("a x a", "b1"), vec![(0, 1), (2, 3)]);
+    }
+
+    #[test]
+    fn locate_selection_uses_visible_text_offset_and_images() {
+        let raw = json!({
+            "blocks": [
+                {
+                    "id": "b1",
+                    "plain": "海风起 海风落",
+                    "nodes": [{"type": "text", "text": "海风起 海风落"}]
+                },
+                {
+                    "id": "b2",
+                    "plain": "再遇海风",
+                    "nodes": [{"type": "text", "text": "再遇海风"}]
+                },
+                {
+                    "id": "b3",
+                    "plain": "图\u{fffc}海风",
+                    "nodes": [
+                        {"type": "text", "text": "图"},
+                        {"type": "image", "src": "x", "alt": ""},
+                        {"type": "text", "text": "海风"}
+                    ]
+                }
+            ]
+        });
+        let blocks = vec![0usize, 1, 2];
+        assert_eq!(locate_selection(&raw, &blocks, Some(4), "海风"), Some(("b1".into(), 4)));
+        assert_eq!(locate_selection(&raw, &blocks, Some(9), "海风"), Some(("b2".into(), 2)));
+        assert_eq!(locate_selection(&raw, &blocks, Some(12), "海风"), Some(("b3".into(), 2)));
+        assert_eq!(locate_selection(&raw, &blocks, Some(13), "海风"), Some(("b3".into(), 2)));
+        assert_eq!(locate_selection(&raw, &blocks, None, "海风"), None);
     }
 
 }

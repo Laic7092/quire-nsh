@@ -4,7 +4,7 @@ use crate::chapter::{
 };
 use crate::measure::MeasureCoordinator;
 use crate::render::{
-    anchor_y, block_y, num, render_page_content, PageHandlers, Palette, RenderIndex,
+    anchor_y, block_y, locate_selection, num, render_page_content, PageHandlers, Palette, RenderIndex,
 };
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
@@ -33,7 +33,13 @@ pub enum PagedEvent {
     Link { chapter: u32, url: SharedString },
     LinkAction { chapter: u32, url: SharedString, action: SharedString },
     Image { src: SharedString, alt: SharedString },
-    Selection { chapter: u32, text: SharedString, start: f64 },
+    Selection {
+        chapter: u32,
+        text: SharedString,
+        start: f64,
+        block_id: SharedString,
+        block_offset: f64,
+    },
     Highlight { chapter: u32 },
     Note { chapter: u32 },
     Turn,
@@ -855,6 +861,9 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                         let build_page = |p: &PageEntry, active: bool, furniture: bool, x: &AnimatedNode, opacity: &AnimatedNode| -> AnyElement {
                             let entry = p.clone();
                             let page_content_height = (p.end - p.start).max(1.0) as f32;
+                            let visible = p.index.page(p.page_index, p.start, p.end);
+                            let page_blocks = visible.blocks.clone();
+                            let selection_layout = p.layout.clone();
                             let mut page_text = view()
                                 .absolute()
                                 .left(px(margin as f32))
@@ -864,10 +873,23 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                                 .overflow_hidden()
                                 .selectable(true)
                                 .on_text_selection_change(move |event: &TextSelectionEvent| {
+                                    let selected = event.text.trim();
+                                    let start = event.start.map(|value| value as usize);
+                                    let (block_id, block_offset) = match locate_selection(
+                                        &selection_layout,
+                                        &page_blocks,
+                                        start,
+                                        selected,
+                                    ) {
+                                        Some((id, offset)) => (id.into(), offset as f64),
+                                        None => ("".into(), -1.0),
+                                    };
                                     cx.emit(PagedEvent::Selection {
                                         chapter: entry.chapter,
                                         text: event.text.clone().into(),
-                                        start: event.start.unwrap_or(0) as f64,
+                                        start: event.start.map(|value| value as f64).unwrap_or(-1.0),
+                                        block_id,
+                                        block_offset,
                                     });
                                 })
                                 .selection_menu(vec![
@@ -900,7 +922,6 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                                     cx.emit(PagedEvent::Image { src: src.into(), alt: alt.into() });
                                 }),
                             };
-                            let visible = p.index.page(p.page_index, p.start, p.end);
                             let children = render_page_content(
                                 &p.layout,
                                 &visible,
