@@ -240,8 +240,7 @@ export function SourceSessionDialog(props: {
       confirmTestID="source-session-save"
       confirmDisabled={busy()}
       height="tall"
-      detents={["medium", "large"]}
-      defaultDetent="medium"
+      detents={["medium"]}
     >
       <View testID="source-session-sheet" class="flex-1" style={{ paddingBottom: KEYBOARD_INSET }}>
         <Scroll class="flex-1" keyboardDismissMode="interactive">

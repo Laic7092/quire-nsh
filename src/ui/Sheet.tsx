@@ -1,4 +1,4 @@
-import { effect, Text, token, View, type ColorValue, type JSX, type ViewStyle } from "nsh";
+import { effect, safeArea, Text, token, View, type ColorValue, type JSX, type ViewStyle } from "nsh";
 import { Dialog } from "nsh/base";
 import checkIcon from "../icons/check.svg";
 import closeIcon from "../icons/close.svg";
@@ -69,7 +69,6 @@ export function Sheet(props: {
       onOpenChange={(event) => props.onOpenChange(event.open)}
       animation="slide"
       presentation="pageSheet"
-      grabber
       detents={props.detents ?? ["large"]}
       defaultDetent={props.defaultDetent}
       class={ios ? "overflow-hidden" : `overflow-hidden ${RADIUS.card}`}
@@ -77,11 +76,15 @@ export function Sheet(props: {
       backdropStyle={ios ? undefined : { backgroundColor: overlay }}
     >
       <View
-        class="h-14 flex-row items-center justify-between border-b px-4"
-        style={{ borderColor: border }}
+        class="min-h-16 flex-row items-center justify-between gap-3 border-b py-3"
+        style={{
+          borderColor: border,
+          paddingLeft: safeArea().left + 20,
+          paddingRight: safeArea().right + 20,
+        }}
       >
         <Text
-          class="flex-1 text-base font-semibold pr-2"
+          class="flex-1 text-lg font-semibold"
           style={{ color: foreground, numberOfLines: 1 }}
         >
           {props.title}
@@ -110,7 +113,16 @@ export function Sheet(props: {
           />
         </If>
       </View>
-      {props.children}
+      <View
+        style={{
+          flexGrow: 1,
+          flexShrink: 1,
+          paddingLeft: safeArea().left,
+          paddingRight: safeArea().right,
+        }}
+      >
+        {props.children}
+      </View>
       <ToastHost modalId={toastHost} />
     </Dialog>
   );

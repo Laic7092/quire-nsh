@@ -556,7 +556,7 @@ test("renders cross-block highlights and opens annotation actions", async () => 
   expect(app.spanStyle("id:chapter-row-0 >> text:他合").backgroundColor).toBeTruthy();
   expect(app.spanStyle("id:chapter-row-0 >> text:风从").backgroundColor).toBeFalsy();
 
-  await app.longPress("text:风从海上来。");
+  await app.press("text:风从海上来。");
   await app.waitFor("id:annotation-menu-note");
   await app.press("id:annotation-menu-note");
   await app.waitFor("id:note-sheet");
@@ -569,12 +569,12 @@ test("renders cross-block highlights and opens annotation actions", async () => 
     );
   });
 
-  await app.longPress("text:风从海上来。");
+  await app.press("text:风从海上来。");
   await app.waitFor("id:annotation-menu-copy");
   await app.press("id:annotation-menu-copy");
   await app.waitUntil(() => app.clipboard() === "海上来。\n他合");
 
-  await app.longPress("text:风从海上来。");
+  await app.press("text:风从海上来。");
   await app.waitFor("id:annotation-menu-delete");
   await app.press("id:annotation-menu-delete");
   await app.waitUntil(() => {
@@ -736,7 +736,7 @@ test("steps through search hits and clears the highlight when the query is clear
   await app.type("id:search-input", "目标词");
   await app.press("id:search-submit");
   await app.waitUntil(() => app.texts().join("\n").includes("2 处结果"));
-  await app.press("id:search-next");
+  await app.press("id:search-result-0");
   await app.waitUntil(() => progress().chapter === 0);
   await app.waitUntil(
     () => !!app.spanStyle("id:chapter-row-0 >> text:目标词").backgroundColor,

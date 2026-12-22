@@ -7,11 +7,13 @@ import {
   keymap,
   lifecycle,
   openUrl,
+  safeArea,
   setColorScheme,
   signal,
   untracked,
   View,
   type Accessor,
+  type ViewRef,
 } from "nsh";
 import { Haptics } from "nsh/mobile";
 import {
@@ -139,6 +141,7 @@ export function Reader(props: ReaderProps) {
   const viewerHeight = signal(0);
   const chrome = signal(true);
   const surfaceWidth = signal(0);
+  let surfaceRef: ViewRef | undefined;
   let tapSuppressedUntil = 0;
 
   const chapterTexts = new Map<number, ChapterPayload>();
@@ -584,6 +587,7 @@ export function Reader(props: ReaderProps) {
       start: info.start,
       ...anchor,
     };
+    surfaceRef?.clearSelection();
     const existing = annotations().filter(
       (entry) => entry.kind === "highlight" && sameHighlightRegion(entry, region),
     );
@@ -610,6 +614,7 @@ export function Reader(props: ReaderProps) {
   function startNote(chapterIndex: number) {
     const info = selection();
     if (!info || info.chapter !== chapterIndex || info.text.trim().length === 0) return;
+    surfaceRef?.clearSelection();
     noteEditing.set(null);
     noteTarget.set(info);
     noteDraft.set("");
@@ -773,6 +778,10 @@ export function Reader(props: ReaderProps) {
       chapter: hit.chapter,
       fraction: hit.fraction,
       text: hit.matchText,
+      blockId: hit.blockId || undefined,
+      blockOffset: hit.blockId ? hit.blockOffset : undefined,
+      endBlockId: hit.blockId || undefined,
+      endBlockOffset: hit.blockId ? hit.blockOffset + hit.length : undefined,
       createdAt: Date.now(),
     };
     searchOpen.set(false);
@@ -842,8 +851,15 @@ export function Reader(props: ReaderProps) {
       testID="reader"
     >
       <View
+        ref={(ref) => {
+          surfaceRef = ref;
+        }}
         class="flex-1 overflow-hidden"
         testID="reader-surface"
+        style={{
+          paddingLeft: safeArea().left,
+          paddingRight: safeArea().right,
+        }}
         accessibilityLabel={
           mode() === "paged"
             ? "阅读正文，点按左右两侧翻页"
@@ -917,24 +933,25 @@ export function Reader(props: ReaderProps) {
       <ReaderTopChrome
         visible={chrome}
         palette={palette}
-        historyCanBack={historyCanBack}
-        historyCanForward={historyCanForward}
-        search={search}
         onBack={handleBack}
         onOpenSearch={() => searchOpen.set(true)}
         onOpenNotes={() => notesOpen.set(true)}
         onOpenToc={() => tocOpen.set(true)}
         onOpenSettings={() => settingsOpen.set(true)}
-        onHistory={goHistory}
-        onStepSearch={stepSearchHit}
-        onClearSearch={clearSearch}
       />
 
       <ReaderBottomChrome
-        visible={() => chrome() && mode() === "scroll"}
+        visible={chrome}
         palette={palette}
+        mode={mode}
         title={chapterTitle}
         percent={overallPercent}
+        historyCanBack={historyCanBack}
+        historyCanForward={historyCanForward}
+        onHistory={goHistory}
+        search={search}
+        onStepSearch={stepSearchHit}
+        onClearSearch={clearSearch}
       />
 
       <TocSheet
@@ -954,9 +971,8 @@ export function Reader(props: ReaderProps) {
         closeLabel="关闭设置"
         closeTestID="settings-close"
         onClose={() => settingsOpen.set(false)}
-        detents={["medium", "large"]}
-        defaultDetent="large"
-        background={palette().bar}
+        detents={["medium"]}
+          background={palette().bar}
         foreground={palette().foreground}
         border={palette().border}
         overlay={palette().overlay}
@@ -1009,7 +1025,6 @@ export function Reader(props: ReaderProps) {
         }}
         onRun={() => void runSearch()}
         onStop={() => cancelSearch(false)}
-        onStep={stepSearchHit}
         onJump={jumpToSearchHit}
         onShowMore={() => search.set(showMoreSearchResults(search()))}
       />

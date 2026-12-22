@@ -121,8 +121,7 @@ export function BookEditSheet(props: {
       confirmLabel={busy() ? "正在保存" : "保存"}
       confirmTestID="book-edit-save"
       confirmDisabled={busy()}
-      detents={["medium", "large"]}
-      defaultDetent="medium"
+      detents={["medium"]}
     >
       <View testID="book-edit-sheet" class="gap-4 p-4" onPress={() => {}}>
         <View class="flex-row gap-4">

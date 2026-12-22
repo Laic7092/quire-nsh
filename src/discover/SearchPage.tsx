@@ -381,7 +381,13 @@ export function SearchPage(props: SearchPageProps) {
       desktopBack={{ label: "返回发现", testID: "discover-search-back", onPress: props.onBack }}
     >
       <View class="flex-1 bg-background" style={{ paddingBottom: KEYBOARD_INSET }}>
-        <View class="px-4 pb-1.5 pt-1">
+        <View
+          class="pb-1.5 pt-1"
+          style={{
+            paddingLeft: 16 + insets().left,
+            paddingRight: 16 + insets().right,
+          }}
+        >
           <View class="flex-row items-center gap-2">
             <View
               role="search"
@@ -469,7 +475,11 @@ export function SearchPage(props: SearchPageProps) {
           keyExtractor={(hit, index) => `${hit.sourceId}:${hit.bookUrl}:${index}`}
           refreshing={refreshing()}
           onRefresh={() => void refreshSearch()}
-          contentStyle={{ paddingBottom: insets().bottom + 32 }}
+          contentStyle={{
+            paddingLeft: insets().left,
+            paddingRight: insets().right,
+            paddingBottom: insets().bottom + 32,
+          }}
           separator={<View class="mx-4 h-px bg-border" />}
           header={
             <ListNote

@@ -98,7 +98,7 @@ test("reports block ids, truncation and cancellation", async () => {
     query: "关键词",
     limit: 3,
   });
-  expect(limited.totalHits).toBe(12);
+  expect(limited.totalHits).toBe(3);
   expect(limited.hits).toHaveLength(3);
   expect(limited.truncated).toBe(true);
   expect(limited.hits[0].blockId).toBe("b1");
@@ -171,7 +171,7 @@ test("keeps the first 100 hits by default and reports truncation", async () => {
     chapters: content.chapters,
     query: "关键词",
   });
-  expect(result.totalHits).toBe(120);
+  expect(result.totalHits).toBe(100);
   expect(result.hits).toHaveLength(100);
   expect(result.truncated).toBe(true);
   await deleteContent("search4");

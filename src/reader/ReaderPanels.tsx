@@ -12,8 +12,8 @@ import {
   type Accessor,
 } from "nsh";
 import { Input, Tab, Tabs } from "nsh/base";
-import closeIcon from "../icons/close.svg";
 import searchIcon from "../icons/search.svg";
+import closeIcon from "../icons/close.svg";
 import type { BookAnnotation } from "../annotations";
 import type { SearchHit } from "../search";
 import { PALETTES, type Palette } from "../theme";
@@ -331,7 +331,6 @@ export function SearchSheet(props: {
   onSubmit: () => void;
   onRun: () => void;
   onStop: () => void;
-  onStep: (delta: number) => void;
   onJump: (hit: SearchHit, index: number) => void;
   onShowMore: () => void;
 }) {
@@ -408,41 +407,6 @@ export function SearchSheet(props: {
                 </Text>
               </If>
             </View>
-            <If when={s().results.length > 0}>
-              <View class="flex-row items-center gap-3">
-                <Text
-                  testID="search-position"
-                  class="flex-1 text-xs"
-                  style={{ color: p().muted }}
-                >
-                  {s().hitIndex >= 0
-                    ? `${s().hitIndex + 1} / ${s().results.length}`
-                    : `${s().results.length} 条`}
-                </Text>
-                <Text
-                  testID="search-prev"
-                  role="button"
-                  accessibilityLabel="上一个结果"
-                  onPress={() => props.onStep(-1)}
-                  class={`${touchRowClass()} items-center text-xs active:opacity-70`}
-                  hitSlop={touchHitSlop(40)}
-                  style={{ color: p().accent }}
-                >
-                  上一个
-                </Text>
-                <Text
-                  testID="search-next"
-                  role="button"
-                  accessibilityLabel="下一个结果"
-                  onPress={() => props.onStep(1)}
-                  class={`${touchRowClass()} items-center text-xs active:opacity-70`}
-                  hitSlop={touchHitSlop(40)}
-                  style={{ color: p().accent }}
-                >
-                  下一个
-                </Text>
-              </View>
-            </If>
           </View>
           <Scroll class="flex-1" keyboardDismissMode="interactive">
             <View testID="search-results" class="px-4 pb-6">
@@ -460,9 +424,7 @@ export function SearchSheet(props: {
                     style={{ borderColor: p().border }}
                   >
                     <Text class="text-xs" style={{ color: p().accent, numberOfLines: 1 }}>
-                      {`${hit().chapter + 1} · ${Math.round(hit().fraction * 100)}% · ${
-                        hit().title || `第 ${hit().chapter + 1} 章`
-                      }`}
+                      {hit().title || `第 ${hit().chapter + 1} 章`}
                     </Text>
                     <Text
                       class="text-sm"
@@ -535,7 +497,7 @@ export function NoteSheet(props: {
       }}
       confirmLabel="保存笔记"
       confirmTestID="note-save"
-      detents={["medium", "large"]}
+      detents={["medium"]}
       background={p().bar}
       foreground={p().foreground}
       border={p().border}
@@ -615,8 +577,11 @@ export function ImagePreview(props: {
             />
           </Scroll>
           <View
-            class="absolute top-0 right-0 pr-3"
-            style={{ paddingTop: safeArea().top + 12 }}
+            class="absolute top-0 right-0"
+            style={{
+              paddingTop: safeArea().top + 12,
+              paddingRight: safeArea().right + 12,
+            }}
           >
             <IconButton
               icon={closeIcon}

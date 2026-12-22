@@ -1,6 +1,7 @@
 import {
   computed,
   effect,
+  safeArea,
   Scroll,
   signal,
   Text,
@@ -171,8 +172,7 @@ function GroupNameSheet(props: {
       }}
       confirmLabel="保存"
       confirmTestID={`${props.prefix}-group-save`}
-      detents={["medium", "large"]}
-      defaultDetent="medium"
+      detents={["medium"]}
     >
       <View
         testID={`${props.prefix}-group-sheet`}
@@ -660,8 +660,15 @@ function SourcePanel(input: { manager: SourceManager }) {
         <If when={selecting()}>
           <View
             testID={`${props.prefix}-batch-bar`}
-            class="absolute bottom-0 left-0 right-0 z-20 flex-row items-center gap-2 border-t border-border bg-card px-4"
-            style={{ bottom: -16, left: -16, right: -16, height: 56 }}
+            class="absolute bottom-0 left-0 right-0 z-20 flex-row items-center gap-2 border-t border-border bg-card"
+            style={{
+              bottom: -16,
+              left: -(16 + safeArea().left),
+              right: -(16 + safeArea().right),
+              height: 56,
+              paddingLeft: 16 + safeArea().left,
+              paddingRight: 16 + safeArea().right,
+            }}
           >
             <Text class="flex-1 text-xs text-muted-foreground">
               {`已选 ${selectedCount()}`}
@@ -944,7 +951,16 @@ export function SourceManagePage(props: { onBack: () => void }) {
         style={{ flex: 1 }}
       >
         <View class="flex-1 bg-background">
-          <View testID="source-manage-body" class="flex-1 gap-2 p-4">
+          <View
+            testID="source-manage-body"
+            class="flex-1 gap-2"
+            style={{
+              paddingTop: 16,
+              paddingBottom: 16,
+              paddingLeft: 16 + safeArea().left,
+              paddingRight: 16 + safeArea().right,
+            }}
+          >
             <Tabs
               orientation="horizontal"
               class="flex-row rounded-xl border border-border bg-muted p-1"

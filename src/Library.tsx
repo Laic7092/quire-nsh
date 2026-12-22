@@ -16,7 +16,7 @@ import { EmptyState } from "./ui/EmptyState";
 import { IconButton } from "./ui/IconButton";
 import { LargeTitleHeader, largeTitleHeaderHeight } from "./ui/LargeTitleHeader";
 import { Page } from "./ui/Page";
-import { isMobile } from "./ui/surface";
+import { glassSurface, isMobile } from "./ui/surface";
 import { TextButton } from "./ui/TextButton";
 import { ICON_SIZE, touchRowClass, touchTargetSize } from "./ui/tokens";
 
@@ -233,8 +233,8 @@ function DisplayMenu(props: {
         items={displayMenuItems(props.view(), props.selecting())}
         accessibilityLabel="显示与排序"
         onSelect={(event) => select(event.id)}
-        class="items-center justify-center active:opacity-70"
-        style={{ width: touchTargetSize(), height: touchTargetSize() }}
+        class="items-center justify-center rounded-full active:opacity-70"
+        style={{ width: touchTargetSize(), height: touchTargetSize(), ...glassSurface(true) }}
       >
         <Image
           src={moreIcon}
@@ -356,7 +356,7 @@ function BookTile(props: BookCellProps) {
   return (
     <View
       class="items-center"
-      style={{ width: "100%", paddingHorizontal: 8, paddingVertical: 8, gap: 6 }}
+      style={{ width: "100%", paddingHorizontal: 16, paddingVertical: 12, gap: 8 }}
     >
       <View class="w-full items-center justify-center" style={{ height: height() }}>
         <ContextMenu
@@ -459,9 +459,10 @@ function BookRow(props: BookCellProps) {
           onPress={press}
           class="w-full flex-row items-center active:opacity-75"
           style={{
-            gap: 12,
-            paddingVertical: 9,
-            paddingHorizontal: 20,
+            gap: 14,
+            paddingVertical: 15,
+            paddingLeft: 20 + safeArea().left,
+            paddingRight: 20 + safeArea().right,
             backgroundColor:
               props.selecting() && props.selected() ? token("card") : "transparent",
           }}
@@ -516,6 +517,7 @@ export function Library(props: LibraryProps) {
   const selectedIds = signal<Set<string>>(new Set());
   const scroll = createAnimatedValue(0);
   const headerHeight = signal(largeTitleHeaderHeight());
+  const tabBarInset = computed(() => (isMobile() ? safeArea().bottom + 56 : 0));
   let displayButton: ViewRef | undefined;
   let wasSelecting = false;
 
@@ -574,8 +576,11 @@ export function Library(props: LibraryProps) {
   });
 
   const tileCoverWidth = computed(() => {
-    const cell = Math.max(60, (windowSize().width - 24) / columns());
-    return Math.max(40, Math.floor(cell - 16));
+    const cell = Math.max(
+      60,
+      (windowSize().width - 40 - safeArea().left - safeArea().right) / columns(),
+    );
+    return Math.max(40, Math.floor(cell - 32));
   });
   const tileCoverHeight = computed(() => Math.round(tileCoverWidth() / 0.68));
   const tileTitleSize = computed(() => Math.max(9, Math.min(17, tileCoverWidth() * 0.11)));
@@ -721,28 +726,36 @@ export function Library(props: LibraryProps) {
           keyExtractor={(row) => row[0].id}
           numColumns={1}
           estimatedItemSize={
-            props.view().layout === "list" ? 82 : Math.round(tileCoverHeight() + 48)
+            props.view().layout === "list" ? 96 : Math.round(tileCoverHeight() + 56)
           }
           scrollValue={scroll}
           scrollbarInset={{
             top: headerHeight(),
-            bottom: safeArea().bottom,
+            bottom: tabBarInset(),
           }}
           contentStyle={
             props.view().layout === "list"
               ? {
                   paddingTop: headerHeight(),
-                  paddingBottom: 40 + (selecting() ? 72 : 0),
+                  paddingBottom: 40 + tabBarInset() + (selecting() ? 72 : 0),
                 }
               : {
                   paddingTop: headerHeight(),
-                  paddingHorizontal: 12,
-                  paddingBottom: 40 + (selecting() ? 72 : 0),
+                  paddingLeft: 20 + safeArea().left,
+                  paddingRight: 20 + safeArea().right,
+                  paddingBottom: 40 + tabBarInset() + (selecting() ? 72 : 0),
                 }
           }
           separator={
             props.view().layout === "list" ? (
-              <View testID="shelf-separator" class="mx-5 h-px bg-border" />
+              <View
+                testID="shelf-separator"
+                class="h-px bg-border"
+                style={{
+                  marginLeft: 20 + safeArea().left,
+                  marginRight: 20 + safeArea().right,
+                }}
+              />
             ) : undefined
           }
           footer={
@@ -820,10 +833,12 @@ export function Library(props: LibraryProps) {
         <If when={selecting()}>
           <View
             testID="shelf-batch-bar"
-            class="absolute left-0 right-0 z-20 flex-row items-center gap-2 border-t border-border bg-card px-4"
+            class="absolute left-0 right-0 z-20 flex-row items-center gap-2 border-t border-border bg-card"
             style={{
-              bottom: isMobile() ? safeArea().bottom + 56 : 0,
+              bottom: tabBarInset(),
               height: 56,
+              paddingLeft: 16 + safeArea().left,
+              paddingRight: 16 + safeArea().right,
             }}
           >
             <Text class="flex-1 text-sm text-foreground">{`已选 ${selectedCount()} 本`}</Text>

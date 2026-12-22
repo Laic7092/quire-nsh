@@ -391,7 +391,11 @@ export function DiscoverPage(props: DiscoverPageProps) {
           keyExtractor={(hit, index) => `${hit.sourceId}:${hit.bookUrl}:${index}`}
           refreshing={refreshing()}
           onRefresh={() => void refreshExplore()}
-          contentStyle={{ paddingBottom: insets().bottom + 32 }}
+          contentStyle={{
+            paddingLeft: insets().left,
+            paddingRight: insets().right,
+            paddingBottom: insets().bottom + 32 + (isMobile() ? 56 : 0),
+          }}
           onLoadMore={loadMoreExplore}
           separator={<View class="mx-4 h-px bg-border" />}
           header={

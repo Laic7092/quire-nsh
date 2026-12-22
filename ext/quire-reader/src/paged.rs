@@ -8,7 +8,7 @@ use crate::host::{
 };
 use crate::measure::MeasureCoordinator;
 use crate::render::{
-    anchor_y, block_y, num, render_page_content, selection_payload, Palette, RenderIndex,
+    anchor_y, block_y, render_page_content, selection_payload, Palette, RenderIndex,
 };
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;

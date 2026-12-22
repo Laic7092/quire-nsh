@@ -257,7 +257,11 @@ export function RssPage(props: RssPageProps) {
           keyExtractor={(article, index) => `${article.link}:${index}`}
           refreshing={refreshing()}
           onRefresh={() => void refreshRss()}
-          contentStyle={{ paddingBottom: insets().bottom + 32 }}
+          contentStyle={{
+            paddingLeft: insets().left,
+            paddingRight: insets().right,
+            paddingBottom: insets().bottom + 32,
+          }}
           onLoadMore={loadMoreRss}
           separator={<View class="mx-4 h-px bg-border" />}
           header={

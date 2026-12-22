@@ -60,8 +60,7 @@ export function SourceImportDialog(props: {
       confirmLabel={busy() ? "正在导入" : "导入"}
       confirmTestID="source-import-save"
       confirmDisabled={busy()}
-      detents={["medium", "large"]}
-      defaultDetent="medium"
+      detents={["medium"]}
     >
       <View testID="source-import-sheet" class="gap-3 p-4" style={{ paddingBottom: KEYBOARD_INSET }} onPress={() => Keyboard.dismiss()}>
         <Input

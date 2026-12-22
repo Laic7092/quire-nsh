@@ -1,6 +1,6 @@
 use nsh_core::EllipsizeMode;
 use nsh_core::LineHeight;
-use nsh_base::{context_menu, menu_item, submenu, MenuButtonItem};
+use nsh_base::{context_menu, menu, menu_item, submenu, MenuButtonItem};
 use nsh_core::prelude::*;
 use nsh_core::AccessibilityActionDef;
 use serde_json::Value;
@@ -51,6 +51,7 @@ pub struct PageHandlers {
     pub link_action: Rc<dyn Fn(u32, String, String)>,
     pub image: Rc<dyn Fn(String, String)>,
     pub annotation_action: Rc<dyn Fn(String, String)>,
+    pub mark_interaction: Rc<dyn Fn()>,
 }
 
 impl PageHandlers {
@@ -60,6 +61,7 @@ impl PageHandlers {
             link_action: Rc::new(|_, _, _| {}),
             image: Rc::new(|_, _| {}),
             annotation_action: Rc::new(|_, _| {}),
+            mark_interaction: Rc::new(|| {}),
         }
     }
 }
@@ -139,32 +141,19 @@ fn annotation_label(text: &str) -> String {
     out
 }
 
-#[allow(clippy::type_complexity)]
 fn annotation_action_items(
     id: &str,
     has_note: bool,
     handlers: &PageHandlers,
-    seq: &mut usize,
-    lookup: &mut HashMap<String, (String, String)>,
-) -> (Vec<MenuButtonItem>, Vec<AnyElement>) {
+) -> Vec<AnyElement> {
     let actions = [
         ("copy", "复制"),
         ("note", if has_note { "编辑笔记" } else { "添加笔记" }),
         ("delete", "删除"),
     ];
-    let mut system_items = Vec::new();
     let mut drawn_items = Vec::new();
     for (action, label) in actions {
-        let menu_id = seq.to_string();
-        *seq += 1;
-        lookup.insert(menu_id.clone(), (id.to_string(), action.to_string()));
         let destructive = action == "delete";
-        let item = if destructive {
-            MenuButtonItem::new(menu_id, label).destructive(true)
-        } else {
-            MenuButtonItem::new(menu_id, label)
-        };
-        system_items.push(item);
         let handler = handlers.clone();
         let item_id = id.to_string();
         let action_name = action.to_string();
@@ -185,27 +174,21 @@ fn annotation_action_items(
                 .into_element(),
         );
     }
-    (system_items, drawn_items)
+    drawn_items
 }
 
-fn annotation_context_menu(
-    trigger: impl IntoElement + 'static,
+fn annotation_menu(
+    trigger: impl IntoElement + nsh_core::element::Interactive + 'static,
     annotations: &[(String, String, bool)],
     handlers: &PageHandlers,
 ) -> AnyElement {
-    let mut system_items = Vec::new();
     let mut drawn_items = Vec::new();
-    let mut lookup: HashMap<String, (String, String)> = HashMap::new();
-    let mut seq = 0usize;
     for (id, snippet, has_note) in annotations {
-        let (items, children) =
-            annotation_action_items(id, *has_note, handlers, &mut seq, &mut lookup);
+        let children = annotation_action_items(id, *has_note, handlers);
         if annotations.len() == 1 {
-            system_items.extend(items);
             drawn_items.extend(children);
         } else {
             let label = annotation_label(snippet);
-            system_items.push(MenuButtonItem::submenu(label.clone(), items));
             let mut sub = submenu().trigger(text(label));
             for child in children {
                 sub = sub.child(child);
@@ -213,18 +196,12 @@ fn annotation_context_menu(
             drawn_items.push(sub.into_element());
         }
     }
-    let handler = handlers.clone();
-    context_menu()
-        .trigger(trigger)
+    let mark = handlers.mark_interaction.clone();
+    menu()
+        .trigger(trigger.on_press(move || mark()))
         .popup_class(Some(SharedString::from(
             "min-w-40 rounded-xl border border-border bg-card p-1 shadow-lg",
         )))
-        .items(system_items)
-        .on_select(move |id: &SharedString| {
-            if let Some((annotation_id, action)) = lookup.get(id.as_ref()) {
-                (handler.annotation_action)(annotation_id.clone(), action.clone());
-            }
-        })
         .children(drawn_items)
         .into_element()
 }
@@ -690,6 +667,8 @@ struct VisibleBlock {
     plain_units: Vec<u16>,
     rendered: Vec<u16>,
     map: Vec<usize>,
+    y: f64,
+    height: f64,
 }
 
 impl VisibleBlock {
@@ -726,21 +705,20 @@ fn collect_visible_blocks(raw: &Value, block_indices: &[usize]) -> Vec<VisibleBl
             plain_units,
             rendered,
             map,
+            y: num(block, "y", 0.0),
+            height: num(block, "height", 0.0),
         });
     }
     out
 }
 
-fn selection_distance(
-    start: Option<usize>,
-    plain_offset: usize,
-    newline_offset: usize,
-) -> usize {
-    match start {
-        Some(target) => plain_offset
-            .abs_diff(target)
-            .min(newline_offset.abs_diff(target)),
-        None => 0,
+fn selection_separator(prev: &VisibleBlock, next: &VisibleBlock) -> &'static str {
+    if prev.y < next.y + next.height && next.y < prev.y + prev.height {
+        "\t"
+    } else if next.y - (prev.y + prev.height) >= 8.0 {
+        "\n\n"
+    } else {
+        "\n"
     }
 }
 
@@ -773,11 +751,10 @@ pub fn locate_selection(
     }
     let text_len = needle.len();
     let mut single: Vec<(SelectionAnchor, usize)> = Vec::new();
-    let mut plain_cursor = 0usize;
-    let mut newline_cursor = 0usize;
+    let mut copy_cursor = 0usize;
     for (block_index, block) in blocks.iter().enumerate() {
         if block_index > 0 {
-            newline_cursor += 1;
+            copy_cursor += selection_separator(&blocks[block_index - 1], block).encode_utf16().count();
         }
         let rendered_len = block.rendered.len();
         let mut local_offset = 0usize;
@@ -809,16 +786,14 @@ pub fn locate_selection(
                 end_block_id: block.id.clone(),
                 end_block_offset: offset + text_len,
             };
-            let distance = selection_distance(
-                start,
-                plain_cursor + local_offset,
-                newline_cursor + local_offset,
-            );
+            let distance = match start {
+                Some(target) => (copy_cursor + local_offset).abs_diff(target),
+                None => 0,
+            };
             push_unique_anchor(&mut single, anchor, distance);
             local_offset += 1;
         }
-        plain_cursor += rendered_len;
-        newline_cursor += rendered_len;
+        copy_cursor += rendered_len;
     }
     if !single.is_empty() {
         if start.is_some() {
@@ -834,13 +809,22 @@ pub fn locate_selection(
         };
     }
     let mut cross: Vec<(SelectionAnchor, usize)> = Vec::new();
-    for separated in [true, false] {
+    for separator_kind in 0..5 {
         let mut units: Vec<u16> = Vec::new();
         let mut positions: Vec<Option<(usize, usize)>> = Vec::new();
         for (block_index, block) in blocks.iter().enumerate() {
-            if separated && block_index > 0 {
-                units.push('\n' as u16);
-                positions.push(None);
+            if block_index > 0 {
+                let separator = match separator_kind {
+                    0 => selection_separator(&blocks[block_index - 1], block),
+                    1 => "\n",
+                    2 => "\n\n",
+                    3 => "\t",
+                    _ => "",
+                };
+                for unit in separator.encode_utf16() {
+                    units.push(unit);
+                    positions.push(None);
+                }
             }
             for (unit_index, unit) in block.rendered.iter().enumerate() {
                 units.push(*unit);
@@ -1592,7 +1576,7 @@ pub fn render_page_content(
                 if hidden {
                     holder = holder.opacity(0.0);
                 }
-                holder = holder.child(annotation_context_menu(block_el, &annotations, handlers));
+                holder = holder.child(annotation_menu(block_el, &annotations, handlers));
                 out.push(holder.into_element());
             }
         }
@@ -1742,11 +1726,11 @@ mod tests {
             Some(anchor("b1", 4, "b1", 6))
         );
         assert_eq!(
-            locate_selection(&raw, &blocks, Some(9), "海风"),
+            locate_selection(&raw, &blocks, Some(10), "海风"),
             Some(anchor("b2", 2, "b2", 4))
         );
         assert_eq!(
-            locate_selection(&raw, &blocks, Some(12), "海风"),
+            locate_selection(&raw, &blocks, Some(14), "海风"),
             Some(anchor("b3", 2, "b3", 4))
         );
         assert_eq!(
@@ -1783,6 +1767,38 @@ mod tests {
         let (trimmed, start) = trimmed_selection(" 风起 ", Some(0));
         assert_eq!(trimmed, "风起");
         assert_eq!(start, Some(1));
+    }
+
+    #[test]
+    fn locate_selection_spans_blocks_with_layout_breaks() {
+        let raw = json!({
+            "blocks": [
+                {"id": "b1", "plain": "风起", "y": 0.0, "height": 30.0, "x": 0.0, "width": 80.0},
+                {"id": "b2", "plain": "中间句", "y": 50.0, "height": 30.0, "x": 0.0, "width": 80.0},
+                {"id": "b3", "plain": "海风", "y": 80.0, "height": 30.0, "x": 0.0, "width": 80.0},
+                {"id": "b4", "plain": "同排", "y": 0.0, "height": 30.0, "x": 100.0, "width": 80.0}
+            ]
+        });
+        let expected = SelectionAnchor {
+            block_id: "b1".into(),
+            block_offset: 1,
+            end_block_id: "b3".into(),
+            end_block_offset: 2,
+        };
+        assert_eq!(
+            locate_selection(&raw, &[0, 1, 2], Some(1), "起\n\n中间句\n海风"),
+            Some(expected)
+        );
+        let row = SelectionAnchor {
+            block_id: "b1".into(),
+            block_offset: 0,
+            end_block_id: "b4".into(),
+            end_block_offset: 2,
+        };
+        assert_eq!(
+            locate_selection(&raw, &[0, 3], Some(0), "风起\t同排"),
+            Some(row)
+        );
     }
 
     #[test]

@@ -22,9 +22,11 @@ export function LargeTitleHeader(props: {
   return (
     <View
       testID={props.testID}
-      class="absolute top-0 left-0 right-0 z-20 flex-row items-center px-4 pb-2"
+      class="absolute top-0 left-0 right-0 z-20 flex-row items-center pb-2"
       style={{
         paddingTop: safeArea().top + 8,
+        paddingLeft: safeArea().left + 16,
+        paddingRight: safeArea().right + 16,
         pointerEvents: "box-none",
       }}
       onLayout={(event) => props.onHeightChange?.(event.bounds.size.height)}

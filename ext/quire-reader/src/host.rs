@@ -107,6 +107,7 @@ where
 {
     let mark = Rc::new(mark_interaction);
     let emit = Rc::new(emit);
+    let mark_menu: Rc<dyn Fn()> = mark.clone();
     let mark_link = mark.clone();
     let emit_link = emit.clone();
     let mark_action = mark.clone();
@@ -143,6 +144,7 @@ where
                 action: action.into(),
             });
         }),
+        mark_interaction: mark_menu,
     }
 }
 

@@ -1,31 +1,25 @@
 import { safeArea, Text, View, type Accessor } from "nsh";
 import arrowBackIcon from "../icons/arrow-back.svg";
 import arrowForwardIcon from "../icons/arrow-forward.svg";
-import bookmarkIcon from "../icons/bookmark.svg";
 import backIcon from "../icons/back.svg";
+import bookmarkIcon from "../icons/bookmark.svg";
+import closeIcon from "../icons/close.svg";
 import searchIcon from "../icons/search.svg";
 import settingsIcon from "../icons/settings.svg";
 import tocIcon from "../icons/toc.svg";
 import type { Palette } from "../theme";
 import { IconButton } from "../ui/IconButton";
 import { glassSurface, isMobile } from "../ui/surface";
-import { touchHitSlop, touchRowClass } from "../ui/tokens";
 import type { ReaderSearchState } from "./searchState";
 
 export function ReaderTopChrome(props: {
   visible: Accessor<boolean>;
   palette: Accessor<Palette>;
-  historyCanBack: Accessor<boolean>;
-  historyCanForward: Accessor<boolean>;
-  search: Accessor<ReaderSearchState>;
   onBack: () => void;
   onOpenSearch: () => void;
   onOpenNotes: () => void;
   onOpenToc: () => void;
   onOpenSettings: () => void;
-  onHistory: (delta: number) => void;
-  onStepSearch: (delta: number) => void;
-  onClearSearch: () => void;
 }) {
   const p = () => props.palette();
   return (
@@ -36,8 +30,12 @@ export function ReaderTopChrome(props: {
         style={{ paddingTop: safeArea().top + 8, pointerEvents: "box-none" }}
       >
         <View
-          class={`h-11 flex-row items-center ${isMobile() ? "justify-end" : "justify-between"} px-4`}
-          style={{ pointerEvents: "box-none" }}
+          class={`h-11 flex-row items-center gap-2 ${isMobile() ? "justify-end" : "justify-between"}`}
+          style={{
+            pointerEvents: "box-none",
+            paddingLeft: safeArea().left + 16,
+            paddingRight: safeArea().right + 16,
+          }}
         >
           <If when={!isMobile()}>
             <IconButton
@@ -87,90 +85,6 @@ export function ReaderTopChrome(props: {
             />
           </View>
         </View>
-        <If when={props.historyCanBack() || props.historyCanForward()}>
-          <View class="items-center" style={{ paddingTop: 8, pointerEvents: "box-none" }}>
-            <View
-              testID="reader-history"
-              class="flex-row items-center gap-0.5 rounded-full p-1"
-              style={glassSurface(false, p())}
-            >
-              <IconButton
-                icon={arrowBackIcon}
-                label="后退"
-                color={p().foreground}
-                size={34}
-                iconSize={16}
-                surface={{}}
-                onPress={() => props.onHistory(-1)}
-                disabled={!props.historyCanBack()}
-                testID="reader-history-back"
-              />
-              <IconButton
-                icon={arrowForwardIcon}
-                label="前进"
-                color={p().foreground}
-                size={34}
-                iconSize={16}
-                surface={{}}
-                onPress={() => props.onHistory(1)}
-                disabled={!props.historyCanForward()}
-                testID="reader-history-forward"
-              />
-            </View>
-          </View>
-        </If>
-        <If when={props.search().results.length > 0 && props.search().query.trim().length > 0}>
-          <View class="items-center" style={{ paddingTop: 8, pointerEvents: "box-none" }}>
-            <View
-              testID="search-nav"
-              class="h-10 flex-row items-center gap-3 rounded-full px-3.5"
-              style={glassSurface(false, p())}
-            >
-              <Text
-                testID="search-nav-count"
-                class="text-xs"
-                style={{ color: p().muted }}
-              >
-                {props.search().hitIndex >= 0
-                  ? `${props.search().hitIndex + 1} / ${props.search().results.length}`
-                  : `${props.search().results.length} 条`}
-              </Text>
-              <Text
-                testID="search-nav-prev"
-                role="button"
-                accessibilityLabel="上一个搜索结果"
-                onPress={() => props.onStepSearch(-1)}
-                class={`${touchRowClass()} items-center text-xs active:opacity-70`}
-                hitSlop={touchHitSlop(40)}
-                style={{ color: p().accent }}
-              >
-                上一个
-              </Text>
-              <Text
-                testID="search-nav-next"
-                role="button"
-                accessibilityLabel="下一个搜索结果"
-                onPress={() => props.onStepSearch(1)}
-                class={`${touchRowClass()} items-center text-xs active:opacity-70`}
-                hitSlop={touchHitSlop(40)}
-                style={{ color: p().accent }}
-              >
-                下一个
-              </Text>
-              <Text
-                testID="search-nav-close"
-                role="button"
-                accessibilityLabel="清除搜索"
-                onPress={props.onClearSearch}
-                class={`${touchRowClass()} items-center text-xs active:opacity-70`}
-                hitSlop={touchHitSlop(40)}
-                style={{ color: p().muted }}
-              >
-                清除
-              </Text>
-            </View>
-          </View>
-        </If>
       </View>
     </If>
   );
@@ -179,8 +93,15 @@ export function ReaderTopChrome(props: {
 export function ReaderBottomChrome(props: {
   visible: Accessor<boolean>;
   palette: Accessor<Palette>;
+  mode: Accessor<string>;
   title: Accessor<string>;
   percent: Accessor<number>;
+  historyCanBack: Accessor<boolean>;
+  historyCanForward: Accessor<boolean>;
+  onHistory: (delta: number) => void;
+  search: Accessor<ReaderSearchState>;
+  onStepSearch: (delta: number) => void;
+  onClearSearch: () => void;
 }) {
   const p = () => props.palette();
   return (
@@ -188,28 +109,134 @@ export function ReaderBottomChrome(props: {
       <View
         testID="reader-chrome-bottom"
         class="absolute bottom-0 left-0 right-0 z-10 pb-[env(safe-area-inset-bottom)]"
+        style={{ pointerEvents: "box-none" }}
       >
-        <View class="items-center px-4" style={{ paddingBottom: 8 }}>
+        <View
+          class="flex-row items-center"
+          style={{
+            paddingBottom: 8,
+            paddingLeft: safeArea().left + 16,
+            paddingRight: safeArea().right + 16,
+            pointerEvents: "box-none",
+          }}
+        >
           <View
-            class="h-11 max-w-full flex-row items-center justify-center gap-2 rounded-full px-4"
-            style={glassSurface(false, p())}
+            class="flex-1 flex-row justify-start"
+            style={{ pointerEvents: "box-none" }}
           >
-            <Text
-              class="text-xs"
-              allowFontScaling={false}
-              style={{ color: p().muted, flexShrink: 1, numberOfLines: 1 }}
-            >
-              {props.title()}
-            </Text>
-            <Text
-              testID="reader-percent"
-              class="text-xs"
-              allowFontScaling={false}
-              style={{ color: p().muted }}
-            >
-              {props.percent()}%
-            </Text>
+            <If when={props.historyCanBack() || props.historyCanForward()}>
+              <View
+                testID="reader-history"
+                class="h-11 flex-row items-center gap-0.5 rounded-full p-1"
+                style={glassSurface(false, p())}
+              >
+                <IconButton
+                  icon={arrowBackIcon}
+                  label="后退"
+                  color={p().foreground}
+                  size={34}
+                  iconSize={16}
+                  surface={{}}
+                  onPress={() => props.onHistory(-1)}
+                  disabled={!props.historyCanBack()}
+                  testID="reader-history-back"
+                />
+                <IconButton
+                  icon={arrowForwardIcon}
+                  label="前进"
+                  color={p().foreground}
+                  size={34}
+                  iconSize={16}
+                  surface={{}}
+                  onPress={() => props.onHistory(1)}
+                  disabled={!props.historyCanForward()}
+                  testID="reader-history-forward"
+                />
+              </View>
+            </If>
           </View>
+          <View
+            class="flex-row justify-center"
+            style={{ pointerEvents: "box-none" }}
+          >
+            <If
+              when={
+                props.search().results.length > 0 &&
+                props.search().query.trim().length > 0
+              }
+              else={
+                <If when={props.mode() === "scroll"}>
+                  <View
+                    class="h-11 max-w-full flex-row items-center justify-center gap-2 rounded-full px-4"
+                    style={glassSurface(false, p())}
+                  >
+                    <Text
+                      class="text-xs"
+                      allowFontScaling={false}
+                      style={{ color: p().muted, flexShrink: 1, numberOfLines: 1 }}
+                    >
+                      {props.title()}
+                    </Text>
+                    <Text
+                      testID="reader-percent"
+                      class="text-xs"
+                      allowFontScaling={false}
+                      style={{ color: p().muted }}
+                    >
+                      {props.percent()}%
+                    </Text>
+                  </View>
+                </If>
+              }
+            >
+              <View
+                testID="search-nav"
+                class="h-11 flex-row items-center gap-0.5 rounded-full p-1"
+                style={glassSurface(false, p())}
+              >
+                <IconButton
+                  testID="search-nav-prev"
+                  icon={arrowBackIcon}
+                  label="上一个搜索结果"
+                  color={p().foreground}
+                  size={34}
+                  iconSize={16}
+                  surface={{}}
+                  onPress={() => props.onStepSearch(-1)}
+                />
+                <Text
+                  testID="search-nav-count"
+                  class="px-1 text-xs"
+                  style={{ color: p().muted }}
+                >
+                  {props.search().hitIndex >= 0
+                    ? `${props.search().hitIndex + 1} / ${props.search().results.length}`
+                    : `${props.search().results.length} 条`}
+                </Text>
+                <IconButton
+                  testID="search-nav-next"
+                  icon={arrowForwardIcon}
+                  label="下一个搜索结果"
+                  color={p().foreground}
+                  size={34}
+                  iconSize={16}
+                  surface={{}}
+                  onPress={() => props.onStepSearch(1)}
+                />
+                <IconButton
+                  testID="search-nav-close"
+                  icon={closeIcon}
+                  label="清除搜索"
+                  color={p().muted}
+                  size={34}
+                  iconSize={16}
+                  surface={{}}
+                  onPress={props.onClearSearch}
+                />
+              </View>
+            </If>
+          </View>
+          <View class="flex-1" />
         </View>
       </View>
     </If>

@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, token, View, type Accessor } from "nsh";
+import { Scroll, safeArea, signal, Text, token, View, type Accessor } from "nsh";
 import { Progress, Switch } from "nsh/base";
 import boltIcon from "./icons/bolt.svg";
 import stopIcon from "./icons/stop.svg";
@@ -84,8 +84,15 @@ export function SyncPage(props: SyncPageProps) {
       <View class="flex-1 bg-background" testID="sync-page">
         <Scroll class="flex-1" keyboardDismissMode="interactive">
           <View
-            class="gap-3 px-5 py-4"
-            style={{ width: "100%", maxWidth: 720, alignSelf: "center", paddingBottom: 32 }}
+            class="gap-3 py-4"
+            style={{
+              width: "100%",
+              maxWidth: 720,
+              alignSelf: "center",
+              paddingLeft: 20 + safeArea().left,
+              paddingRight: 20 + safeArea().right,
+              paddingBottom: 32,
+            }}
           >
             <If when={!props.supported}>
               <Card style={{ padding: 16 }}>

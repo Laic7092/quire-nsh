@@ -348,6 +348,7 @@ function makeSnapshot(
   failedChapters: number,
   done: boolean,
   cancelled: boolean,
+  limit: number,
 ): SearchSnapshot {
   return {
     hits: hits.slice(),
@@ -356,7 +357,7 @@ function makeSnapshot(
     totalChapters,
     unavailableChapters,
     failedChapters,
-    truncated: totalHits > hits.length,
+    truncated: totalHits > hits.length || hits.length >= limit,
     done,
     cancelled,
   };
@@ -371,6 +372,7 @@ export async function searchBook(options: SearchBookOptions): Promise<SearchSnap
   let searchedChapters = 0;
   let unavailableChapters = 0;
   let failedChapters = 0;
+  let limitReached = false;
 
   const cancelled = (): boolean => options.isCancelled?.() === true;
   const initial = makeSnapshot(
@@ -382,6 +384,7 @@ export async function searchBook(options: SearchBookOptions): Promise<SearchSnap
     failedChapters,
     terms.length === 0,
     false,
+    limit,
   );
   if (terms.length === 0) return initial;
 
@@ -397,6 +400,7 @@ export async function searchBook(options: SearchBookOptions): Promise<SearchSnap
         failedChapters,
         false,
         true,
+        limit,
       );
       options.onUpdate?.(snapshot);
       return snapshot;
@@ -426,12 +430,14 @@ export async function searchBook(options: SearchBookOptions): Promise<SearchSnap
         failedChapters,
         false,
         true,
+        limit,
       );
       options.onUpdate?.(snapshot);
       return snapshot;
     }
 
     for (const item of batch) {
+      if (limitReached) break;
       searchedChapters += 1;
       if (item.failed) {
         failedChapters += 1;
@@ -452,26 +458,31 @@ export async function searchBook(options: SearchBookOptions): Promise<SearchSnap
         from = at + 1;
         const match = originalRange(folded, at, first.length);
         totalHits += 1;
-        if (hits.length >= limit) continue;
-        const { snippet, ranges } = buildSnippet(
-          data.plain,
-          folded,
-          terms,
-          match,
-        );
-        const block = blockAt(data.blockList, match.start);
-        hits.push({
-          chapter: item.index,
-          title: options.chapters[item.index]?.title ?? "",
-          offset: match.start,
-          length: match.end - match.start,
-          matchText: data.plain.slice(match.start, match.end),
-          snippet,
-          ranges,
-          fraction: Math.min(1, match.start / Math.max(1, data.plain.length)),
-          blockId: block?.id ?? "",
-          blockOffset: block ? Math.max(0, match.start - block.start) : 0,
-        });
+        if (hits.length < limit) {
+          const { snippet, ranges } = buildSnippet(
+            data.plain,
+            folded,
+            terms,
+            match,
+          );
+          const block = blockAt(data.blockList, match.start);
+          hits.push({
+            chapter: item.index,
+            title: options.chapters[item.index]?.title ?? "",
+            offset: match.start,
+            length: match.end - match.start,
+            matchText: data.plain.slice(match.start, match.end),
+            snippet,
+            ranges,
+            fraction: Math.min(1, match.start / Math.max(1, data.plain.length)),
+            blockId: block?.id ?? "",
+            blockOffset: block ? Math.max(0, match.start - block.start) : 0,
+          });
+        }
+        if (hits.length >= limit) {
+          limitReached = true;
+          break;
+        }
       }
     }
 
@@ -484,8 +495,10 @@ export async function searchBook(options: SearchBookOptions): Promise<SearchSnap
       failedChapters,
       false,
       false,
+      limit,
     );
     options.onUpdate?.(progress);
+    if (limitReached) break;
     await yieldToMain();
   }
 
@@ -498,6 +511,7 @@ export async function searchBook(options: SearchBookOptions): Promise<SearchSnap
     failedChapters,
     true,
     false,
+    limit,
   );
   options.onUpdate?.(finished);
   return finished;

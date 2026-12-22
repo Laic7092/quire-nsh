@@ -62,6 +62,7 @@ export function StatsPage(props: StatsPageProps) {
   const mobile = isMobile();
   const scroll = createAnimatedValue(0);
   const headerHeight = signal(largeTitleHeaderHeight());
+  const tabBarInset = computed(() => (isMobile() ? safeArea().bottom + 56 : 0));
   const wide = computed(() => windowSize().width >= 720);
 
   const stats = signal<ReadingStats>(emptyStats());
@@ -195,14 +196,17 @@ export function StatsPage(props: StatsPageProps) {
           scrollValue={scroll}
           scrollbarInset={{
             top: headerHeight(),
-            bottom: safeArea().bottom,
+            bottom: tabBarInset(),
           }}
         >
           <View
-            class="w-full self-center gap-4 px-4 pb-10"
+            class="w-full self-center gap-4 pb-10"
             style={{
               maxWidth: STATS.pageMaxWidth,
               paddingTop: headerHeight() + STATS.headerGap,
+              paddingLeft: 16 + safeArea().left,
+              paddingRight: 16 + safeArea().right,
+              paddingBottom: 40 + tabBarInset(),
             }}
           >
             <ReportCard
