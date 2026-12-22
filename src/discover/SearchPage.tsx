@@ -113,6 +113,7 @@ export function SearchPage(props: SearchPageProps) {
   });
 
   effect(() => {
+    cancelled = false;
     void sourcesRevision();
     void loadSources().then((list) => {
       if (cancelled) return;

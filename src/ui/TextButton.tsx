@@ -1,4 +1,5 @@
-import { Text, View, type ColorValue } from "nsh";
+import { Text, type ColorValue } from "nsh";
+import { Button } from "nsh/base";
 import { SOFT_CONTROL_SURFACE } from "../theme";
 import { glassSurface, isApple } from "./surface";
 
@@ -11,9 +12,8 @@ export function TextButton(props: {
   testID?: string;
 }) {
   return (
-    <View
+    <Button
       testID={props.testID}
-      role="button"
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       disabled={props.disabled ?? false}
       onPress={props.onPress}
@@ -30,6 +30,6 @@ export function TextButton(props: {
       <Text class="text-sm font-medium" allowFontScaling={false} style={{ color: props.color }}>
         {props.label}
       </Text>
-    </View>
+    </Button>
   );
 }

@@ -32,20 +32,29 @@ function yOf(app: Awaited<ReturnType<typeof open>>, id: string): number {
   return box!.y;
 }
 
+function expectBefore(app: Awaited<ReturnType<typeof open>>, first: string, second: string) {
+  const a = app.layout(`id:book-${first}`);
+  const b = app.layout(`id:book-${second}`);
+  expect(a).not.toBeNull();
+  expect(b).not.toBeNull();
+  if (Math.abs(a!.y - b!.y) < 2) expect(a!.x).toBeLessThan(b!.x);
+  else expect(a!.y).toBeLessThan(b!.y);
+}
+
 test("switches shelf layout, sorts books and remembers the choice", async () => {
   const app = await open("../App.tsx", { platform: "linux", storage: shelfStorage() });
   await app.waitFor("id:library-grid");
 
-  expect(xOf(app, "a")).toBeLessThan(xOf(app, "c"));
-  expect(xOf(app, "c")).toBeLessThan(xOf(app, "b"));
+  expectBefore(app, "a", "c");
+  expectBefore(app, "c", "b");
 
   expect(app.texts()).not.toContain("Amy");
   expect(app.accessibility("id:book-state-a")?.label).toBe("仅本机");
 
   await app.press("id:shelf-display");
   await app.press("id:shelf-sort-title");
-  expect(xOf(app, "a")).toBeLessThan(xOf(app, "b"));
-  expect(xOf(app, "b")).toBeLessThan(xOf(app, "c"));
+  expectBefore(app, "a", "b");
+  expectBefore(app, "b", "c");
 
   await app.press("id:shelf-display");
   await app.press("id:shelf-layout-list");
@@ -185,7 +194,7 @@ test("adds list separators and batch deletes selected books", async () => {
   expect(app.shows("id:shelf-select")).toBe(false);
   await app.press("id:shelf-display");
   await app.press("id:shelf-select");
-  await app.waitFor("id:shelf-selection-bar");
+  await app.waitFor("id:shelf-batch-bar");
   const checkBox = app.layout("id:book-select-a");
   const rowBox = app.layout("id:book-a");
   expect(checkBox).not.toBeNull();
@@ -205,7 +214,7 @@ test("adds list separators and batch deletes selected books", async () => {
     const rows = JSON.parse(app.storage()["quire.index"] ?? "[]") as { id: string }[];
     return rows.length === 1 && rows[0].id === "b";
   });
-  expect(app.layout("id:shelf-selection-bar")).toBeNull();
+  expect(app.layout("id:shelf-batch-bar")).toBeNull();
   const sync = JSON.parse(app.storage()["quire.sync"] ?? "{}") as {
     removed?: Record<string, number>;
   };
@@ -218,7 +227,7 @@ test("selects and selects all books in grid layout", async () => {
   await app.waitFor("id:library-grid");
   await app.press("id:shelf-display");
   await app.press("id:shelf-select");
-  await app.waitFor("id:shelf-selection-bar");
+  await app.waitFor("id:shelf-batch-bar");
   const checkBox = app.layout("id:book-select-a");
   const bookBox = app.layout("id:book-a");
   expect(checkBox).not.toBeNull();
@@ -233,5 +242,72 @@ test("selects and selects all books in grid layout", async () => {
   await app.press("id:shelf-select-all");
   await app.waitFor("text:已选 3 本");
   await app.press("id:shelf-select-done");
-  await app.waitUntil(() => app.layout("id:shelf-selection-bar") === null);
+  await app.waitUntil(() => app.layout("id:shelf-batch-bar") === null);
+});
+
+test("shelf grid columns follow the window width", async () => {
+  const books = Array.from({ length: 6 }, (_, index) => ({
+    id: `book-${index}`,
+    title: `书 ${index}`,
+    author: "作者",
+    format: "txt",
+    chapters: 1,
+    addedAt: 10,
+    openedAt: index,
+    percent: 0,
+  }));
+  const app = await open("../App.tsx", {
+    platform: "linux",
+    width: 700,
+    height: 500,
+    storage: { "quire.index": JSON.stringify(books) },
+  });
+  await app.waitFor("id:library-grid");
+  expect(yOf(app, "book-5")).toBe(yOf(app, "book-2"));
+  expect(yOf(app, "book-1")).toBeGreaterThan(yOf(app, "book-5"));
+  await app.setViewport(390, 500);
+  await app.waitUntil(() => yOf(app, "book-3") > yOf(app, "book-5"));
+  await app.setViewport(260, 500);
+  await app.waitUntil(() => yOf(app, "book-4") > yOf(app, "book-5"));
+});
+
+test("shelf title and actions share a row that scrolls away", async () => {
+  const books = Array.from({ length: 40 }, (_, index) => ({
+    id: `book-${index}`,
+    title: `书 ${index}`,
+    author: "作者",
+    format: "txt",
+    chapters: 1,
+    addedAt: 10,
+    openedAt: index,
+    percent: 0,
+  }));
+  const app = await open("../App.tsx", {
+    platform: "linux",
+    height: 420,
+    storage: { "quire.index": JSON.stringify(books) },
+  });
+  await app.waitFor("id:library-grid");
+  const title = app.layout("id:library-title");
+  const display = app.layout("id:shelf-display");
+  const header = app.layout("id:library-header");
+  expect(title).not.toBeNull();
+  expect(display).not.toBeNull();
+  expect(header).not.toBeNull();
+  expect(title!.height).toBeGreaterThanOrEqual(34);
+  expect(Math.abs(title!.y - display!.y)).toBeLessThan(2);
+  expect(display!.x).toBeGreaterThan(title!.x + 100);
+
+  await app.scroll("id:library-grid", 160);
+  await app.wait(100);
+  const keptHeader = app.layout("id:library-header");
+  expect(keptHeader).not.toBeNull();
+  expect(keptHeader!.y).toBe(header!.y);
+  expect(keptHeader!.clipped).toBe(false);
+  const keptButtons = app.layout("id:shelf-display");
+  expect(keptButtons).not.toBeNull();
+  expect(keptButtons!.y).toBe(display!.y);
+  expect(keptButtons!.clipped).toBe(false);
+  await app.scroll("id:library-grid", -200);
+  await app.wait(100);
 });

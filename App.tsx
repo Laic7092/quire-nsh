@@ -3,10 +3,12 @@ import { AlertDialog, createNavStack, NavStack, Tab, Tabs } from "nsh/base";
 import { Icon as TabBarIcon, TabBar, type TabBarItem } from "nsh/mobile";
 import { Application } from "nsh/desktop";
 import { CenterDialog } from "./src/ui/Overlay";
+import { ToastHost } from "./src/ui/toast";
 import { Page } from "./src/ui/Page";
 import { DiscoverPage } from "./src/DiscoverPage";
 import { BookDetailPage } from "./src/discover/BookDetailPage";
 import { RssPage } from "./src/discover/RssPage";
+import { SourceManagePage } from "./src/discover/SourceManagePage";
 import { SearchPage } from "./src/discover/SearchPage";
 import { SourceBrowserHost } from "./src/discover/SourceBrowserHost";
 import type { SourceSearchHit } from "./src/legado/types";
@@ -17,8 +19,8 @@ import { Reader } from "./src/Reader";
 import { StatsPage } from "./src/StatsPage";
 import { SyncPage } from "./src/SyncPage";
 import { messageOf } from "./src/theme";
+import globeIcon from "./src/icons/globe.svg";
 import shelfIcon from "./src/icons/shelf.svg";
-import searchIcon from "./src/icons/search.svg";
 import statsIcon from "./src/icons/stats.svg";
 import {
   backupBookContent,
@@ -82,10 +84,11 @@ type Route =
   | { name: "discover-search" }
   | { name: "discover-rss" }
   | { name: "book-detail"; hit: SourceSearchHit }
+  | { name: "source-manage" }
   | { name: "stats" };
 
 const SHELF_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5v-15"/><path d="M9 7h7"/><path d="M9 11h5"/></svg>`;
-const DISCOVER_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>`;
+const DISCOVER_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c3 3.2 3 14.8 0 18"/><path d="M12 3c-3 3.2-3 14.8 0 18"/></svg>`;
 const STATS_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16"/><path d="M7 16V10M12 16V5M17 16v-7"/></svg>`;
 function tabItemsIos(): TabBarItem[] {
   return [
@@ -96,8 +99,8 @@ function tabItemsIos(): TabBarItem[] {
     },
     {
       title: "发现",
-      icon: <TabBarIcon symbol="magnifyingglass" />,
-      selectedIcon: <TabBarIcon symbol="magnifyingglass" />,
+      icon: <TabBarIcon symbol="globe" />,
+      selectedIcon: <TabBarIcon symbol="globe" />,
     },
     {
       title: "统计",
@@ -131,7 +134,7 @@ function tabItems(): TabBarItem[] {
 
 const DESKTOP_TABS = [
   { index: 0, testID: "tab-library", label: "书架", accessibilityLabel: "书架", icon: shelfIcon },
-  { index: 1, testID: "tab-discover", label: "发现", accessibilityLabel: "发现", icon: searchIcon },
+  { index: 1, testID: "tab-discover", label: "发现", accessibilityLabel: "发现", icon: globeIcon },
   { index: 2, testID: "tab-stats", label: "统计", accessibilityLabel: "阅读统计", icon: statsIcon },
 ];
 
@@ -715,6 +718,7 @@ function App() {
                         onOpenDetail={(hit) => discoverNav.push({ name: "book-detail", hit })}
                         onOpenSearch={() => discoverNav.push({ name: "discover-search" })}
                         onOpenRss={() => discoverNav.push({ name: "discover-rss" })}
+                        onOpenManage={() => discoverNav.push({ name: "source-manage" })}
                       />
                     );
                   }
@@ -739,6 +743,9 @@ function App() {
                         onBack={() => discoverNav.pop()}
                       />
                     );
+                  }
+                  if (route.name === "source-manage") {
+                    return <SourceManagePage onBack={() => discoverNav.pop()} />;
                   }
                   return <View class="flex-1" />;
                 }}
@@ -788,6 +795,7 @@ function App() {
         onSave={handleSaveBookMeta}
       />
       <SourceBrowserHost />
+      <ToastHost />
     </View>
   );
 }

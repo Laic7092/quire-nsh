@@ -1,4 +1,5 @@
-import { Image, token, View } from "nsh";
+import { Image, token } from "nsh";
+import { Checkbox } from "nsh/base";
 import checkIcon from "../icons/check.svg";
 import minusIcon from "../icons/minus.svg";
 
@@ -13,16 +14,15 @@ export function CheckMark(props: {
   const size = () => props.size ?? 22;
   const marked = () => Boolean(props.checked || props.mixed);
   return (
-    <View
+    <Checkbox
       testID={props.testID}
-      role={props.onPress ? "checkbox" : undefined}
+      checked={props.checked}
+      indeterminate={Boolean(props.mixed && !props.checked)}
+      disabled={!props.onPress}
       accessibilityLabel={props.onPress ? props.label : undefined}
-      accessibilityState={
-        props.onPress ? { checked: props.mixed ? "mixed" : props.checked } : undefined
-      }
       accessibilityElementsHidden={!props.onPress}
-      hitSlop={8}
-      onPress={props.onPress}
+      hitSlop={props.onPress ? 8 : undefined}
+      onChange={() => props.onPress?.()}
       class={
         props.onPress
           ? "items-center justify-center transition-transform duration-150 active:scale-[0.94] active:opacity-80"
@@ -35,9 +35,10 @@ export function CheckMark(props: {
         borderWidth: 1.5,
         borderColor: marked() ? token("primary") : token("border"),
         backgroundColor: marked() ? token("primary") : token("background"),
+        alignItems: "center",
+        justifyContent: "center",
       }}
-    >
-      <If when={marked()}>
+      indicator={
         <Image
           src={props.mixed && !props.checked ? minusIcon : checkIcon}
           accessibilityElementsHidden
@@ -46,9 +47,10 @@ export function CheckMark(props: {
             width: size() * 0.66,
             height: size() * 0.66,
             tintColor: token("primary-foreground"),
+            opacity: marked() ? 1 : 0,
           }}
         />
-      </If>
-    </View>
+      }
+    />
   );
 }

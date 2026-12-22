@@ -1,6 +1,5 @@
-import { computed, effect, Image, List, signal, Text, token, untracked, View, windowSize, type Accessor, type HeaderItem } from "nsh";
+import { computed, createAnimatedValue, effect, Image, List, safeArea, signal, Text, token, untracked, View, windowSize, type Accessor } from "nsh";
 import { ContextMenu, Menu, MenuButton, MenuItem, type MenuButtonItem } from "nsh/base";
-import type { MenuItem as SystemMenuItem } from "nsh/desktop";
 import checkIcon from "./icons/check.svg";
 import cloudIcon from "./icons/cloud.svg";
 import cloudOffIcon from "./icons/cloud-off.svg";
@@ -15,6 +14,7 @@ import { BookCover } from "./ui/BookCover";
 import { CheckMark } from "./ui/CheckMark";
 import { EmptyState } from "./ui/EmptyState";
 import { IconButton } from "./ui/IconButton";
+import { LARGE_TITLE_BAR_HEIGHT, LargeTitleHeader } from "./ui/LargeTitleHeader";
 import { Page } from "./ui/Page";
 import { isMobile } from "./ui/surface";
 import { TextButton } from "./ui/TextButton";
@@ -142,6 +142,7 @@ function choiceSelected(view: ShelfView, patch: Partial<ShelfView>): boolean {
 
 function displayMenuItems(view: ShelfView, selecting: boolean): MenuButtonItem[] {
   return [
+    { id: "select", label: selecting ? "完成选择" : "选择", icon: "checkmark.circle" },
     ...DISPLAY_SECTIONS.map((section) => ({
       id: section.id,
       label: section.label,
@@ -158,26 +159,10 @@ function displayMenuItems(view: ShelfView, selecting: boolean): MenuButtonItem[]
       label: "操作",
       inline: true,
       items: [
-        { id: "select", label: selecting ? "完成选择" : "选择", icon: "checkmark.circle" },
         { id: "sync", label: "同步与备份", icon: "icloud.and.arrow.up" },
       ],
     },
   ];
-}
-
-function nativeDisplayMenuItems(
-  view: ShelfView,
-  choose: (patch: Partial<ShelfView>) => void,
-): SystemMenuItem[] {
-  return DISPLAY_SECTIONS.map((section) => ({
-    label: section.label,
-    inline: true,
-    submenu: section.choices.map((choice) => ({
-      label: choice.label,
-      checked: choiceSelected(view, choice.patch),
-      onSelect: () => choose(choice.patch),
-    })),
-  }));
 }
 
 function DisplayOption(props: {
@@ -262,6 +247,15 @@ function DisplayMenu(props: {
       }
       popupClass="min-w-52 rounded-xl border border-border bg-card p-1 shadow-lg"
     >
+      <MenuItem
+        testID="shelf-select"
+        onSelect={props.onToggleSelect}
+        class="rounded-lg px-3 py-2 active:bg-muted"
+      >
+        <Text class="text-sm text-foreground">
+          {props.selecting() ? "完成选择" : "选择"}
+        </Text>
+      </MenuItem>
       <Each of={DISPLAY_SECTIONS} key={(section) => section.id}>
         {(section, sectionIndex) => (
           <>
@@ -288,15 +282,6 @@ function DisplayMenu(props: {
         )}
       </Each>
       <Text class="px-3 pb-1 pt-3 text-xs text-muted-foreground">操作</Text>
-      <MenuItem
-        testID="shelf-select"
-        onSelect={props.onToggleSelect}
-        class="rounded-lg px-3 py-2 active:bg-muted"
-      >
-        <Text class="text-sm text-foreground">
-          {props.selecting() ? "完成选择" : "选择"}
-        </Text>
-      </MenuItem>
       <MenuItem
         testID="sync-open"
         onSelect={props.onSync}
@@ -507,6 +492,7 @@ export function Library(props: LibraryProps) {
   const loadedKeys = new Map<string, string>();
   const selecting = signal(false);
   const selectedIds = signal<Set<string>>(new Set());
+  const scroll = createAnimatedValue(0);
 
   function coverKey(book: BookMeta): string {
     return book.online?.coverUrl || book.cover?.key || "";
@@ -557,7 +543,9 @@ export function Library(props: LibraryProps) {
     if (width >= 1100) return 6;
     if (width >= 860) return 5;
     if (width >= 620) return 4;
-    return 3;
+    if (width >= 480) return 3;
+    if (width >= 300) return 2;
+    return 1;
   });
 
   const tileCoverWidth = computed(() => {
@@ -587,7 +575,6 @@ export function Library(props: LibraryProps) {
   );
   const selectedCount = computed(() => selectedBooks().length);
   const allSelected = computed(() => count() > 0 && selectedCount() === count());
-  const partlySelected = computed(() => selectedCount() > 0 && !allSelected());
 
   function toggleSelecting() {
     const next = !selecting();
@@ -628,55 +615,41 @@ export function Library(props: LibraryProps) {
     onBackup: props.onBackup,
     onRelease: props.onRelease,
   });
-  const choose = (patch: Partial<ShelfView>) => props.onChangeView({ ...props.view(), ...patch });
-  const iosHeaderItems = (): HeaderItem[] => [
-    {
-      key: "shelf-display",
-      symbol: "slider.horizontal.3",
-      label: "显示与排序",
-      menu: [
-        ...nativeDisplayMenuItems(props.view(), choose),
-        {
-          label: selecting() ? "完成选择" : "选择",
-          symbol: "checkmark.circle",
-          onSelect: toggleSelecting,
-        },
-        {
-          label: "同步与备份",
-          symbol: "icloud.and.arrow.up",
-          onSelect: props.onSync,
-        },
-      ],
-    },
-    {
-      key: "import",
-      symbol: "plus",
-      label: "导入书籍",
-      onPress: props.onImport,
-    },
-  ];
-
   const headerActions = (
     <View class="flex-row items-center gap-1">
-      <DisplayMenu
-        view={props.view}
-        onChange={props.onChangeView}
-        selecting={selecting}
-        onToggleSelect={toggleSelecting}
-        onSync={props.onSync}
-      />
-      <IconButton testID="import" icon={plusIcon} label="导入书籍" onPress={props.onImport} />
+      <If when={selecting()}>
+        <TextButton
+          testID="shelf-select-all"
+          label={allSelected() ? "取消全选" : "全选"}
+          color={token("foreground")}
+          onPress={toggleAllSelected}
+        />
+        <TextButton
+          testID="shelf-select-done"
+          label="完成"
+          color={token("foreground")}
+          onPress={toggleSelecting}
+        />
+      </If>
+      <If when={!selecting()}>
+        <DisplayMenu
+          view={props.view}
+          onChange={props.onChangeView}
+          selecting={selecting}
+          onToggleSelect={toggleSelecting}
+          onSync={props.onSync}
+        />
+        <IconButton testID="import" icon={plusIcon} label="导入书籍" onPress={props.onImport} />
+      </If>
     </View>
   );
 
   return (
     <Page
       title="书架"
-      largeTitle
+      headerVisible={false}
+      desktopHeader={false}
       animation="none"
-      iosHeaderItems={iosHeaderItems()}
-      actions={headerActions}
-      desktopSubtitle={summary}
       style={{ flex: 1 }}
     >
       <View
@@ -692,34 +665,13 @@ export function Library(props: LibraryProps) {
           if (items.length > 0) props.onDrop(items);
         }}
       >
-        <If when={selecting()}>
-          <View
-            testID="shelf-selection-bar"
-            class="flex-row items-center gap-2 border-b border-border bg-card px-4 py-2"
-          >
-            <CheckMark
-              testID="shelf-select-all"
-              label="全选"
-              checked={allSelected()}
-              mixed={partlySelected()}
-              onPress={toggleAllSelected}
-            />
-            <Text class="flex-1 text-sm text-foreground">{`已选 ${selectedCount()} 本`}</Text>
-            <TextButton
-              testID="shelf-batch-delete"
-              label="删除"
-              color={token("destructive")}
-              disabled={selectedCount() === 0}
-              onPress={() => void deleteSelected()}
-            />
-            <TextButton
-              testID="shelf-select-done"
-              label="完成"
-              color={token("foreground")}
-              onPress={toggleSelecting}
-            />
-          </View>
-        </If>
+        <LargeTitleHeader
+          title="书架"
+          scroll={scroll}
+          actions={headerActions}
+          testID="library-header"
+          titleTestID="library-title"
+        />
         <List
           keyboardDismissMode="interactive"
           class="flex-1"
@@ -730,10 +682,18 @@ export function Library(props: LibraryProps) {
           estimatedItemSize={
             props.view().layout === "list" ? 82 : Math.round(tileCoverHeight() + 48)
           }
+          scrollValue={scroll}
           contentStyle={
             props.view().layout === "list"
-              ? { paddingBottom: 40 }
-              : { paddingHorizontal: 12, paddingBottom: 40 }
+              ? {
+                  paddingTop: safeArea().top + LARGE_TITLE_BAR_HEIGHT,
+                  paddingBottom: 40 + (selecting() ? 72 : 0),
+                }
+              : {
+                  paddingTop: safeArea().top + LARGE_TITLE_BAR_HEIGHT,
+                  paddingHorizontal: 12,
+                  paddingBottom: 40 + (selecting() ? 72 : 0),
+                }
           }
           separator={
             props.view().layout === "list" ? (
@@ -741,7 +701,7 @@ export function Library(props: LibraryProps) {
             ) : undefined
           }
           footer={
-            isMobile() && count() > 0 ? (
+            count() > 0 ? (
               <View testID="library-summary" class="items-center px-2 pt-3 pb-4">
                 <Text class="text-xs text-muted-foreground">{summary()}</Text>
               </View>
@@ -812,6 +772,25 @@ export function Library(props: LibraryProps) {
             </If>
           )}
         </List>
+        <If when={selecting()}>
+          <View
+            testID="shelf-batch-bar"
+            class="absolute left-0 right-0 z-20 flex-row items-center gap-2 border-t border-border bg-card px-4"
+            style={{
+              bottom: isMobile() ? safeArea().bottom + 56 : 0,
+              height: 56,
+            }}
+          >
+            <Text class="flex-1 text-sm text-foreground">{`已选 ${selectedCount()} 本`}</Text>
+            <TextButton
+              testID="shelf-batch-delete"
+              label="删除"
+              color={token("destructive")}
+              disabled={selectedCount() === 0}
+              onPress={() => void deleteSelected()}
+            />
+          </View>
+        </If>
       </View>
     </Page>
   );

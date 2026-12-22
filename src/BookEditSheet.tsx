@@ -1,4 +1,4 @@
-import { effect, Picker, signal, Text, token, untracked, View, type Accessor } from "nsh";
+import { effect, Picker, signal, token, untracked, View, type Accessor } from "nsh";
 import { loadCover, type BookMetadataEdit } from "./store";
 import { messageOf } from "./theme";
 import { toBase64 } from "./text";
@@ -7,6 +7,7 @@ import { BookCover } from "./ui/BookCover";
 import { Field } from "./ui/Field";
 import { Sheet } from "./ui/Sheet";
 import { TextButton } from "./ui/TextButton";
+import { showToast } from "./ui/toast";
 
 export function BookEditSheet(props: {
   book: Accessor<BookMeta | null>;
@@ -20,7 +21,6 @@ export function BookEditSheet(props: {
   const newCover = signal<{ mime: string; bytes: Uint8Array } | null>(null);
   const coverRemoved = signal(false);
   const busy = signal(false);
-  const note = signal("");
   let loadSeq = 0;
 
   effect(() => {
@@ -34,7 +34,6 @@ export function BookEditSheet(props: {
       originalUrl.set(null);
       newCover.set(null);
       coverRemoved.set(false);
-      note.set("");
     });
     void loadCover(book.id)
       .then((url) => {
@@ -61,9 +60,8 @@ export function BookEditSheet(props: {
       newCover.set({ mime, bytes });
       coverRemoved.set(false);
       preview.set(`data:${mime};base64,${toBase64(bytes)}`);
-      note.set("");
     } catch (error) {
-      note.set(messageOf(error));
+      showToast(messageOf(error), { testID: "book-edit-note" });
     }
   }
 
@@ -84,11 +82,10 @@ export function BookEditSheet(props: {
     if (!book || busy()) return;
     const nextTitle = title().trim();
     if (!nextTitle) {
-      note.set("书名不能为空");
+      showToast("书名不能为空", { testID: "book-edit-note" });
       return;
     }
     busy.set(true);
-    note.set("");
     try {
       const pending = newCover();
       const edit: BookMetadataEdit = {
@@ -103,7 +100,7 @@ export function BookEditSheet(props: {
       await props.onSave(book, edit);
       props.onClose();
     } catch (error) {
-      note.set(messageOf(error));
+      showToast(messageOf(error), { testID: "book-edit-note" });
     }
     busy.set(false);
   }
@@ -181,11 +178,6 @@ export function BookEditSheet(props: {
           testID="book-edit-author"
           onChange={author.set}
         />
-        <If when={note().length > 0}>
-          <Text testID="book-edit-note" class="text-xs text-muted-foreground">
-            {note()}
-          </Text>
-        </If>
       </View>
     </Sheet>
   );

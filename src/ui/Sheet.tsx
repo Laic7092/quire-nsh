@@ -1,9 +1,10 @@
-import { Text, token, View, type ColorValue, type JSX, type ViewStyle } from "nsh";
+import { effect, Text, token, View, type ColorValue, type JSX, type ViewStyle } from "nsh";
 import { Dialog } from "nsh/base";
 import checkIcon from "../icons/check.svg";
 import closeIcon from "../icons/close.svg";
 import { IconButton } from "./IconButton";
 import { glassSurface, isIOS } from "./surface";
+import { activateToastHost, deactivateToastHost, nextToastHostId, ToastHost } from "./toast";
 
 export function Sheet(props: {
   open: boolean;
@@ -28,6 +29,12 @@ export function Sheet(props: {
   children: JSX.Element;
 }) {
   const ios = isIOS();
+  const toastHost = nextToastHostId();
+  effect(() => {
+    if (!props.open) return;
+    activateToastHost(toastHost);
+    return () => deactivateToastHost(toastHost);
+  });
   const background = props.background ?? token("background");
   const foreground = props.foreground ?? token("foreground");
   const border = props.border ?? token("border");
@@ -108,6 +115,7 @@ export function Sheet(props: {
         </If>
       </View>
       {props.children}
+      <ToastHost modalId={toastHost} />
     </Dialog>
   );
 }

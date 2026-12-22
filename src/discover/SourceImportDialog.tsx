@@ -1,8 +1,9 @@
-import { Keyboard, signal, Text, View, type Accessor } from "nsh";
+import { Keyboard, signal, View, type Accessor } from "nsh";
 import { Input } from "nsh/base";
 import { importBookSources } from "../legado/sources";
 import { messageOf } from "../theme";
 import { Sheet } from "../ui/Sheet";
+import { showToast } from "../ui/toast";
 
 export function SourceImportDialog(props: {
   open: Accessor<boolean>;
@@ -11,7 +12,6 @@ export function SourceImportDialog(props: {
 }) {
   const text = signal("");
   const busy = signal(false);
-  const note = signal("");
 
   async function submit() {
     if (busy()) return;
@@ -21,25 +21,28 @@ export function SourceImportDialog(props: {
       return;
     }
     busy.set(true);
-    note.set("");
     try {
       const result = await importBookSources(value);
       const imported = result.added > 0 || result.rssAdded > 0;
       if (imported) {
         text.set("");
-        note.set("");
+        const parts: string[] = [];
+        if (result.added > 0) parts.push(`${result.added} 个书源`);
+        if (result.rssAdded > 0) parts.push(`${result.rssAdded} 个订阅源`);
+        showToast(`已导入 ${parts.join("、")}`);
         props.onImported();
         props.onOpenChange(false);
       } else {
         const skipped = result.skipped + result.rssSkipped;
-        note.set(
+        showToast(
           skipped > 0
             ? `这 ${skipped} 个来源已经导入过了`
             : "没有找到书源或订阅源规则",
+          { testID: "source-import-note" },
         );
       }
     } catch (error) {
-      note.set(messageOf(error));
+      showToast(messageOf(error), { testID: "source-import-note" });
     }
     busy.set(false);
   }
@@ -69,11 +72,6 @@ export function SourceImportDialog(props: {
           class="rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground"
           style={{ minHeight: 140, maxHeight: 240 }}
         />
-        <If when={note().length > 0}>
-          <Text testID="source-import-note" class="text-xs text-muted-foreground">
-            {note()}
-          </Text>
-        </If>
       </View>
     </Sheet>
   );

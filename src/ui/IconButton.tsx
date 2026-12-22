@@ -1,4 +1,5 @@
-import { Image, token, View, type ColorValue, type ImageAsset, type ViewStyle } from "nsh";
+import { Image, token, type ColorValue, type ImageAsset, type ViewStyle } from "nsh";
+import { Button } from "nsh/base";
 import { glassSurface, isApple } from "./surface";
 
 export function IconButton(props: {
@@ -36,9 +37,8 @@ export function IconButton(props: {
         ? token("muted-foreground")
         : token("foreground"));
   return (
-    <View
+    <Button
       testID={props.testID}
-      role="button"
       accessibilityLabel={props.label}
       disabled={props.disabled ?? false}
       onPress={props.onPress}
@@ -57,6 +57,6 @@ export function IconButton(props: {
         style={{ width: iconSize, height: iconSize, tintColor: iconColor }}
         fadeDuration={0}
       />
-    </View>
+    </Button>
   );
 }

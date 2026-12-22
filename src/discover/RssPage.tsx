@@ -1,6 +1,7 @@
 import {
   Clipboard,
   effect,
+  Image,
   List,
   safeAreaInsets,
   Scroll,
@@ -8,8 +9,10 @@ import {
   Text,
   token,
   View,
+  type HeaderItem,
 } from "nsh";
-import { TextView } from "nsh/base";
+import { MenuButton, TextView, type MenuButtonItem } from "nsh/base";
+import filterIcon from "../icons/filter.svg";
 import globeIcon from "../icons/globe.svg";
 import {
   loadRssArticleContent,
@@ -28,7 +31,6 @@ import { Page } from "../ui/Page";
 import { Sheet } from "../ui/Sheet";
 import { RssArticleCard } from "./cards";
 import { ListNote, LoadMoreFooter } from "./ListStatus";
-import { PickerMenu } from "./PickerMenu";
 import { SourceWebView, type WebPage } from "./SourceWebView";
 
 export interface RssPageProps {
@@ -62,8 +64,56 @@ export function RssPage(props: RssPageProps) {
     const source = rssSource();
     return source ? rssCategoriesFor(source) : [];
   };
+  const rssCategoryOptions = () => [
+    { url: "", title: "全部" },
+    ...rssCategories().map((category) => ({ url: category.url, title: category.title })),
+  ];
+  const sourceMenuItems = (): MenuButtonItem[] =>
+    activeRss().map((source) => ({
+      id: source.id,
+      label: source.name,
+      checked: source.id === rssSourceId(),
+    }));
+  const sourceMenu = (
+    <MenuButton
+      testID="rss-source-menu"
+      items={sourceMenuItems()}
+      title="订阅源"
+      accessibilityLabel={
+        rssSource() ? `订阅源：${rssSource()?.name ?? ""}` : "订阅源"
+      }
+      disabled={activeRss().length === 0}
+      onSelect={(event) => {
+        const source = activeRss().find((item) => item.id === event.id);
+        if (source) selectRssSource(source);
+      }}
+      class="items-center justify-center rounded-full active:opacity-70"
+      style={{ width: 44, height: 44, borderRadius: 22 }}
+    >
+      <Image
+        src={filterIcon}
+        accessibilityElementsHidden
+        style={{ width: 22, height: 22, tintColor: token("foreground") }}
+        fadeDuration={0}
+      />
+    </MenuButton>
+  );
+  const iosHeaderItems = (): HeaderItem[] => [
+    {
+      key: "rss-source-menu",
+      symbol: "line.3.horizontal.decrease",
+      label: rssSource() ? `订阅源：${rssSource()?.name ?? ""}` : "订阅源",
+      disabled: activeRss().length === 0,
+      menu: activeRss().map((source) => ({
+        label: source.name,
+        checked: source.id === rssSourceId(),
+        onSelect: () => selectRssSource(source),
+      })),
+    },
+  ];
 
   effect(() => {
+    cancelled = false;
     void sourcesRevision();
     void loadRssSources().then((list) => {
       if (cancelled) return;
@@ -192,44 +242,12 @@ export function RssPage(props: RssPageProps) {
       title="订阅"
       largeTitle={false}
       testID="discover-rss-page"
+      iosHeaderItems={iosHeaderItems()}
+      actions={sourceMenu}
       desktopBack={{ label: "返回发现", testID: "discover-rss-back", onPress: props.onBack }}
       desktopSubtitle={rssSource()?.name ?? ""}
     >
       <View class="flex-1 bg-background">
-        <View class="px-4 pb-1.5 pt-1">
-          <View class="flex-row gap-2">
-            <PickerMenu
-              testID="rss-source-menu"
-              label="订阅源"
-              value={rssSourceId()}
-              options={activeRss().map((source) => ({
-                id: source.id,
-                label: source.name,
-              }))}
-              placeholder={rssSources().length === 0 ? "暂无订阅源" : "没有启用"}
-              disabled={activeRss().length === 0}
-              onChange={(id) => {
-                const source = activeRss().find((item) => item.id === id);
-                if (source) selectRssSource(source);
-              }}
-            />
-            <PickerMenu
-              testID="rss-sort-menu"
-              label="分类"
-              value={rssSortUrl() === "" ? "__all__" : rssSortUrl()}
-              options={[
-                { id: "__all__", label: "全部" },
-                ...rssCategories().map((category) => ({
-                  id: category.url,
-                  label: category.title,
-                })),
-              ]}
-              disabled={rssSource() === null}
-              onChange={(id) => selectRssSort(id === "__all__" ? "" : id)}
-            />
-          </View>
-        </View>
-
         <List
           keyboardDismissMode="interactive"
           class="flex-1"
@@ -242,13 +260,53 @@ export function RssPage(props: RssPageProps) {
           onLoadMore={loadMoreRss}
           separator={<View class="ml-4 h-px bg-border" />}
           header={
-            <ListNote
-              testID="discover-rss-note"
-              note={rssNote}
-              busy={rssBusy}
-              hasItems={() => rssArticles().length > 0}
-              loadingLabel="正在加载"
-            />
+            <View class="gap-1.5">
+              <If when={rssSource() !== null}>
+                <Scroll horizontal scrollbar={false} class="w-full">
+                  <View class="flex-row items-center gap-2 px-4 py-2">
+                    <Each of={rssCategoryOptions()} key={(category) => category.url}>
+                      {(category) => (
+                        <View
+                          testID={`rss-category-${category().url || "all"}`}
+                          role="button"
+                          accessibilityLabel={category().title}
+                          accessibilityState={{
+                            selected: category().url === rssSortUrl(),
+                          }}
+                          onPress={() => selectRssSort(category().url)}
+                          class="rounded-full px-3 py-1.5 active:opacity-70"
+                          style={{
+                            backgroundColor:
+                              category().url === rssSortUrl()
+                                ? token("primary")
+                                : token("muted"),
+                          }}
+                        >
+                          <Text
+                            class="text-sm font-medium"
+                            style={{
+                              color:
+                                category().url === rssSortUrl()
+                                  ? token("primary-foreground")
+                                  : token("foreground"),
+                            }}
+                          >
+                            {category().title}
+                          </Text>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                </Scroll>
+              </If>
+              <ListNote
+                testID="discover-rss-note"
+                note={rssNote}
+                busy={rssBusy}
+                hasItems={() => rssArticles().length > 0}
+                loadingLabel="正在加载"
+              />
+            </View>
           }
           footer={
             <LoadMoreFooter

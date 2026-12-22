@@ -7,16 +7,25 @@ import {
   token,
   View,
   type Accessor,
+  type JSX,
 } from "nsh";
-import { Input, Tab, Tabs } from "nsh/base";
+import { Button, Input, Menu, MenuItem, Tab, Tabs, type MenuButtonItem } from "nsh/base";
+import boltIcon from "../icons/bolt.svg";
+import checkIcon from "../icons/check.svg";
 import closeIcon from "../icons/close.svg";
 import editIcon from "../icons/edit.svg";
+import folderIcon from "../icons/folder.svg";
+import minusIcon from "../icons/minus.svg";
+import plusIcon from "../icons/plus.svg";
+import selectAllIcon from "../icons/select-all.svg";
 import { engineAvailable } from "../legado/engine";
 import { checkSources, sourceCheckSummary } from "../legado/sourceCheck";
 import {
   groupSources,
   loadRssSourceGroupNames,
+  loadRssSources,
   loadSourceGroupNames,
+  loadSources,
   removeRssSources,
   removeSources,
   saveRssSourceGroupNames,
@@ -31,8 +40,69 @@ import type { BookSourceEntry, RssSourceEntry, SourceEntry } from "../legado/typ
 import { messageOf, SOFT_CONTROL_SURFACE } from "../theme";
 import { CheckMark } from "../ui/CheckMark";
 import { IconButton } from "../ui/IconButton";
+import { Page } from "../ui/Page";
 import { Sheet } from "../ui/Sheet";
+import { showToast } from "../ui/toast";
 import { SourceSessionDialog } from "./SourceSessionDialog";
+
+function ActionMenu(props: {
+  testID: string;
+  items: MenuButtonItem[];
+  onSelect: (id: string) => void;
+  class?: string;
+  children: JSX.Element;
+}) {
+  return (
+    <Menu
+      trigger={
+        <View
+          testID={props.testID}
+          class={props.class ?? "flex-1 flex-row items-center active:bg-muted"}
+        >
+          {props.children}
+        </View>
+      }
+      popupClass="min-w-40 rounded-xl border border-border bg-card p-1 shadow-lg"
+    >
+      <Each of={props.items} key={(item) => item.id}>
+        {(item) => (
+          <MenuItem
+            destructive={Boolean(item().destructive)}
+            onSelect={() => props.onSelect(item().id)}
+            class={
+              item().destructive
+                ? "rounded-lg px-3 py-2 data-destructive:text-destructive active:bg-muted"
+                : "rounded-lg px-3 py-2 active:bg-muted"
+            }
+          >
+            <Text class="text-sm text-foreground">{item().label}</Text>
+          </MenuItem>
+        )}
+      </Each>
+    </Menu>
+  );
+}
+
+function SourceInfo(props: { source: Accessor<SourceEntry> }) {
+  return (
+    <View class="flex-1 gap-0.5">
+      <Text
+        class="text-base"
+        style={{
+          numberOfLines: 1,
+          color: props.source().enabled
+            ? token("foreground")
+            : token("muted-foreground"),
+        }}
+      >
+        {props.source().name}
+      </Text>
+      <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+        {props.source().group.trim() || "未分组"}
+      </Text>
+    </View>
+  );
+}
 
 function ChipButton(props: {
   label: string;
@@ -42,9 +112,8 @@ function ChipButton(props: {
   onPress: () => void;
 }) {
   return (
-    <View
+    <Button
       testID={props.testID}
-      role="button"
       accessibilityLabel={props.label}
       disabled={props.disabled ?? false}
       onPress={props.onPress}
@@ -64,7 +133,7 @@ function ChipButton(props: {
       >
         {props.label}
       </Text>
-    </View>
+    </Button>
   );
 }
 
@@ -122,7 +191,7 @@ function GroupNameSheet(props: {
   );
 }
 
-function SourcePanel(props: {
+function createSourceManager(props: {
   sources: Accessor<SourceEntry[]>;
   kind: "book" | "rss";
   prefix: string;
@@ -144,7 +213,6 @@ function SourcePanel(props: {
   const selecting = signal(false);
   const selectedIds = signal<Set<string>>(new Set());
   const testing = signal(false);
-  const note = signal("");
   const savedGroups = signal<string[]>([]);
   const groupsOpen = signal(false);
   const newGroup = signal("");
@@ -193,7 +261,6 @@ function SourcePanel(props: {
   const allSelected = computed(
     () => props.sources().length > 0 && selectedCount() === props.sources().length,
   );
-  const partlySelected = computed(() => selectedCount() > 0 && !allSelected());
 
   function toggleSelecting() {
     const next = !selecting();
@@ -343,107 +410,133 @@ function SourcePanel(props: {
 
   async function testSources(targets: SourceEntry[]) {
     if (testing() || targets.length === 0) return;
+    const testID = `${props.prefix}-test-note`;
+    const toastId = `${props.prefix}-test`;
     if (!engineAvailable()) {
-      note.set("当前平台暂不支持书源引擎");
+      showToast("当前平台暂不支持书源引擎", { id: toastId, testID });
       return;
     }
     testing.set(true);
-    note.set(`正在测试 0/${targets.length}`);
+    showToast(`正在测试 0/${targets.length}`, { id: toastId, testID, timeout: null });
     try {
       const results = await checkSources(props.kind, targets, (done, total) =>
-        note.set(`正在测试 ${done}/${total}`),
+        showToast(`正在测试 ${done}/${total}`, { id: toastId, testID, timeout: null }),
       );
       const { activeIds, inactiveIds } = sourceCheckSummary(results);
       let list = props.sources();
       if (activeIds.length > 0) list = await props.setEnabled(activeIds, true);
       if (inactiveIds.length > 0) list = await props.setEnabled(inactiveIds, false);
       props.onChange(list);
-      note.set(`测试完成：有效 ${activeIds.length} · 无效 ${inactiveIds.length}`);
+      showToast(`测试完成：有效 ${activeIds.length} · 无效 ${inactiveIds.length}`, { id: toastId, testID });
     } catch (error) {
-      note.set(messageOf(error));
+      showToast(messageOf(error), { id: toastId, testID });
     } finally {
       testing.set(false);
     }
   }
 
+  return {
+    ...props,
+    selecting,
+    selectedIds,
+    testing,
+    savedGroups,
+    groupsOpen,
+    newGroup,
+    groupNameOpen,
+    groupNameTitle,
+    groupNameDraft,
+    groups,
+    groupOptions,
+    selectedItems,
+    selectedCount,
+    allSelected,
+    toggleSelecting,
+    toggleSelected,
+    toggleAllSelected,
+    groupSelected,
+    groupPartlySelected,
+    toggleGroup,
+    setItemsEnabled,
+    setSelectedEnabled,
+    removeSelected,
+    openAssignGroup,
+    openRenameGroup,
+    ensureSavedGroup,
+    createGroup,
+    deleteGroup,
+    applyGroupName,
+    testSources,
+  };
+}
+
+type SourceManager = ReturnType<typeof createSourceManager>;
+
+function SourcePanel(input: { manager: SourceManager }) {
+  const props = input.manager;
+  const {
+    selecting,
+    selectedIds,
+    groupsOpen,
+    newGroup,
+    groupNameOpen,
+    groupNameTitle,
+    groupNameDraft,
+    groupOptions,
+    groups,
+    selectedItems,
+    selectedCount,
+    toggleSelected,
+    groupSelected,
+    groupPartlySelected,
+    toggleGroup,
+    setItemsEnabled,
+    setSelectedEnabled,
+    removeSelected,
+    openAssignGroup,
+    openRenameGroup,
+    createGroup,
+    deleteGroup,
+    applyGroupName,
+    testSources,
+  } = props;
+
+  const groupMenuItems = (): MenuButtonItem[] => [
+    { id: "enable", label: "启用本组", icon: "checkmark.circle" },
+    { id: "disable", label: "禁用本组", icon: "minus.circle" },
+    { id: "test", label: "测试连接", icon: "bolt" },
+  ];
+
+  function handleGroupMenu(id: string, group: { items: { source: SourceEntry }[] }) {
+    const items = group.items.map((entry) => entry.source);
+    if (id === "enable") void setItemsEnabled(items, true);
+    else if (id === "disable") void setItemsEnabled(items, false);
+    else if (id === "test") void testSources(items);
+  }
+
+  const rowMenuItems = (source: SourceEntry): MenuButtonItem[] => [
+    { id: "group", label: "设置分组", icon: "folder" },
+    ...(props.canEdit?.(source)
+      ? [{ id: "edit", label: "编辑", icon: "pencil" }]
+      : []),
+    { id: "delete", label: "删除", icon: "trash", destructive: true },
+  ];
+
+  function handleRowMenu(id: string, source: SourceEntry) {
+    if (id === "group") openAssignGroup([source.id]);
+    else if (id === "edit") props.onEdit?.(source);
+    else if (id === "delete") void props.removeMany([source.id]).then(props.onChange);
+  }
+
   return (
     <>
       <View class="flex-1 gap-2">
-        <View class="flex-row items-center gap-2">
-          <ChipButton
-            testID={`${props.prefix}-select-toggle`}
-            label={selecting() ? "完成" : "选择"}
-            onPress={toggleSelecting}
-          />
-          <If when={selecting()}>
-            <CheckMark
-              testID={`${props.prefix}-select-all`}
-              label="全选"
-              checked={allSelected()}
-              mixed={partlySelected()}
-              onPress={toggleAllSelected}
-            />
-          </If>
-          <ChipButton
-            testID={`${props.prefix}-groups`}
-            label="管理分组"
-            onPress={() => groupsOpen.set(true)}
-          />
-          <View class="flex-1" />
-          <ChipButton
-            testID={`${props.prefix}-test-all`}
-            label={testing() ? "测试中" : "测试全部"}
-            disabled={testing() || props.sources().length === 0}
-            onPress={() => void testSources(props.sources())}
-          />
-        </View>
-
-        <If when={selecting() && selectedCount() > 0}>
-          <View
-            testID={`${props.prefix}-batch-bar`}
-            class="flex-row flex-wrap items-center gap-2 rounded-xl border border-border p-2"
-          >
-            <Text class="flex-1 text-xs text-muted-foreground">
-              {`已选 ${selectedCount()}`}
-            </Text>
-            <ChipButton
-              testID={`${props.prefix}-batch-group`}
-              label="分组"
-              onPress={() =>
-                openAssignGroup(selectedItems().map((source) => source.id))
-              }
-            />
-            <ChipButton
-              testID={`${props.prefix}-batch-enable`}
-              label="启用"
-              onPress={() => void setSelectedEnabled(true)}
-            />
-            <ChipButton
-              testID={`${props.prefix}-batch-disable`}
-              label="禁用"
-              onPress={() => void setSelectedEnabled(false)}
-            />
-            <ChipButton
-              testID={`${props.prefix}-batch-delete`}
-              label="删除"
-              color={token("destructive")}
-              onPress={() => void removeSelected()}
-            />
-          </View>
-        </If>
-
-        <If when={note().length > 0}>
-          <Text testID={`${props.prefix}-test-note`} class="text-xs text-muted-foreground">
-            {note()}
-          </Text>
-        </If>
-
         <If
           when={props.sources().length > 0}
           else={<Text class="p-4 text-sm text-muted-foreground">{props.empty}</Text>}
         >
           <Scroll class="flex-1" keyboardDismissMode="interactive">
-            <View class="gap-3 pb-4">
+            <View class="gap-3" style={{ paddingBottom: selecting() ? 80 : 16 }}>
               <Each of={groups()} key={(group) => group.name}>
                 {(group, groupIndex) => (
                   <View class="gap-1">
@@ -460,42 +553,31 @@ function SourcePanel(props: {
                           onPress={() => toggleGroup(group())}
                         />
                       </If>
-                      <Text
-                        class="flex-1 text-xs font-medium text-muted-foreground"
-                        style={{ numberOfLines: 1 }}
+                      <If
+                        when={!selecting()}
+                        else={
+                          <Text
+                            class="flex-1 text-xs font-medium text-muted-foreground"
+                            style={{ numberOfLines: 1 }}
+                          >
+                            {`${group().name} · ${group().items.length}`}
+                          </Text>
+                        }
                       >
-                        {`${group().name} · ${group().items.length}`}
-                      </Text>
-                      <ChipButton
-                        testID={`${props.prefix}-group-enable-${groupIndex()}`}
-                        label="启用本组"
-                        disabled={testing() || group().items.length === 0}
-                        onPress={() =>
-                          void setItemsEnabled(
-                            group().items.map((entry) => entry.source),
-                            true,
-                          )
-                        }
-                      />
-                      <ChipButton
-                        testID={`${props.prefix}-group-disable-${groupIndex()}`}
-                        label="禁用本组"
-                        disabled={testing() || group().items.length === 0}
-                        onPress={() =>
-                          void setItemsEnabled(
-                            group().items.map((entry) => entry.source),
-                            false,
-                          )
-                        }
-                      />
-                      <ChipButton
-                        testID={`${props.prefix}-group-test-${groupIndex()}`}
-                        label={testing() ? "测试中" : "测试连接"}
-                        disabled={testing() || group().items.length === 0}
-                        onPress={() =>
-                          void testSources(group().items.map((entry) => entry.source))
-                        }
-                      />
+                        <ActionMenu
+                          testID={`${props.prefix}-group-menu-${groupIndex()}`}
+                          items={groupMenuItems()}
+                          onSelect={(id) => handleGroupMenu(id, group())}
+                          class="flex-1 flex-row items-center rounded-lg py-0.5 active:opacity-70"
+                        >
+                          <Text
+                            class="flex-1 text-xs font-medium text-muted-foreground"
+                            style={{ numberOfLines: 1 }}
+                          >
+                            {`${group().name} · ${group().items.length}`}
+                          </Text>
+                        </ActionMenu>
+                      </If>
                     </View>
                     <Each of={group().items} key={(entry) => entry.source.id}>
                       {(entry) => {
@@ -540,66 +622,20 @@ function SourcePanel(props: {
                                 checked={selected()}
                               />
                             </If>
-                            <View class="flex-1 gap-0.5">
-                              <Text
-                                class="flex-1 text-base"
-                                style={{
-                                  numberOfLines: 1,
-                                  color: source().enabled
-                                    ? token("foreground")
-                                    : token("muted-foreground"),
-                                }}
-                              >
-                                {source().name}
-                              </Text>
-                              <If
-                                when={!selecting()}
-                                else={
-                                  <Text
-                                    class="text-xs text-muted-foreground"
-                                    style={{ numberOfLines: 1 }}
-                                  >
-                                    {source().group.trim() || "未分组"}
-                                  </Text>
-                                }
-                              >
-                                <View
-                                  testID={`${props.prefix}-group-set-${index()}`}
-                                  role="button"
-                                  accessibilityLabel={`设置 ${source().name} 的分组`}
-                                  onPress={() => openAssignGroup([source().id])}
-                                  class="self-start active:opacity-70"
+                            <If
+                              when={selecting()}
+                              else={
+                                <ActionMenu
+                                  testID={`${props.prefix}-row-menu-${index()}`}
+                                  items={rowMenuItems(source())}
+                                  onSelect={(id) => handleRowMenu(id, source())}
+                                  class="flex-1 flex-row items-center rounded-lg active:bg-muted"
                                 >
-                                  <Text
-                                    class="text-xs text-muted-foreground"
-                                    style={{ numberOfLines: 1 }}
-                                  >
-                                    {source().group.trim() || "未分组"}
-                                  </Text>
-                                </View>
-                              </If>
-                            </View>
-                            <If when={!selecting()}>
-                              <If when={props.canEdit?.(source())}>
-                                <IconButton
-                                  testID={`${props.editTestID ?? `${props.prefix}-edit`}-${index()}`}
-                                  icon={editIcon}
-                                  label={`编辑 ${source().name}`}
-                                  tone="muted"
-                                  surface={{ backgroundColor: "transparent" }}
-                                  onPress={() => props.onEdit?.(source())}
-                                />
-                              </If>
-                              <IconButton
-                                testID={`${props.deleteTestID}-${index()}`}
-                                icon={closeIcon}
-                                label={`删除${props.itemLabel} ${source().name}`}
-                                tone="muted"
-                                surface={{ backgroundColor: "transparent" }}
-                                onPress={() =>
-                                  void props.removeMany([source().id]).then(props.onChange)
-                                }
-                              />
+                                  <SourceInfo source={source} />
+                                </ActionMenu>
+                              }
+                            >
+                              <SourceInfo source={source} />
                             </If>
                           </View>
                         );
@@ -610,6 +646,56 @@ function SourcePanel(props: {
               </Each>
             </View>
           </Scroll>
+        </If>
+        <If when={selecting()}>
+          <View
+            testID={`${props.prefix}-batch-bar`}
+            class="absolute bottom-0 left-0 right-0 z-20 flex-row items-center gap-2 border-t border-border bg-card px-4"
+            style={{ bottom: -16, left: -16, right: -16, height: 56 }}
+          >
+            <Text class="flex-1 text-xs text-muted-foreground">
+              {`已选 ${selectedCount()}`}
+            </Text>
+            <IconButton
+              testID={`${props.prefix}-batch-group`}
+              icon={folderIcon}
+              label="分组"
+              size={32}
+              iconSize={16}
+              surface={{ backgroundColor: SOFT_CONTROL_SURFACE }}
+              onPress={() =>
+                openAssignGroup(selectedItems().map((source) => source.id))
+              }
+            />
+            <IconButton
+              testID={`${props.prefix}-batch-enable`}
+              icon={checkIcon}
+              label="启用"
+              size={32}
+              iconSize={16}
+              surface={{ backgroundColor: SOFT_CONTROL_SURFACE }}
+              onPress={() => void setSelectedEnabled(true)}
+            />
+            <IconButton
+              testID={`${props.prefix}-batch-disable`}
+              icon={minusIcon}
+              label="禁用"
+              size={32}
+              iconSize={16}
+              surface={{ backgroundColor: SOFT_CONTROL_SURFACE }}
+              onPress={() => void setSelectedEnabled(false)}
+            />
+            <IconButton
+              testID={`${props.prefix}-batch-delete`}
+              icon={closeIcon}
+              label="删除"
+              color={token("destructive")}
+              size={32}
+              iconSize={16}
+              surface={{ backgroundColor: SOFT_CONTROL_SURFACE }}
+              onPress={() => void removeSelected()}
+            />
+          </View>
         </If>
       </View>
 
@@ -631,9 +717,13 @@ function SourcePanel(props: {
               onChange={(event: { value: string }) => newGroup.set(event.value)}
               class="flex-1 rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground"
             />
-            <ChipButton
+            <IconButton
               testID={`${props.prefix}-new-group-add`}
-              label="新建"
+              icon={plusIcon}
+              label="新建分组"
+              size={36}
+              iconSize={18}
+              surface={{ backgroundColor: SOFT_CONTROL_SURFACE }}
               disabled={newGroup().trim().length === 0}
               onPress={() => void createGroup(newGroup())}
             />
@@ -702,106 +792,153 @@ function SourcePanel(props: {
   );
 }
 
-export function SourceManageDialog(props: {
-  open: Accessor<boolean>;
-  sources: Accessor<BookSourceEntry[]>;
-  rssSources: Accessor<RssSourceEntry[]>;
-  onOpenChange: (open: boolean) => void;
-  onSourcesChange: (sources: BookSourceEntry[]) => void;
-  onRssSourcesChange: (sources: RssSourceEntry[]) => void;
-}) {
+export function SourceManagePage(props: { onBack: () => void }) {
   const tab = signal<"book" | "rss">("book");
+  const sources = signal<BookSourceEntry[]>([]);
+  const rssSources = signal<RssSourceEntry[]>([]);
   const editOpen = signal(false);
   const editSource = signal<BookSourceEntry | null>(null);
 
-  return (
-    <>
-      <Sheet
-        open={props.open()}
-        onOpenChange={props.onOpenChange}
-        title="管理书源"
-        closeLabel="关闭"
-        closeTestID="source-manage-close"
-        onClose={() => props.onOpenChange(false)}
-        height="tall"
-      >
-        <View testID="source-manage-sheet" class="flex-1 gap-2 p-4">
-          <Tabs
-            orientation="horizontal"
-            class="flex-row rounded-xl border border-border bg-muted p-1"
-            indicatorClass="inset-y-1 rounded-lg bg-card"
-            accessibilityLabel="书源类型"
-          >
-            <Tab
-              testID="source-tab-book"
-              selected={tab() === "book"}
-              onPress={() => tab.set("book")}
-              class="flex-1 items-center justify-center rounded-lg py-1.5"
-            >
-              <Text class="text-sm font-medium text-foreground">书源</Text>
-            </Tab>
-            <Tab
-              testID="source-tab-rss"
-              selected={tab() === "rss"}
-              onPress={() => tab.set("rss")}
-              class="flex-1 items-center justify-center rounded-lg py-1.5"
-            >
-              <Text class="text-sm font-medium text-foreground">订阅源</Text>
-            </Tab>
-          </Tabs>
+  effect(() => {
+    let stopped = false;
+    void loadSources().then((list) => {
+      if (!stopped) sources.set(list);
+    });
+    void loadRssSources().then((list) => {
+      if (!stopped) rssSources.set(list);
+    });
+    return () => {
+      stopped = true;
+    };
+  });
 
-          <View class="flex-1">
-            <If when={tab() === "book"}>
-              <SourcePanel
-                sources={props.sources}
-                kind="book"
-                prefix="source"
-                itemLabel="书源"
-                rowTestID="source-row"
-                toggleTestID="source-toggle"
-                deleteTestID="source-delete"
-                editTestID="source-edit"
-                empty="还没有书源"
-                canEdit={sourceNeedsSession}
-                onEdit={(source) => {
-                  editSource.set(source as BookSourceEntry);
-                  editOpen.set(true);
-                }}
-                onChange={(list) => props.onSourcesChange(list as BookSourceEntry[])}
-                setEnabled={(ids, enabled) => setSourcesEnabled(ids, enabled)}
-                removeMany={removeSources}
-                setGroup={(ids, group) => setSourcesGroup(ids, group)}
-                loadGroups={loadSourceGroupNames}
-                saveGroups={saveSourceGroupNames}
-              />
-            </If>
-            <If when={tab() === "rss"}>
-              <SourcePanel
-                sources={props.rssSources}
-                kind="rss"
-                prefix="rss-source"
-                itemLabel="订阅源"
-                rowTestID="rss-source-row"
-                toggleTestID="rss-source-toggle"
-                deleteTestID="rss-source-delete"
-                empty="还没有订阅源"
-                onChange={(list) => props.onRssSourcesChange(list as RssSourceEntry[])}
-                setEnabled={(ids, enabled) => setRssSourcesEnabled(ids, enabled)}
-                removeMany={removeRssSources}
-                setGroup={(ids, group) => setRssSourcesGroup(ids, group)}
-                loadGroups={loadRssSourceGroupNames}
-                saveGroups={saveRssSourceGroupNames}
-              />
-            </If>
-          </View>
-        </View>
-      </Sheet>
-      <SourceSessionDialog
-        open={editOpen}
-        source={editSource}
-        onOpenChange={(open) => editOpen.set(open)}
-        onSaved={(list) => props.onSourcesChange(list)}
+  const book = createSourceManager({
+    sources,
+    kind: "book",
+    prefix: "source",
+    itemLabel: "书源",
+    rowTestID: "source-row",
+    toggleTestID: "source-toggle",
+    deleteTestID: "source-delete",
+    editTestID: "source-edit",
+    empty: "还没有书源",
+    canEdit: sourceNeedsSession,
+    onEdit: (source) => {
+      editSource.set(source as BookSourceEntry);
+      editOpen.set(true);
+    },
+    onChange: (list) => sources.set(list as BookSourceEntry[]),
+    setEnabled: (ids, enabled) => setSourcesEnabled(ids, enabled),
+    removeMany: removeSources,
+    setGroup: (ids, group) => setSourcesGroup(ids, group),
+    loadGroups: loadSourceGroupNames,
+    saveGroups: saveSourceGroupNames,
+  });
+
+  const rss = createSourceManager({
+    sources: rssSources,
+    kind: "rss",
+    prefix: "rss-source",
+    itemLabel: "订阅源",
+    rowTestID: "rss-source-row",
+    toggleTestID: "rss-source-toggle",
+    deleteTestID: "rss-source-delete",
+    empty: "还没有订阅源",
+    onChange: (list) => rssSources.set(list as RssSourceEntry[]),
+    setEnabled: (ids, enabled) => setRssSourcesEnabled(ids, enabled),
+    removeMany: removeRssSources,
+    setGroup: (ids, group) => setRssSourcesGroup(ids, group),
+    loadGroups: loadRssSourceGroupNames,
+    saveGroups: saveRssSourceGroupNames,
+  });
+
+  const active = () => (tab() === "book" ? book : rss);
+
+  const headerActions = (
+    <View class="flex-row items-center gap-1">
+      <If when={active().selecting()}>
+        <IconButton
+          testID={`${active().prefix}-select-all`}
+          icon={selectAllIcon}
+          label={active().allSelected() ? "取消全选" : "全选"}
+          onPress={() => active().toggleAllSelected()}
+        />
+      </If>
+      <IconButton
+        testID={`${active().prefix}-select-toggle`}
+        icon={checkIcon}
+        label={active().selecting() ? "完成选择" : "选择"}
+        onPress={() => active().toggleSelecting()}
       />
-    </>
+      <If when={!active().selecting()}>
+        <IconButton
+          testID={`${active().prefix}-groups`}
+          icon={folderIcon}
+          label="管理分组"
+          onPress={() => active().groupsOpen.set(true)}
+        />
+        <IconButton
+          testID={`${active().prefix}-test-all`}
+          icon={boltIcon}
+          label={active().testing() ? "正在测试书源" : "测试全部"}
+          disabled={active().testing() || active().sources().length === 0}
+          onPress={() => void active().testSources(active().sources())}
+        />
+      </If>
+    </View>
+  );
+
+  return (
+    <Page
+        title="管理书源"
+        largeTitle={false}
+        testID="source-manage-page"
+        actions={headerActions}
+        desktopBack={{ label: "返回发现", testID: "source-manage-back", onPress: props.onBack }}
+        style={{ flex: 1 }}
+      >
+        <View class="flex-1 bg-background">
+          <View testID="source-manage-body" class="flex-1 gap-2 p-4">
+            <Tabs
+              orientation="horizontal"
+              class="flex-row rounded-xl border border-border bg-muted p-1"
+              indicatorClass="inset-y-1 rounded-lg bg-card"
+              accessibilityLabel="书源类型"
+            >
+              <Tab
+                testID="source-tab-book"
+                selected={tab() === "book"}
+                onPress={() => tab.set("book")}
+                class="flex-1 items-center justify-center rounded-lg py-1.5"
+              >
+                <Text class="text-sm font-medium text-foreground">书源</Text>
+              </Tab>
+              <Tab
+                testID="source-tab-rss"
+                selected={tab() === "rss"}
+                onPress={() => tab.set("rss")}
+                class="flex-1 items-center justify-center rounded-lg py-1.5"
+              >
+                <Text class="text-sm font-medium text-foreground">订阅源</Text>
+              </Tab>
+            </Tabs>
+
+            <View class="flex-1">
+              <If when={tab() === "book"}>
+                <SourcePanel manager={book} />
+              </If>
+              <If when={tab() === "rss"}>
+                <SourcePanel manager={rss} />
+              </If>
+            </View>
+          </View>
+          <SourceSessionDialog
+            open={editOpen}
+            source={editSource}
+            onOpenChange={(open) => editOpen.set(open)}
+            onSaved={(list) => sources.set(list)}
+          />
+        </View>
+    </Page>
   );
 }

@@ -26,7 +26,6 @@ import { MENU_POPUP, SearchHitCard } from "./discover/cards";
 import { ListNote, LoadMoreFooter } from "./discover/ListStatus";
 import { hapticImpact, hapticSelection } from "./ui/haptics";
 import { SourceImportDialog } from "./discover/SourceImportDialog";
-import { SourceManageDialog } from "./discover/SourceManageDialog";
 import { categoriesFor, loadExplorePage } from "./legado/explore";
 import {
   loadRssSources,
@@ -51,6 +50,7 @@ export interface DiscoverPageProps {
   onOpenDetail: (hit: SourceSearchHit) => void;
   onOpenSearch: () => void;
   onOpenRss: () => void;
+  onOpenManage: () => void;
 }
 
 const MORE_ITEMS = [
@@ -143,7 +143,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
   const exploreHasMore = signal(true);
   const refreshing = signal(false);
   const importOpen = signal(false);
-  const manageOpen = signal(false);
   let exploreSeq = 0;
   let cancelled = false;
 
@@ -165,6 +164,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
   });
 
   effect(() => {
+    cancelled = false;
     void sourcesRevision();
     void reloadSources();
     return () => {
@@ -186,7 +186,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
     if (list.length === 0) {
       exploreHits.set([]);
       exploreNote.set(
-        sources().length === 0 ? "还没有书源" : "没有可用的发现书源",
+        sources().length === 0 ? "还没有书源" : "没有可用的书源",
       );
       return;
     }
@@ -196,7 +196,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
     const category = cats.find((item) => item.url === exploreCategoryUrl()) ?? cats[0];
     if (!category) {
       exploreHits.set([]);
-      exploreNote.set("这个书源没有发现分类");
+      exploreNote.set("这个书源没有分类");
       return;
     }
     exploreCategoryUrl.set(category.url);
@@ -238,7 +238,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
     const category = categoriesFor(source)[0];
     if (!category) {
       exploreHits.set([]);
-      exploreNote.set("这个书源没有发现分类");
+      exploreNote.set("这个书源没有分类");
       return;
     }
     exploreCategoryUrl.set(category.url);
@@ -297,7 +297,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
           hapticSelection();
           props.onOpenRss();
         }}
-        onManage={() => manageOpen.set(true)}
+        onManage={() => props.onOpenManage()}
         onImport={() => importOpen.set(true)}
       />
     </View>
@@ -316,7 +316,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
       label: "更多",
       menu: nativeMoreMenuItems(
         props.onOpenRss,
-        () => manageOpen.set(true),
+        () => props.onOpenManage(),
         () => importOpen.set(true),
       ),
     },
@@ -462,7 +462,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
                 exploreBusy()
                   ? exploreNote() || "正在加载…"
                   : exploreNote() ||
-                    (exploreSources().length === 0 ? "没有可用的发现书源" : undefined)
+                    (exploreSources().length === 0 ? "没有可用的书源" : undefined)
               }
             />
           }
@@ -486,17 +486,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
           onImported={() => void reloadSources()}
         />
 
-        <SourceManageDialog
-          open={manageOpen}
-          sources={sources}
-          rssSources={rssSources}
-          onOpenChange={(open) => manageOpen.set(open)}
-          onSourcesChange={(list) => {
-            sources.set(list);
-            void startExplore();
-          }}
-          onRssSourcesChange={(list) => rssSources.set(list)}
-        />
       </View>
     </Page>
   );

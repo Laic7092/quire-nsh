@@ -1,6 +1,6 @@
 import { Scroll, signal, Text, token, View, type Accessor } from "nsh";
-import { Switch } from "nsh/base";
-import globeIcon from "./icons/globe.svg";
+import { Progress, Switch } from "nsh/base";
+import boltIcon from "./icons/bolt.svg";
 import stopIcon from "./icons/stop.svg";
 import syncIcon from "./icons/sync.svg";
 import {
@@ -14,6 +14,7 @@ import { Card } from "./ui/Card";
 import { Field } from "./ui/Field";
 import { IconButton } from "./ui/IconButton";
 import { Page } from "./ui/Page";
+import { showToast } from "./ui/toast";
 
 export interface SyncPageProps {
   store: Accessor<SyncStore>;
@@ -46,16 +47,14 @@ function problemLine(problem: SyncProblem): string {
 
 export function SyncPage(props: SyncPageProps) {
   const testing = signal(false);
-  const testNote = signal("");
 
   async function testConnection() {
     if (testing() || props.busy()) return;
     testing.set(true);
-    testNote.set("");
     try {
-      testNote.set(await props.onTest());
+      showToast(await props.onTest(), { testID: "sync-test-note" });
     } catch (error) {
-      testNote.set(syncErrorMessage(error));
+      showToast(syncErrorMessage(error), { testID: "sync-test-note" });
     }
     testing.set(false);
   }
@@ -83,7 +82,10 @@ export function SyncPage(props: SyncPageProps) {
     >
       <View class="flex-1 bg-background" testID="sync-page">
         <Scroll class="flex-1" keyboardDismissMode="interactive">
-          <View class="gap-3 px-5 py-4" style={{ paddingBottom: 32 }}>
+          <View
+            class="gap-3 px-5 py-4"
+            style={{ width: "100%", maxWidth: 720, alignSelf: "center", paddingBottom: 32 }}
+          >
             <If when={!props.supported}>
               <Card style={{ padding: 16 }}>
                 <Text class="text-sm leading-5 text-foreground">
@@ -106,21 +108,20 @@ export function SyncPage(props: SyncPageProps) {
               </Text>
               <If when={props.busy()}>
                 <View class="gap-2">
-                  <View
-                    class="overflow-hidden rounded-full bg-border"
-                    style={{ height: 4 }}
-                  >
-                    <View
-                      style={{
-                        height: 4,
-                        width:
-                          props.total() > 0
-                            ? `${Math.min(100, Math.round((props.done() / props.total()) * 100))}%`
-                            : "0%",
-                        backgroundColor: token("primary"),
-                      }}
-                    />
-                  </View>
+                  <Progress
+                    value={
+                      props.total() > 0
+                        ? Math.min(100, Math.round((props.done() / props.total()) * 100))
+                        : 0
+                    }
+                    style={{ height: 4, width: "100%" }}
+                    trackStyle={{ height: 4, borderRadius: 2, backgroundColor: token("border") }}
+                    indicatorStyle={{
+                      height: 4,
+                      borderRadius: 2,
+                      backgroundColor: token("primary"),
+                    }}
+                  />
                   <View class="items-center">
                     <IconButton
                       testID="sync-stop"
@@ -165,7 +166,7 @@ export function SyncPage(props: SyncPageProps) {
                   <Text class="text-sm font-medium text-foreground">云端位置</Text>
                   <IconButton
                     testID="sync-test"
-                    icon={globeIcon}
+                    icon={boltIcon}
                     label={testing() ? "正在测试连接" : "测试连接"}
                     size={36}
                     iconSize={18}
@@ -203,11 +204,6 @@ export function SyncPage(props: SyncPageProps) {
                   placeholder="quire-nsh"
                   onChange={(value) => props.onConfig({ folder: value })}
                 />
-                <If when={testNote().length > 0}>
-                  <Text testID="sync-test-note" class="text-xs leading-5 text-muted-foreground">
-                    {testNote()}
-                  </Text>
-                </If>
               </Card>
 
               <Card

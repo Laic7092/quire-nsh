@@ -19,7 +19,7 @@ import type { SearchHit } from "../search";
 import { PALETTES, type Palette } from "../theme";
 import type { TocEntry } from "../types";
 import { IconButton } from "../ui/IconButton";
-import { CenterDialog, FullscreenDialog } from "../ui/Overlay";
+import { FullscreenDialog } from "../ui/Overlay";
 import { Sheet } from "../ui/Sheet";
 import { glassSurface, glassTintSurface } from "../ui/surface";
 import { TextButton } from "../ui/TextButton";
@@ -584,38 +584,6 @@ export function NoteSheet(props: {
         </View>
       </If>
     </Sheet>
-  );
-}
-
-export function ReaderNotice(props: {
-  message: Accessor<string | null>;
-  palette: Accessor<Palette>;
-  onClose: () => void;
-}) {
-  const p = () => props.palette();
-  return (
-    <CenterDialog open={props.message() !== null} testID="reader-notice">
-      <View class="items-center" style={{ gap: 14 }}>
-        <Text
-          testID="reader-notice-text"
-          class="text-sm"
-          style={{ color: p().foreground, textAlign: "center" }}
-        >
-          {props.message() ?? ""}
-        </Text>
-        <View
-          testID="reader-notice-close"
-          role="button"
-          onPress={props.onClose}
-          class="rounded-lg px-4 py-2 active:opacity-70"
-          style={{ backgroundColor: p().accent }}
-        >
-          <Text class="text-sm font-medium" style={{ color: p().accentForeground }}>
-            知道了
-          </Text>
-        </View>
-      </View>
-    </CenterDialog>
   );
 }
 

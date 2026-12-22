@@ -17,6 +17,7 @@ import type { BookSourceEntry } from "../legado/types";
 import { messageOf } from "../theme";
 import { IconButton } from "../ui/IconButton";
 import { Sheet } from "../ui/Sheet";
+import { showToast } from "../ui/toast";
 import { TextButton } from "../ui/TextButton";
 import { SourceWebView, type WebPage } from "./SourceWebView";
 
@@ -79,7 +80,6 @@ export function SourceSessionDialog(props: {
   const variableRaw = signal("");
   const cookieRows = signal<PairRow[]>([]);
   const busy = signal(false);
-  const note = signal("");
   const web = signal<WebPage | null>(null);
   let loadedId = "";
 
@@ -98,7 +98,6 @@ export function SourceSessionDialog(props: {
         variableRows.set(parsed.rows);
         variableRaw.set(parsed.raw);
         cookieRows.set([]);
-        note.set("");
         web.set(null);
       });
     }
@@ -153,21 +152,22 @@ export function SourceSessionDialog(props: {
     source: BookSourceEntry,
     capture: { url: string; title: string; html: string; cookie: string },
   ) {
-    note.set("正在同步网页登录状态…");
+    showToast("正在同步网页登录状态…", { testID: "source-session-note", timeout: null });
     try {
       await importWebViewCapture(source.json, source.url, capture, false);
       if (props.source()?.id === source.id) {
         const value = await getCookieHeader(source.json, source.url);
         const rows = parseCookie(value);
         cookieRows.set(rows);
-        note.set(
+        showToast(
           rows.length > 0
             ? `已同步网页登录状态（${rows.length} 个 Cookie），可以关闭后重试。`
             : "已读取网页 Cookie，但引擎中没有可用的 Cookie。",
+          { testID: "source-session-note" },
         );
       }
     } catch (error) {
-      note.set(messageOf(error));
+      showToast(messageOf(error), { testID: "source-session-note" });
     }
   }
 
@@ -176,7 +176,6 @@ export function SourceSessionDialog(props: {
     if (!source) return;
     const url = sourceLoginUrl(source);
     if (!url) return;
-    note.set("");
     web.set({
       url,
       title: `登录 ${source.name}`,
@@ -192,13 +191,12 @@ export function SourceSessionDialog(props: {
     const source = props.source();
     if (!source || busy()) return;
     busy.set(true);
-    note.set("");
     try {
       await clearSourceCookies(source.json);
       cookieRows.set([]);
-      note.set("已清除这个书源的 Cookie。");
+      showToast("已清除这个书源的 Cookie。", { testID: "source-session-note" });
     } catch (error) {
-      note.set(messageOf(error));
+      showToast(messageOf(error), { testID: "source-session-note" });
     }
     busy.set(false);
   }
@@ -207,7 +205,6 @@ export function SourceSessionDialog(props: {
     const source = props.source();
     if (!source || busy()) return;
     busy.set(true);
-    note.set("");
     try {
       const variable = showVariable() ? serializeVariable() : null;
       const cookie = showCookie() ? serializeCookie() : null;
@@ -215,7 +212,7 @@ export function SourceSessionDialog(props: {
       props.onSaved(list);
       props.onOpenChange(false);
     } catch (error) {
-      note.set(messageOf(error));
+      showToast(messageOf(error), { testID: "source-session-note" });
     }
     busy.set(false);
   }
@@ -399,11 +396,6 @@ export function SourceSessionDialog(props: {
                   </View>
                 </View>
               </View>
-            </If>
-            <If when={note().length > 0}>
-              <Text testID="source-session-note" class="text-xs text-muted-foreground">
-                {note()}
-              </Text>
             </If>
           </View>
         </Scroll>

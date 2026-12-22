@@ -26,13 +26,13 @@ import {
 import { Page } from "./ui/Page";
 import { Sheet } from "./ui/Sheet";
 import { glassSurface, isMobile } from "./ui/surface";
+import { showToast } from "./ui/toast";
 import { ReaderBottomChrome, ReaderTopChrome } from "./reader/ReaderChrome";
 import { ReaderSettingsPanel } from "./reader/ReaderSettings";
 import {
   AnnotationsSheet,
   ImagePreview,
   NoteSheet,
-  ReaderNotice,
   SearchSheet,
   TocSheet,
 } from "./reader/ReaderPanels";
@@ -135,7 +135,6 @@ export function Reader(props: ReaderProps) {
   const noteEditing = signal<string | null>(null);
   const preview = signal<{ src: string; alt?: string } | null>(null);
   const viewerHeight = signal(0);
-  const linkNotice = signal<string | null>(null);
   const chrome = signal(true);
   const surfaceWidth = signal(0);
   let tapSuppressedUntil = 0;
@@ -425,9 +424,9 @@ export function Reader(props: ReaderProps) {
     if (external) {
       void openUrl(external)
         .then((result) => {
-          if (!result.opened) linkNotice.set("无法打开链接");
+          if (!result.opened) showToast("无法打开链接");
         })
-        .catch(() => linkNotice.set("无法打开链接"));
+        .catch(() => showToast("无法打开链接"));
     }
   }
 
@@ -445,9 +444,9 @@ export function Reader(props: ReaderProps) {
     if (action === "copy") {
       void Clipboard.writeText(url)
         .then((status) => {
-          if (status === "failed") linkNotice.set("复制链接失败");
+          if (status === "failed") showToast("复制链接失败");
         })
-        .catch(() => linkNotice.set("复制链接失败"));
+        .catch(() => showToast("复制链接失败"));
       return;
     }
     if (isMobile()) Haptics.impact("light");
@@ -628,9 +627,9 @@ export function Reader(props: ReaderProps) {
   function copyAnnotationText(item: BookAnnotation) {
     void Clipboard.writeText(item.text)
       .then((status) => {
-        if (status === "failed") linkNotice.set("复制文字失败");
+        if (status === "failed") showToast("复制文字失败");
       })
-      .catch(() => linkNotice.set("复制文字失败"));
+      .catch(() => showToast("复制文字失败"));
   }
 
   function stopSearchWork(markStopped: boolean) {
@@ -950,12 +949,6 @@ export function Reader(props: ReaderProps) {
         onClose={closeNote}
         onDraftChange={(value) => noteDraft.set(value)}
         onSave={saveNote}
-      />
-
-      <ReaderNotice
-        message={linkNotice}
-        palette={palette}
-        onClose={() => linkNotice.set(null)}
       />
 
       <ImagePreview

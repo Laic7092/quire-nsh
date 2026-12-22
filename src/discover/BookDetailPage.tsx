@@ -243,14 +243,12 @@ export function BookDetailPage(props: {
               <Text class="text-sm text-muted-foreground">正在读取详情…</Text>
             </View>
           </If>
-          <If when={detail() !== null}>
+          <If when={busy() && actionNote().length > 0}>
             <View class="flex-row items-center gap-2" style={{ minHeight: 24 }}>
-              <If when={busy() && actionNote().length > 0}>
-                <LoadingBar label="正在处理" width={72} />
-                <Text testID="book-detail-action" class="flex-1 text-sm text-muted-foreground">
-                  {actionNote()}
-                </Text>
-              </If>
+              <LoadingBar label="正在处理" width={72} />
+              <Text testID="book-detail-action" class="flex-1 text-sm text-muted-foreground">
+                {actionNote()}
+              </Text>
             </View>
           </If>
           <If when={error().length > 0}>

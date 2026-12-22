@@ -49,3 +49,34 @@ test("shows reading statistics and changes the daily goal", async () => {
     return stats.goalMinutes === 45;
   });
 });
+
+test("stats title hides on scroll while the action stays", async () => {
+  const app = await open("../App.tsx", {
+    platform: "linux",
+    height: 420,
+    storage: seedStats(),
+  });
+  await app.waitFor("id:library");
+  await app.press("id:tab-stats");
+  await app.waitFor("id:stats-title");
+  await app.wait(100);
+  const title = app.layout("id:stats-title");
+  const reset = app.layout("id:stats-reset");
+  const header = app.layout("id:stats-header");
+  expect(title).not.toBeNull();
+  expect(reset).not.toBeNull();
+  expect(header).not.toBeNull();
+  expect(Math.abs(title!.y - reset!.y)).toBeLessThan(2);
+  expect(reset!.x).toBeGreaterThan(title!.x + 100);
+  await app.scroll("id:stats-scroll", 200);
+  await app.wait(100);
+  const keptHeader = app.layout("id:stats-header");
+  expect(keptHeader).not.toBeNull();
+  expect(keptHeader!.y).toBe(header!.y);
+  const kept = app.layout("id:stats-reset");
+  expect(kept).not.toBeNull();
+  expect(kept!.y).toBe(reset!.y);
+  expect(kept!.clipped).toBe(false);
+  await app.scroll("id:stats-scroll", -240);
+  await app.wait(100);
+});

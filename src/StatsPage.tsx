@@ -1,6 +1,8 @@
 import {
   computed,
+  createAnimatedValue,
   effect,
+  safeArea,
   Scroll,
   signal,
   token,
@@ -8,7 +10,6 @@ import {
   View,
   windowSize,
   type Accessor,
-  type HeaderItem,
 } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { Haptics } from "nsh/mobile";
@@ -47,6 +48,7 @@ import {
 } from "./statsPanels";
 import type { BookMeta } from "./types";
 import { IconButton } from "./ui/IconButton";
+import { LARGE_TITLE_BAR_HEIGHT, LargeTitleHeader } from "./ui/LargeTitleHeader";
 import { Page } from "./ui/Page";
 import { isMobile } from "./ui/surface";
 
@@ -57,7 +59,9 @@ export interface StatsPageProps {
 
 export function StatsPage(props: StatsPageProps) {
   const mobile = isMobile();
+  const scroll = createAnimatedValue(0);
   const wide = computed(() => windowSize().width >= 720);
+
   const stats = signal<ReadingStats>(emptyStats());
   const range = signal<7 | 30>(7);
   const hoverDay = signal<number | null>(null);
@@ -149,15 +153,6 @@ export function StatsPage(props: StatsPageProps) {
     }
   }
 
-  const iosHeaderItems = (): HeaderItem[] => [
-    {
-      key: "stats-reset",
-      symbol: "arrow.counterclockwise",
-      label: "重置阅读统计",
-      disabled: !hasStats(),
-      onPress: () => void confirmReset(),
-    },
-  ];
   const headerActions = (
     <If when={hasStats()}>
       <IconButton
@@ -173,21 +168,32 @@ export function StatsPage(props: StatsPageProps) {
   return (
     <Page
       title="阅读统计"
-      largeTitle
+      headerVisible={false}
+      desktopHeader={false}
       animation="none"
       testID="stats-page"
-      iosHeaderItems={iosHeaderItems()}
-      actions={headerActions}
     >
       <View class="flex-1" style={{ backgroundColor: token("background") }}>
-        <Scroll class="flex-1" keyboardDismissMode="interactive">
+        <LargeTitleHeader
+          title="阅读统计"
+          scroll={scroll}
+          actions={headerActions}
+          testID="stats-header"
+          titleTestID="stats-title"
+        />
+        <Scroll
+          class="flex-1"
+          keyboardDismissMode="interactive"
+          testID="stats-scroll"
+          scrollValue={scroll}
+        >
           <View
             style={{
               width: "100%",
               maxWidth: 880,
               alignSelf: "center",
               paddingHorizontal: 16,
-              paddingTop: 14,
+              paddingTop: safeArea().top + LARGE_TITLE_BAR_HEIGHT + 4,
               paddingBottom: 40,
               gap: 16,
             }}

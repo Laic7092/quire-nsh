@@ -51,7 +51,8 @@ async function openManage(app: Awaited<ReturnType<typeof open>>) {
   await app.waitFor("id:discover-page");
   await app.press("id:discover-more");
   await app.press("text:管理书源");
-  await app.waitFor("id:source-manage-sheet");
+  await app.waitFor("id:source-manage-page");
+  await app.waitFor("id:source-row-0");
 }
 
 test("manages sources by group and batch operations", async () => {
@@ -78,7 +79,8 @@ test("manages sources by group and batch operations", async () => {
     return rows.find((row) => row.id === "s3")?.enabled === false;
   });
 
-  await app.press("id:source-group-disable-0");
+  await app.press("id:source-group-menu-0");
+  await app.press("text:禁用本组");
   await app.waitUntil(() => {
     const rows = JSON.parse(app.storage()["quire.sources"] ?? "[]") as {
       id: string;
@@ -89,7 +91,8 @@ test("manages sources by group and batch operations", async () => {
       .every((row) => !row.enabled);
   });
 
-  await app.press("id:source-group-enable-0");
+  await app.press("id:source-group-menu-0");
+  await app.press("text:启用本组");
   await app.waitUntil(() => {
     const rows = JSON.parse(app.storage()["quire.sources"] ?? "[]") as {
       id: string;
@@ -163,7 +166,8 @@ test("tests a source group and enables or disables it by result", async () => {
   });
   await openManage(app);
 
-  await app.press("id:source-group-test-0");
+  await app.press("id:source-group-menu-0");
+  await app.press("text:测试连接");
   await app.waitFor("id:source-test-note");
   await app.waitUntil(() => {
     const notes = app.texts().join("\n");
@@ -194,7 +198,8 @@ test("creates, assigns, renames and deletes source groups", async () => {
   expect(app.texts()).toContain("C");
   await app.press("id:source-groups-close");
 
-  await app.press("id:source-group-set-0");
+  await app.press("id:source-row-menu-0");
+  await app.press("text:设置分组");
   await app.waitFor("id:source-group-sheet");
   await app.clear("id:source-group-input");
   await app.type("id:source-group-input", "新组");
@@ -237,4 +242,50 @@ test("creates, assigns, renames and deletes source groups", async () => {
     }[];
     return rows.find((row) => row.id === "s2")?.group === "";
   });
+});
+
+test("imports a source and refreshes discover without reopening the page", async () => {
+  const app = await open("../App.tsx", {
+    platform: "linux",
+    modules: {
+      "quire-legado": {
+        "Legado.available": () => true,
+        "Legado.open": () => null,
+        "Legado.import": (text: string) => {
+          const parsed = JSON.parse(text) as Record<string, unknown>;
+          return JSON.stringify({
+            bookSources: Array.isArray(parsed) ? parsed : [parsed],
+            rssSources: [],
+            unknown: 0,
+          });
+        },
+        "Legado.explorePage": () =>
+          JSON.stringify([
+            {
+              name: "导入书",
+              author: "作者",
+              bookUrl: "https://new.test/book/1",
+              coverUrl: "",
+            },
+          ]),
+      },
+    },
+  });
+  await app.waitFor("id:library");
+  await app.press("id:tab-discover");
+  await app.waitFor("id:discover-page");
+  await app.press("id:discover-more");
+  await app.press("text:导入书源");
+  await app.waitFor("id:source-import-sheet");
+  const source = JSON.stringify({
+    bookSourceName: "新书源",
+    bookSourceUrl: "https://new.test",
+    exploreUrl: JSON.stringify([{ title: "全部", url: "/all" }]),
+  });
+  await app.type("id:source-import-input", source);
+  await app.press("id:source-import-save");
+  await app.waitUntil(() => app.texts().join("\n").includes("导入书"));
+  const stored = JSON.parse(app.storage()["quire.sources"] ?? "[]") as { id: string }[];
+  expect(stored.some((item) => item.id === "https://new.test")).toBe(true);
+  expect(app.accessibility("id:explore-source-menu")?.label).toBe("选择书源：新书源");
 });

@@ -261,7 +261,7 @@ export async function exploreSourcePage(
       await invoke(
         withTimeout(
           Legado.explorePage(sourceJson, url, key, page),
-          "发现页加载超时，请换一个书源或稍后重试",
+          "书源页面加载超时，请换一个书源或稍后重试",
         ),
       ),
     ) as unknown;
