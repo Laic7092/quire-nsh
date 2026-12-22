@@ -50,6 +50,8 @@ export function SearchHitCard(props: {
           testID={props.testID}
           role="button"
           accessibilityLabel={`查看《${props.hit.name}》`}
+          accessibilityActions={items().map((item) => ({ name: item.id, label: item.label }))}
+          onAccessibilityAction={(event) => run(event.actionName)}
           onPress={props.onPress}
           class="w-full flex-row items-center gap-3 px-4 py-2.5 active:bg-muted"
         >
@@ -123,6 +125,8 @@ export function RssArticleCard(props: {
           testID={props.testID}
           role="button"
           accessibilityLabel={`阅读 ${props.article.title}`}
+          accessibilityActions={items().map((item) => ({ name: item.id, label: item.label }))}
+          onAccessibilityAction={(event) => run(event.actionName)}
           onPress={props.onPress}
           class="w-full flex-row gap-3 px-4 py-2.5 active:bg-muted"
         >

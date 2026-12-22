@@ -68,7 +68,7 @@ test("imports a TXT, reads it and deletes it", async () => {
   await app.waitFor("id:reader");
   expect(screen(app)).toContain("船回来了");
 
-  await app.press("id:reader-back");
+  await app.back();
   await app.waitFor("id:library");
   app.onDialog((dialog) => (dialog.buttons.includes("删除") ? "删除" : null));
   const index = JSON.parse(app.storage()["quire.index"] ?? "[]") as { id: string }[];
@@ -181,7 +181,7 @@ test("opens where it was left, saves progress and settings", async () => {
   const settings = JSON.parse(app.storage()["quire.settings"] ?? "{}") as { fontSize?: number };
   expect(settings.fontSize).toBe(20);
 
-  await app.press("id:reader-back");
+  await app.back();
   await app.waitFor("id:library");
   const index = JSON.parse(app.storage()["quire.index"] ?? "[]") as { percent?: number }[];
   expect(index[0].percent).toBeGreaterThan(0);
@@ -558,7 +558,7 @@ test("reading buttons are finger-sized glass targets", async () => {
   await app.press("text:按钮之书");
   await app.waitFor("id:reader");
   await app.wait(400);
-  for (const id of ["reader-back", "reader-toc", "reader-settings"]) {
+  for (const id of ["reader-toc", "reader-settings"]) {
     const button = app.layout(`id:${id}`);
     expect(button).not.toBeNull();
     expect(button!.width).toBeGreaterThanOrEqual(44);
@@ -567,6 +567,9 @@ test("reading buttons are finger-sized glass targets", async () => {
     expect(button!.x).toBeGreaterThanOrEqual(16);
     expect(button!.x + button!.width).toBeLessThanOrEqual(390 - 16);
   }
+  expect(app.layout("id:reader-back")).toBeNull();
+  await app.back();
+  await app.waitFor("id:library");
 });
 
 test("scroll mode keeps enough chapters loaded to scroll from the first screen", async () => {

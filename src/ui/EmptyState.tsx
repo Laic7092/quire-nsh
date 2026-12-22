@@ -6,12 +6,13 @@ export function EmptyState(props: {
   note?: string;
   action?: JSX.Element;
   testID?: string;
+  class?: string;
   style?: ViewStyle;
 }) {
   return (
     <View
       testID={props.testID}
-      class="items-center justify-center gap-3 px-8"
+      class={`items-center justify-center gap-3 px-8 ${props.class ?? ""}`}
       style={props.style}
     >
       {props.icon}

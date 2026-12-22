@@ -51,6 +51,7 @@ import { IconButton } from "./ui/IconButton";
 import { LargeTitleHeader, largeTitleHeaderHeight } from "./ui/LargeTitleHeader";
 import { Page } from "./ui/Page";
 import { isMobile } from "./ui/surface";
+import { STATS } from "./ui/tokens";
 
 export interface StatsPageProps {
   books: Accessor<BookMeta[]>;
@@ -198,14 +199,10 @@ export function StatsPage(props: StatsPageProps) {
           }}
         >
           <View
+            class="w-full self-center gap-4 px-4 pb-10"
             style={{
-              width: "100%",
-              maxWidth: 880,
-              alignSelf: "center",
-              paddingHorizontal: 16,
-              paddingTop: headerHeight() + 4,
-              paddingBottom: 40,
-              gap: 16,
+              maxWidth: STATS.pageMaxWidth,
+              paddingTop: headerHeight() + STATS.headerGap,
             }}
           >
             <ReportCard
@@ -230,7 +227,7 @@ export function StatsPage(props: StatsPageProps) {
               style={{
                 display: "grid",
                 gridTemplateColumns: wide() ? "1.15fr 0.85fr" : "1fr",
-                gap: 16,
+                gap: STATS.space.xxl,
               }}
             >
               <TrendCard

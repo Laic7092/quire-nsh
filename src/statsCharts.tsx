@@ -22,6 +22,7 @@ import {
   type TrendPoint,
 } from "./statsModel";
 import { Card } from "./ui/Card";
+import { RADIUS_PX, STATS } from "./ui/tokens";
 import {
   CardHeader,
   CHART_MOTION,
@@ -45,7 +46,7 @@ export function ActivityCard(props: {
     return activityTip(index === null ? undefined : props.points()[index]);
   };
   return (
-    <Card style={{ padding: 16, gap: 12 }}>
+    <Card class="gap-3 p-4">
       <CardHeader
         title="阅读时长"
         note={
@@ -55,8 +56,8 @@ export function ActivityCard(props: {
         }
       >
         <View
-          class="flex-row items-center"
-          style={{ padding: 2, borderRadius: 10, backgroundColor: token("muted") }}
+          class="flex-row items-center p-0.5"
+          style={{ borderRadius: RADIUS_PX.md, backgroundColor: token("muted") }}
         >
           <Each of={[7, 30] as const} key={(days) => days}>
             {(days) => (
@@ -65,11 +66,10 @@ export function ActivityCard(props: {
                 role="button"
                 accessibilityLabel={days() === 7 ? "最近七天" : "最近三十天"}
                 onPress={() => props.onRange(days())}
-                class="items-center justify-center active:opacity-75"
+                class="items-center justify-center px-2.5 active:opacity-75"
                 style={{
-                  paddingHorizontal: 10,
-                  height: 26,
-                  borderRadius: 8,
+                  height: STATS.size.rangeHeight,
+                  borderRadius: RADIUS_PX.sm,
                   backgroundColor: props.range() === days() ? token("card") : "transparent",
                 }}
               >
@@ -100,7 +100,7 @@ export function ActivityCard(props: {
           />
         }
       >
-        <View testID="stats-activity-chart" style={{ width: "100%" }}>
+        <View testID="stats-activity-chart" class="w-full">
           <Plot
             data={props.points()}
             xScale={{
@@ -116,21 +116,18 @@ export function ActivityCard(props: {
             accessibilityLabel={`最近 ${props.range()} 天阅读时长`}
             accessibilityValue={{ text: tip() }}
             tooltipContent={<ChartTooltip visible={() => props.hover() !== null} text={tip} />}
-            style={{ height: 168, width: "100%" }}
+            style={{ height: STATS.chart.activityHeight, width: "100%" }}
           >
             <Grid style={{ ...GRID_STYLE, stroke: token("border") }} />
             <Bar
               value="value"
-              cornerRadii={props.range() === 7 ? 8 : 3}
+              cornerRadii={props.range() === 7 ? RADIUS_PX.sm : STATS.radius.tiny}
               stagger={0.45}
               inactiveOpacity={0.35}
               style={{ fill: token("primary") }}
             />
           </Plot>
-          <View
-            class="flex-row justify-between"
-            style={{ paddingTop: 6, paddingHorizontal: 4 }}
-          >
+          <View class="flex-row justify-between px-1 pt-1.5">
             <Each
               of={axisLabels(props.points(), props.range())}
               key={(point) => point.key}
@@ -161,7 +158,7 @@ export function TrendCard(props: {
     return trendTip(index === null ? undefined : props.points()[index]);
   };
   return (
-    <Card style={{ padding: 16, gap: 12 }}>
+    <Card class="gap-3 p-4">
       <CardHeader title="专注趋势" note="最近 14 天" />
       <If
         when={props.summary().totalSeconds > 0}
@@ -188,7 +185,7 @@ export function TrendCard(props: {
             accessibilityLabel="最近 14 天阅读趋势"
             accessibilityValue={{ text: tip() }}
             tooltipContent={<ChartTooltip visible={() => props.hover() !== null} text={tip} />}
-            style={{ height: 138, width: "100%" }}
+            style={{ height: STATS.chart.trendHeight, width: "100%" }}
           >
             <Grid style={{ ...GRID_STYLE, stroke: token("border") }} />
             <Area curve="natural" style={{ fill: token("muted") }} />
@@ -196,12 +193,12 @@ export function TrendCard(props: {
               curve="natural"
               dot
               dotStyle={{
-                width: 6,
-                height: 6,
-                borderRadius: 3,
+                width: STATS.chart.dotSize,
+                height: STATS.chart.dotSize,
+                borderRadius: STATS.chart.dotRadius,
                 backgroundColor: token("primary"),
               }}
-              style={{ stroke: token("primary"), strokeWidth: 2.4 }}
+              style={{ stroke: token("primary"), strokeWidth: STATS.chart.lineWidth }}
             />
           </Plot>
         </View>
@@ -221,13 +218,16 @@ export function FormatCard(props: {
     return formatTip(index === null ? undefined : props.rows()[index]);
   };
   return (
-    <Card style={{ padding: 16, gap: 12 }}>
+    <Card class="gap-3 p-4">
       <CardHeader
         title="书架构成"
         note={`共 ${props.library().total} 本 · 已读完 ${props.library().finished} 本`}
       />
-      <View class="flex-row items-center" style={{ gap: 12 }}>
-        <View testID="stats-format-chart" style={{ width: 122, height: 122 }}>
+      <View class="flex-row items-center gap-3">
+        <View
+          testID="stats-format-chart"
+          style={{ width: STATS.chart.formatSize, height: STATS.chart.formatSize }}
+        >
           <Plot
             data={props.rows()}
             colorScale={{
@@ -247,7 +247,7 @@ export function FormatCard(props: {
             accessibilityLabel="书架格式构成"
             accessibilityValue={{ text: tip() }}
             tooltipContent={<ChartTooltip visible={() => props.hover() !== null} text={tip} />}
-            style={{ width: 122, height: 122 }}
+            style={{ width: STATS.chart.formatSize, height: STATS.chart.formatSize }}
           >
             <Pie
               value="value"
@@ -260,29 +260,18 @@ export function FormatCard(props: {
               hoverDim={0.55}
             />
           </Plot>
-          <View
-            class="items-center justify-center"
-            style={{
-              position: "absolute",
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: 0,
-            }}
-          >
+          <View class="absolute inset-0 items-center justify-center">
             <Text class="text-xl font-bold text-foreground">{props.library().total}</Text>
             <Text class="text-xs text-muted-foreground">本</Text>
           </View>
         </View>
-        <View class="flex-1" style={{ gap: 9 }}>
+        <View class="flex-1" style={{ gap: STATS.space.lg2 }}>
           <Each of={["EPUB", "TXT", "在线"] as const} key={(name) => name}>
             {(name, index) => (
-              <View class="flex-row items-center" style={{ gap: 7 }}>
+              <View class="flex-row items-center" style={{ gap: STATS.space.md2 }}>
                 <View
+                  class="size-2 rounded"
                   style={{
-                    width: 8,
-                    height: 8,
-                    borderRadius: 4,
                     backgroundColor:
                       index() === 0
                         ? token("primary")
@@ -317,7 +306,7 @@ export function HourCard(props: {
     return hourTip(index === null ? undefined : props.points()[index]);
   };
   return (
-    <Card style={{ padding: 16, gap: 12 }}>
+    <Card class="gap-3 p-4">
       <CardHeader
         title="阅读时段"
         note={
@@ -351,7 +340,7 @@ export function HourCard(props: {
             accessibilityLabel="各时段阅读时长"
             accessibilityValue={{ text: tip() }}
             tooltipContent={<ChartTooltip visible={() => props.hover() !== null} text={tip} />}
-            style={{ height: 118, width: "100%" }}
+            style={{ height: STATS.chart.hourHeight, width: "100%" }}
           >
             <Grid style={{ ...GRID_STYLE, stroke: token("border") }} />
             <Bar
@@ -361,10 +350,7 @@ export function HourCard(props: {
               style={{ fill: token("primary") }}
             />
           </Plot>
-          <View
-            class="flex-row justify-between"
-            style={{ paddingTop: 6, paddingHorizontal: 2 }}
-          >
+          <View class="flex-row justify-between px-0.5 pt-1.5">
             <Each of={[0, 6, 12, 18, 23]} key={(hour) => hour}>
               {(hour) => (
                 <Text class="text-xs text-muted-foreground">{hour()}时</Text>

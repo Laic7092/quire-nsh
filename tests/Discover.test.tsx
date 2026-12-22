@@ -183,6 +183,20 @@ test("tests a source group and enables or disables it by result", async () => {
   expect(app.texts()).toContain("测试完成：有效 1 · 无效 1");
 });
 
+test("focuses the source search field on open", async () => {
+  const app = await open("../App.tsx", { platform: "linux", storage: sourceStorage() });
+  await app.waitFor("id:library");
+  await app.press("id:tab-discover");
+  await app.waitFor("id:discover-page");
+  await app.press("id:discover-search-open");
+  await app.waitFor("id:discover-search-page");
+  await app.waitFor("id:discover-search-cancel");
+  expect(app.shows("id:discover-search-input")).toBe(true);
+  await app.keyboard.press("mod+f");
+  await app.type("id:discover-search-input", "书");
+  expect(app.value("id:discover-search-input")).toBe("书");
+});
+
 test("creates, assigns, renames and deletes source groups", async () => {
   const app = await open("../App.tsx", { platform: "linux", storage: sourceStorage() });
   await openManage(app);

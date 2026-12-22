@@ -3,6 +3,7 @@ import { RADIUS, SURFACE } from "./tokens";
 
 export function Card(props: {
   testID?: string;
+  class?: string;
   style?: ViewStyle;
   onPress?: () => void;
   role?: "button";
@@ -15,7 +16,7 @@ export function Card(props: {
       role={props.role}
       accessibilityLabel={props.accessibilityLabel}
       onPress={props.onPress}
-      class={`${RADIUS.card} ${SURFACE.card} active:opacity-80`}
+      class={`${RADIUS.card} ${SURFACE.card} active:opacity-80 ${props.class ?? ""}`}
       style={props.style}
     >
       {props.children}

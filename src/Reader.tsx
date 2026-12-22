@@ -27,6 +27,7 @@ import {
 import { Page } from "./ui/Page";
 import { Sheet } from "./ui/Sheet";
 import { glassSurface, isMobile } from "./ui/surface";
+import { shareContent } from "./ui/share";
 import { showToast } from "./ui/toast";
 import { ReaderBottomChrome, ReaderTopChrome } from "./reader/ReaderChrome";
 import { ReaderSettingsPanel } from "./reader/ReaderSettings";
@@ -117,6 +118,7 @@ export function Reader(props: ReaderProps) {
     () => historyState().index < historyState().entries.length - 1,
   );
   const pagedTap = signal<{ seq: number; x: number }>({ seq: 0, x: 0 });
+  const scrollBy = signal<{ seq: number; delta: number }>({ seq: 0, delta: 0 });
   const tocOpen = signal(false);
   const settingsOpen = signal(false);
   const annotations = signal<BookAnnotation[]>([]);
@@ -222,6 +224,7 @@ export function Reader(props: ReaderProps) {
   const paletteJson = computed(() => JSON.stringify(palette()));
   const jumpJson = computed(() => JSON.stringify(jump()));
   const pagedTapJson = computed(() => JSON.stringify(pagedTap()));
+  const scrollByJson = computed(() => JSON.stringify(scrollBy()));
   const annotationsJson = computed(() => JSON.stringify(displayAnnotations()));
   const settingsJson = computed(() => JSON.stringify(props.settings()));
 
@@ -491,21 +494,42 @@ export function Reader(props: ReaderProps) {
     });
   }
 
+  function scrollByViewport(delta: number) {
+    scrollBy.set({ seq: scrollBy().seq + 1, delta });
+  }
+
   effect(() => {
-    if (mode() !== "paged") return;
+    if (mode() === "paged") {
+      return keymap.bind(
+        {
+          left: () => {
+            if (!overlayOpen()) turnPage(-1);
+          },
+          right: () => {
+            if (!overlayOpen()) turnPage(1);
+          },
+          space: () => {
+            if (!overlayOpen()) turnPage(1);
+          },
+        },
+        { when: "notEditing" },
+      );
+    }
+    const scroll = (delta: number) => {
+      if (!overlayOpen()) scrollByViewport(delta);
+    };
     return keymap.bind(
       {
-        left: () => {
-          if (!overlayOpen()) turnPage(-1);
-        },
-        right: () => {
-          if (!overlayOpen()) turnPage(1);
-        },
-        space: () => {
-          if (!overlayOpen()) turnPage(1);
-        },
+        up: () => scroll(-1),
+        left: () => scroll(-1),
+        pageup: () => scroll(-1),
+        "shift+space": () => scroll(-1),
+        down: () => scroll(1),
+        right: () => scroll(1),
+        pagedown: () => scroll(1),
+        space: () => scroll(1),
       },
-      { when: "notEditing" },
+      { when: "notEditing", repeat: true },
     );
   });
 
@@ -641,6 +665,17 @@ export function Reader(props: ReaderProps) {
     noteTarget.set(null);
   }
 
+  function shareSelection(chapterIndex: number) {
+    const info = selection();
+    const text = info?.chapter === chapterIndex ? info.text.trim() : "";
+    if (!text) return;
+    const title = props.content.chapters[chapterIndex]?.title ?? "";
+    void shareContent({
+      title: title ? `${props.meta.title} · ${title}` : props.meta.title,
+      text,
+    });
+  }
+
   function handleAnnotationAction(id: string, action: string) {
     tapSuppressedUntil = Date.now() + 350;
     const item = annotations().find((entry) => entry.id === id);
@@ -648,6 +683,11 @@ export function Reader(props: ReaderProps) {
     if (isMobile()) Haptics.selection();
     if (action === "copy") {
       copyAnnotationText(item);
+    } else if (action === "share") {
+      void shareContent({
+        title: props.meta.title,
+        text: item.note ? `${item.text}\n\n${item.note}` : item.text,
+      });
     } else if (action === "note") {
       editAnnotationNote(item);
     } else if (action === "delete") {
@@ -795,7 +835,10 @@ export function Reader(props: ReaderProps) {
   return (
     <Page
       title={props.meta.title}
-      headerVisible={false}
+      headerVisible={isMobile() ? chrome() : false}
+      headerTransparent={isMobile()}
+      headerTitle={isMobile() ? <View /> : undefined}
+      headerBackTitle="返回"
       desktopHeader={false}
       onBackPress={() => saveNow()}
       onDismiss={() => {
@@ -856,6 +899,7 @@ export function Reader(props: ReaderProps) {
               onSelection={(info) => reportSelection(info)}
               onHighlight={({ chapter: index }) => addHighlight(index)}
               onNote={({ chapter: index }) => startNote(index)}
+              onShare={({ chapter: index }) => shareSelection(index)}
               onAnnotationAction={({ id, action }) => handleAnnotationAction(id, action)}
               onTurn={() => {
                 chrome.set(false);
@@ -873,6 +917,7 @@ export function Reader(props: ReaderProps) {
             paletteJson={paletteJson()}
             annotationsJson={annotationsJson()}
             jumpJson={jumpJson()}
+            scrollByJson={scrollByJson()}
             fontRevision={fontRevision()}
             onNeedChapter={({ chapter: index }) => source.ensure(index)}
             onPosition={reportPosition}
@@ -882,6 +927,7 @@ export function Reader(props: ReaderProps) {
             onSelection={(info) => reportSelection(info)}
             onHighlight={({ chapter: index }) => addHighlight(index)}
             onNote={({ chapter: index }) => startNote(index)}
+            onShare={({ chapter: index }) => shareSelection(index)}
             onAnnotationAction={({ id, action }) => handleAnnotationAction(id, action)}
           />
         </If>

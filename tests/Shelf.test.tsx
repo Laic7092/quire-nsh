@@ -245,6 +245,21 @@ test("selects and selects all books in grid layout", async () => {
   await app.waitUntil(() => app.layout("id:shelf-batch-bar") === null);
 });
 
+test("shares a book from its context menu", async () => {
+  const app = await open("../App.tsx", { platform: "linux", storage: shelfStorage() });
+  await app.waitFor("id:library-grid");
+  await app.fake("nsh-extra/share", "answer", [{ action: "shared", target: "mail" }]);
+  await app.rightClick("id:book-a");
+  await app.press("text:分享书籍");
+  const shares = (await app.fake("nsh-extra/share", "shares")) as {
+    title?: string | null;
+    text?: string | null;
+  }[];
+  expect(shares).toHaveLength(1);
+  expect(shares[0].title).toBe("Alpha");
+  expect(shares[0].text).toContain("Alpha");
+});
+
 test("shelf grid columns follow the window width", async () => {
   const books = Array.from({ length: 6 }, (_, index) => ({
     id: `book-${index}`,

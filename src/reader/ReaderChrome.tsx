@@ -8,7 +8,7 @@ import settingsIcon from "../icons/settings.svg";
 import tocIcon from "../icons/toc.svg";
 import type { Palette } from "../theme";
 import { IconButton } from "../ui/IconButton";
-import { glassSurface } from "../ui/surface";
+import { glassSurface, isMobile } from "../ui/surface";
 import { touchHitSlop, touchRowClass } from "../ui/tokens";
 import type { ReaderSearchState } from "./searchState";
 
@@ -36,17 +36,19 @@ export function ReaderTopChrome(props: {
         style={{ paddingTop: safeArea().top + 8, pointerEvents: "box-none" }}
       >
         <View
-          class="h-11 flex-row items-center justify-between px-4"
+          class={`h-11 flex-row items-center ${isMobile() ? "justify-end" : "justify-between"} px-4`}
           style={{ pointerEvents: "box-none" }}
         >
-          <IconButton
-            icon={backIcon}
-            label="返回书架"
-            color={p().accent}
-            surface={glassSurface(true, p())}
-            onPress={props.onBack}
-            testID="reader-back"
-          />
+          <If when={!isMobile()}>
+            <IconButton
+              icon={backIcon}
+              label="返回书架"
+              color={p().accent}
+              surface={glassSurface(true, p())}
+              onPress={props.onBack}
+              testID="reader-back"
+            />
+          </If>
           <View
             class="flex-row items-center gap-2"
             style={{ pointerEvents: "box-none" }}

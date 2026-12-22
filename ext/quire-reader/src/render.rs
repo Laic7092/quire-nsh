@@ -2,6 +2,7 @@ use nsh_core::EllipsizeMode;
 use nsh_core::LineHeight;
 use nsh_base::{context_menu, menu_item, submenu, MenuButtonItem};
 use nsh_core::prelude::*;
+use nsh_core::AccessibilityActionDef;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -148,6 +149,7 @@ fn annotation_action_items(
 ) -> (Vec<MenuButtonItem>, Vec<AnyElement>) {
     let actions = [
         ("copy", "复制"),
+        ("share", "分享"),
         ("note", if has_note { "编辑笔记" } else { "添加笔记" }),
         ("delete", "删除"),
     ];
@@ -1502,7 +1504,7 @@ pub fn render_page_content(
             } else {
                 Some(highlights.color)
             };
-            let block_el = build_text_block(
+            let mut block_el = build_text_block(
                 style,
                 styles,
                 Some(nodes),
@@ -1541,6 +1543,39 @@ pub fn render_page_content(
                 }
             }
             let annotations = block_annotations(ranges);
+            if !annotations.is_empty() {
+                let mut actions: Vec<AccessibilityActionDef> = Vec::new();
+                let mut action_lookup: HashMap<String, (String, String)> = HashMap::new();
+                for (id, snippet, has_note) in &annotations {
+                    let prefix = if annotations.len() > 1 {
+                        format!("{}：", annotation_label(snippet))
+                    } else {
+                        String::new()
+                    };
+                    let entries = [
+                        ("copy", "复制"),
+                        ("share", "分享"),
+                        ("note", if *has_note { "编辑笔记" } else { "添加笔记" }),
+                        ("delete", "删除"),
+                    ];
+                    for (action, label) in entries {
+                        let name = format!("annotation:{}:{}", id, action);
+                        action_lookup.insert(name.clone(), (id.clone(), action.to_string()));
+                        actions.push(AccessibilityActionDef {
+                            name: name.into(),
+                            label: Some(format!("{}{}", prefix, label).into()),
+                        });
+                    }
+                }
+                let handler = handlers.clone();
+                block_el = block_el
+                    .accessibility_actions(actions)
+                    .on_accessibility_action(move |name: &str| {
+                        if let Some((id, action)) = action_lookup.get(name) {
+                            (handler.annotation_action)(id.clone(), action.clone());
+                        }
+                    });
+            }
             if annotations.is_empty() {
                 let mut el = block_el
                     .absolute()

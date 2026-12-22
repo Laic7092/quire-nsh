@@ -30,6 +30,7 @@ pub struct ScrollViewProps {
     pub palette_json: Prop<SharedString>,
     pub annotations_json: Prop<SharedString>,
     pub jump_json: Prop<SharedString>,
+    pub scroll_by_json: Prop<SharedString>,
     pub font_revision: Prop<u32>,
 }
 
@@ -51,6 +52,7 @@ pub enum ScrollViewEvent {
     },
     Highlight { chapter: u32 },
     Note { chapter: u32 },
+    Share { chapter: u32 },
     AnnotationAction { id: SharedString, action: SharedString },
 }
 
@@ -75,6 +77,7 @@ struct ScrollState {
     pending_anchor: Option<String>,
     pending_target: Option<Value>,
     last_jump: i64,
+    last_scroll_by: i64,
     scroll_y: f64,
     last_scroll_y: f64,
     viewport_h: f64,
@@ -128,6 +131,7 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         pending_anchor: None,
         pending_target: None,
         last_jump: 0,
+        last_scroll_by: 0,
         scroll_y: 0.0,
         last_scroll_y: 0.0,
         viewport_h: 0.0,
@@ -584,6 +588,45 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         });
     }
 
+    {
+        let props = props.clone();
+        let st = state.clone();
+        let rows = rows;
+        let render_lo = render_lo;
+        let render_hi = render_hi;
+        let rebuild = rebuild.clone();
+        let scroller = scroller;
+        effect(move || {
+            let value = json_or_null(&props.scroll_by_json.get());
+            let seq = value.get("seq").and_then(Value::as_i64).unwrap_or(0);
+            let delta = value.get("delta").and_then(Value::as_f64).unwrap_or(0.0);
+            if seq == 0 || delta == 0.0 {
+                return;
+            }
+            let mut s = st.borrow_mut();
+            if s.last_scroll_by == seq {
+                return;
+            }
+            s.last_scroll_by = seq;
+            let viewport = s.viewport_h.max(1.0);
+            let list = rows.get_untracked();
+            let total = list.last().map(|r| r.offset + r.height).unwrap_or(0.0);
+            let max_y = (total - viewport).max(0.0);
+            let target = (s.scroll_y + delta * viewport).clamp(0.0, max_y);
+            s.scroll_y = target;
+            s.scroll_target = Some(target);
+            s.scroll_seq = s.scroll_seq.wrapping_add(1);
+            let near_edge = (delta > 0.0 && target >= max_y - 0.5 && s.window_hi + 1 < s.chapter_count)
+                || (delta < 0.0 && target <= 0.5 && s.window_lo > 0);
+            drop(s);
+            update_render_window(render_lo, render_hi, target, viewport);
+            scroller.scroll_to(Point::new(px(0.0), px(target as f32)), false);
+            if near_edge {
+                rebuild();
+            }
+        });
+    }
+
     let on_scroll = {
         let st = state.clone();
         let scroller = scroller;
@@ -867,6 +910,7 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                                 .selection_menu({
                                     let cx1 = cx;
                                     let cx2 = cx;
+                                    let cx3 = cx;
                                     let chapter = row.chapter;
                                     vec![
                                         nsh_core::element::desktop::MenuItem::new("高亮")
@@ -876,6 +920,10 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                                         nsh_core::element::desktop::MenuItem::new("笔记")
                                             .on_select(move || {
                                                 cx2.emit(ScrollViewEvent::Note { chapter });
+                                            }),
+                                        nsh_core::element::desktop::MenuItem::new("分享")
+                                            .on_select(move || {
+                                                cx3.emit(ScrollViewEvent::Share { chapter });
                                             }),
                                     ]
                                 });

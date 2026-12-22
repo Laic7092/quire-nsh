@@ -70,6 +70,7 @@
     },
     "clipboard": true,
     "picker": true,
+    "share": true,
     "statusBar": true,
     "openUrl": {
       "schemes": [
@@ -105,6 +106,12 @@
     },
     "quire-epub": {
       "path": "ext/quire-epub"
+    },
+    "nsh-extra": {
+      "version": "^0.10.1",
+      "features": [
+        "share"
+      ]
     }
   }
 }

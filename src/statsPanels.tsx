@@ -28,6 +28,7 @@ import {
 import type { BookMeta } from "./types";
 import { Card } from "./ui/Card";
 import { EmptyState } from "./ui/EmptyState";
+import { ICON_SIZE, RADIUS_PX, STATS } from "./ui/tokens";
 
 export const CHART_MOTION = {
   appear: { duration: 650, easing: Easing.out(Easing.cubic) },
@@ -62,16 +63,26 @@ const ACHIEVEMENT_ICONS: Record<string, ImageAsset> = {
 export function ChartEmpty(props: { icon: ImageAsset; title: string; note?: string }) {
   return (
     <EmptyState
-      style={{ height: 150, gap: 8 }}
+      class="gap-2"
+      style={{ height: STATS.chart.emptyHeight }}
       icon={
         <View
           class="items-center justify-center"
-          style={{ width: 42, height: 42, borderRadius: 14, backgroundColor: token("muted") }}
+          style={{
+            width: STATS.size.iconBadge,
+            height: STATS.size.iconBadge,
+            borderRadius: STATS.radius.option,
+            backgroundColor: token("muted"),
+          }}
         >
           <Image
             src={props.icon}
             accessibilityElementsHidden
-            style={{ width: 20, height: 20, tintColor: token("muted-foreground") }}
+            style={{
+              width: ICON_SIZE.md,
+              height: ICON_SIZE.md,
+              tintColor: token("muted-foreground"),
+            }}
             fadeDuration={0}
           />
         </View>
@@ -84,8 +95,8 @@ export function ChartEmpty(props: { icon: ImageAsset; title: string; note?: stri
 
 export function CardHeader(props: { title: string; note?: string; children?: JSX.Element }) {
   return (
-    <View class="flex-row items-center" style={{ gap: 8 }}>
-      <View class="flex-1" style={{ gap: 2 }}>
+    <View class="flex-row items-center gap-2">
+      <View class="flex-1 gap-0.5">
         <Text class="text-base font-semibold text-foreground">{props.title}</Text>
         <If when={!!props.note}>
           <Text class="text-xs text-muted-foreground">{props.note}</Text>
@@ -100,14 +111,15 @@ export function ChartTooltip(props: { visible: Accessor<boolean>; text: Accessor
   return (
     <If when={props.visible()}>
       <View
+        class="px-2.5 py-1.5"
         style={{
           backgroundColor: token("foreground"),
-          borderRadius: 10,
-          paddingHorizontal: 10,
-          paddingVertical: 6,
+          borderRadius: RADIUS_PX.md,
         }}
       >
-        <Text style={{ color: token("background"), fontSize: 11 }}>{props.text()}</Text>
+        <Text style={{ color: token("background"), fontSize: STATS.text.caption }}>
+          {props.text()}
+        </Text>
       </View>
     </If>
   );
@@ -121,31 +133,52 @@ export function ReportCard(props: {
   onGoal: (minutes: number) => void;
 }) {
   return (
-    <Card style={{ overflow: "hidden", padding: 20, gap: 16 }}>
-      <View class="flex-row items-start" style={{ gap: 12 }}>
-        <View class="flex-1" style={{ gap: 5 }}>
-          <Text class="text-muted-foreground" style={{ fontSize: 11, letterSpacing: 1.1 }}>
+    <Card class="gap-4 overflow-hidden p-5">
+      <View class="flex-row items-start gap-3">
+        <View class="flex-1" style={{ gap: STATS.space.sm2 }}>
+          <Text
+            class="text-muted-foreground"
+            style={{
+              fontSize: STATS.text.caption,
+              letterSpacing: STATS.text.captionSpacing,
+            }}
+          >
             阅读报告 · {formatToday()}
           </Text>
-          <Text class="font-bold text-foreground" style={{ fontSize: 26, lineHeight: 32 }}>
+          <Text
+            class="font-bold text-foreground"
+            style={{ fontSize: STATS.text.hero, lineHeight: STATS.text.heroLine }}
+          >
             {props.greeting()}
           </Text>
         </View>
         <View
           class="items-center justify-center border border-border"
-          style={{ width: 46, height: 46, borderRadius: 15, backgroundColor: token("muted") }}
+          style={{
+            width: STATS.size.reportBadge,
+            height: STATS.size.reportBadge,
+            borderRadius: STATS.radius.icon,
+            backgroundColor: token("muted"),
+          }}
         >
           <Image
             src={flameIcon}
             accessibilityElementsHidden
-            style={{ width: 24, height: 24, tintColor: token("primary") }}
+            style={{
+              width: STATS.size.icon,
+              height: STATS.size.icon,
+              tintColor: token("primary"),
+            }}
             fadeDuration={0}
           />
         </View>
       </View>
 
-      <View class="flex-row items-center" style={{ gap: 16 }}>
-        <View testID="stats-goal-chart" style={{ width: 104, height: 104 }}>
+      <View class="flex-row items-center gap-4">
+        <View
+          testID="stats-goal-chart"
+          style={{ width: STATS.chart.goalSize, height: STATS.chart.goalSize }}
+        >
           <Plot
             data={props.slices()}
             colorScale={{
@@ -158,7 +191,7 @@ export function ReportCard(props: {
             appearGeneration={props.stats().updatedAt + props.stats().goalMinutes}
             interactive={false}
             accessibilityLabel={`今日阅读目标 ${props.summary().goalPercent}%`}
-            style={{ width: 104, height: 104 }}
+            style={{ width: STATS.chart.goalSize, height: STATS.chart.goalSize }}
           >
             <Pie
               value="value"
@@ -169,37 +202,29 @@ export function ReportCard(props: {
               cornerRadius={7}
             />
           </Plot>
-          <View
-            class="items-center justify-center"
-            style={{
-              position: "absolute",
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              gap: 1,
-            }}
-          >
-            <Text class="font-bold text-foreground" style={{ fontSize: 22 }}>
+          <View class="absolute inset-0 items-center justify-center gap-px">
+            <Text class="font-bold text-foreground" style={{ fontSize: STATS.text.percent }}>
               {props.summary().goalPercent}%
             </Text>
-            <Text class="text-muted-foreground" style={{ fontSize: 10 }}>今日</Text>
+            <Text class="text-muted-foreground" style={{ fontSize: STATS.text.micro }}>
+              今日
+            </Text>
           </View>
         </View>
 
-        <View class="flex-1" style={{ gap: 8 }}>
-          <View style={{ gap: 2 }}>
+        <View class="flex-1 gap-2">
+          <View class="gap-0.5">
             <Text
               class="font-semibold text-foreground"
-              style={{ fontSize: 18, numberOfLines: 1 }}
+              style={{ fontSize: STATS.text.heading, numberOfLines: 1 }}
             >
               今日 {formatCompact(props.summary().todaySeconds)}
             </Text>
-            <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+            <Text class="text-muted-foreground" style={{ fontSize: STATS.text.small }}>
               目标 {props.stats().goalMinutes} 分钟 · 已读 {props.summary().totalDays} 天
             </Text>
           </View>
-          <View class="flex-row" style={{ gap: 6 }}>
+          <View class="flex-row" style={{ gap: STATS.space.md }}>
             <Each of={GOAL_OPTIONS} key={(minutes) => minutes}>
               {(minutes) => (
                 <View
@@ -207,11 +232,10 @@ export function ReportCard(props: {
                   role="button"
                   accessibilityLabel={`每日目标 ${minutes()} 分钟`}
                   onPress={() => props.onGoal(minutes())}
-                  class="items-center justify-center active:opacity-75"
+                  class="items-center justify-center px-2.5 active:opacity-75"
                   style={{
-                    paddingHorizontal: 10,
-                    height: 28,
-                    borderRadius: 14,
+                    height: STATS.size.goalOptionHeight,
+                    borderRadius: STATS.radius.option,
                     backgroundColor:
                       props.stats().goalMinutes === minutes()
                         ? token("primary")
@@ -224,7 +248,7 @@ export function ReportCard(props: {
                         props.stats().goalMinutes === minutes()
                           ? token("primary-foreground")
                           : token("muted-foreground"),
-                      fontSize: 12,
+                      fontSize: STATS.text.small,
                       fontWeight: "600",
                     }}
                   >
@@ -242,16 +266,25 @@ export function ReportCard(props: {
 
 function StatCard(props: { data: Accessor<StatCardState> }) {
   return (
-    <Card testID={`stat-card-${props.data().key}`} style={{ padding: 14, gap: 10 }}>
-      <View class="flex-row items-center" style={{ gap: 8 }}>
+    <Card testID={`stat-card-${props.data().key}`} class="gap-2.5 p-3.5">
+      <View class="flex-row items-center gap-2">
         <View
           class="items-center justify-center"
-          style={{ width: 30, height: 30, borderRadius: 10, backgroundColor: token("muted") }}
+          style={{
+            width: STATS.size.statIcon,
+            height: STATS.size.statIcon,
+            borderRadius: STATS.radius.badge,
+            backgroundColor: token("muted"),
+          }}
         >
           <Image
             src={STAT_ICONS[props.data().key] ?? statsIcon}
             accessibilityElementsHidden
-            style={{ width: 16, height: 16, tintColor: token("primary") }}
+            style={{
+              width: ICON_SIZE.sm,
+              height: ICON_SIZE.sm,
+              tintColor: token("primary"),
+            }}
             fadeDuration={0}
           />
         </View>
@@ -259,10 +292,14 @@ function StatCard(props: { data: Accessor<StatCardState> }) {
           {props.data().label}
         </Text>
       </View>
-      <View style={{ gap: 3 }}>
+      <View style={{ gap: STATS.space.xs }}>
         <Text
           class="font-bold text-foreground"
-          style={{ fontSize: 21, lineHeight: 26, numberOfLines: 1 }}
+          style={{
+            fontSize: STATS.text.metric,
+            lineHeight: STATS.text.metricLine,
+            numberOfLines: 1,
+          }}
         >
           {props.data().value}
         </Text>
@@ -283,7 +320,7 @@ export function StatCards(props: {
       style={{
         display: "grid",
         gridTemplateColumns: props.wide() ? "repeat(4, 1fr)" : "repeat(2, 1fr)",
-        gap: 12,
+        gap: STATS.space.xl2,
       }}
     >
       <Each of={props.cards()} key={(card) => card.key}>
@@ -295,17 +332,17 @@ export function StatCards(props: {
 
 export function HeatmapCard(props: { cells: Accessor<HeatCell[]> }) {
   return (
-    <Card style={{ padding: 16, gap: 12 }}>
+    <Card class="gap-3 p-4">
       <CardHeader title="阅读热力图" note="最近 12 周">
-        <View class="flex-row items-center" style={{ gap: 3 }}>
+        <View class="flex-row items-center" style={{ gap: STATS.space.xs }}>
           <Text class="text-xs text-muted-foreground">少</Text>
           <Each of={HEAT_LEVELS} key={(level) => level}>
             {(level) => (
               <View
                 style={{
-                  width: 9,
-                  height: 9,
-                  borderRadius: 3,
+                  width: STATS.size.heatDot,
+                  height: STATS.size.heatDot,
+                  borderRadius: STATS.radius.tiny,
                   backgroundColor: token("primary"),
                   opacity: level(),
                 }}
@@ -323,7 +360,7 @@ export function HeatmapCard(props: { cells: Accessor<HeatCell[]> }) {
           maxWidth: 440,
           alignSelf: "center",
           gridTemplateColumns: "repeat(12, 1fr)",
-          gap: 4,
+          gap: STATS.space.sm,
         }}
       >
         <Each of={props.cells()} key={(cell) => cell.key}>
@@ -332,7 +369,7 @@ export function HeatmapCard(props: { cells: Accessor<HeatCell[]> }) {
               accessibilityLabel={`${cell().key} ${formatCompact(cell().seconds)}`}
               style={{
                 aspectRatio: 1,
-                borderRadius: 4,
+                borderRadius: STATS.radius.small,
                 backgroundColor: token("primary"),
                 opacity: HEAT_LEVELS[cell().level],
               }}
@@ -350,7 +387,7 @@ export function AchievementsCard(props: {
 }) {
   const unlockedCount = () => props.achievements().filter((item) => item.unlocked).length;
   return (
-    <Card style={{ padding: 16, gap: 12 }}>
+    <Card class="gap-3 p-4">
       <CardHeader
         title="成就徽章"
         note={`已解锁 ${unlockedCount()} / ${props.achievements().length}`}
@@ -359,20 +396,17 @@ export function AchievementsCard(props: {
         style={{
           display: "grid",
           gridTemplateColumns: props.wide() ? "repeat(6, 1fr)" : "repeat(3, 1fr)",
-          gap: 10,
+          gap: STATS.space.xl,
         }}
       >
         <Each of={props.achievements()} key={(item) => item.id}>
           {(item) => (
             <View
-              class="items-center"
+              class="items-center border px-1 py-2"
               style={{
-                gap: 6,
-                paddingVertical: 8,
-                paddingHorizontal: 4,
-                borderRadius: 14,
+                gap: STATS.space.md,
+                borderRadius: STATS.radius.option,
                 backgroundColor: token("muted"),
-                borderWidth: 1,
                 borderColor: item().unlocked ? token("primary") : token("border"),
                 opacity: item().unlocked ? 1 : 0.55,
               }}
@@ -380,9 +414,9 @@ export function AchievementsCard(props: {
               <View
                 class="items-center justify-center"
                 style={{
-                  width: 38,
-                  height: 38,
-                  borderRadius: 19,
+                  width: STATS.size.achievementIcon,
+                  height: STATS.size.achievementIcon,
+                  borderRadius: STATS.radius.circle,
                   backgroundColor: item().unlocked ? token("primary") : token("border"),
                 }}
               >
@@ -390,8 +424,8 @@ export function AchievementsCard(props: {
                   src={ACHIEVEMENT_ICONS[item().id] ?? pagesIcon}
                   accessibilityElementsHidden
                   style={{
-                    width: 19,
-                    height: 19,
+                    width: STATS.size.achievementGlyph,
+                    height: STATS.size.achievementGlyph,
                     tintColor: item().unlocked
                       ? token("primary-foreground")
                       : token("muted-foreground"),
@@ -400,14 +434,14 @@ export function AchievementsCard(props: {
                 />
               </View>
               <Text
-                class="text-xs font-medium text-foreground"
-                style={{ textAlign: "center", numberOfLines: 1 }}
+                class="text-center text-xs font-medium text-foreground"
+                style={{ numberOfLines: 1 }}
               >
                 {item().label}
               </Text>
               <Text
-                class="text-xs text-muted-foreground"
-                style={{ textAlign: "center", numberOfLines: 1, fontSize: 10 }}
+                class="text-center text-xs text-muted-foreground"
+                style={{ numberOfLines: 1, fontSize: STATS.text.micro }}
               >
                 {item().hint}
               </Text>
@@ -425,7 +459,7 @@ export function RankingCard(props: {
   onOpen: (book: BookMeta) => void;
 }) {
   return (
-    <Card style={{ padding: 16, gap: 12 }}>
+    <Card class="gap-3 p-4">
       <CardHeader title="阅读排行" />
       <If
         when={props.entries().length > 0}
@@ -436,7 +470,7 @@ export function RankingCard(props: {
           />
         }
       >
-        <View testID="stats-books" style={{ gap: 4 }}>
+        <View testID="stats-books" class="gap-1">
           <Each of={props.entries()} key={(entry) => entry.book.id}>
             {(entry, index) => (
               <View
@@ -444,10 +478,8 @@ export function RankingCard(props: {
                 role="button"
                 accessibilityLabel={`打开《${entry().book.title}》`}
                 onPress={() => props.onOpen(entry().book)}
-                class="flex-row items-center active:opacity-70"
+                class="flex-row items-center gap-3 py-2 active:opacity-70"
                 style={{
-                  gap: 12,
-                  paddingVertical: 8,
                   borderTopWidth: index() === 0 ? 0 : 1,
                   borderColor: token("border"),
                 }}
@@ -455,9 +487,9 @@ export function RankingCard(props: {
                 <View
                   class="items-center justify-center overflow-hidden"
                   style={{
-                    width: 38,
-                    height: 52,
-                    borderRadius: 9,
+                    width: STATS.size.rankCoverWidth,
+                    height: STATS.size.rankCoverHeight,
+                    borderRadius: STATS.radius.cover,
                     backgroundColor: token("muted"),
                   }}
                 >
@@ -473,13 +505,17 @@ export function RankingCard(props: {
                       <Image
                         src={src()}
                         fadeDuration={0}
-                        style={{ width: 38, height: 52, objectFit: "cover" }}
+                        style={{
+                          width: STATS.size.rankCoverWidth,
+                          height: STATS.size.rankCoverHeight,
+                          objectFit: "cover",
+                        }}
                       />
                     )}
                   </If>
                 </View>
-                <View class="flex-1" style={{ gap: 5 }}>
-                  <View class="flex-row items-center" style={{ gap: 8 }}>
+                <View class="flex-1" style={{ gap: STATS.space.sm2 }}>
+                  <View class="flex-row items-center gap-2">
                     <Text
                       class="flex-1 text-sm font-medium text-foreground"
                       style={{ numberOfLines: 1 }}
@@ -494,19 +530,19 @@ export function RankingCard(props: {
                   </View>
                   <Progress
                     value={entry().book.percent}
-                    style={{ height: 4 }}
+                    style={{ height: STATS.size.progress }}
                     trackStyle={{
-                      height: 4,
-                      borderRadius: 2,
+                      height: STATS.size.progress,
+                      borderRadius: STATS.radius.dot,
                       backgroundColor: token("muted"),
                     }}
                     indicatorStyle={{
-                      height: 4,
-                      borderRadius: 2,
+                      height: STATS.size.progress,
+                      borderRadius: STATS.radius.dot,
                       backgroundColor: token("primary"),
                     }}
                   />
-                  <View class="flex-row items-center" style={{ gap: 8 }}>
+                  <View class="flex-row items-center gap-2">
                     <Text
                       class="flex-1 text-xs text-muted-foreground"
                       style={{ numberOfLines: 1 }}

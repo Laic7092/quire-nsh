@@ -4,6 +4,7 @@ import {
   effect,
   Image,
   Keyboard,
+  keymap,
   List,
   safeAreaInsets,
   signal,
@@ -12,6 +13,7 @@ import {
   View,
   type Accessor,
   type HeaderItem,
+  type InputRef,
 } from "nsh";
 import { Input, MenuButton, type MenuButtonItem } from "nsh/base";
 import type { MenuItem as SystemMenuItem } from "nsh/desktop";
@@ -35,6 +37,7 @@ import { hapticImpact, hapticSelection } from "../ui/haptics";
 import { IconButton } from "../ui/IconButton";
 import { LoadingBar } from "../ui/Loading";
 import { Page } from "../ui/Page";
+import { isMobile } from "../ui/surface";
 import { ICON_SIZE, KEYBOARD_INSET, touchHitSlop, touchRowClass, touchTargetSize } from "../ui/tokens";
 import type { BookMeta } from "../types";
 import { SearchHitCard } from "./cards";
@@ -71,6 +74,7 @@ export function SearchPage(props: SearchPageProps) {
   const hits = signal<SourceSearchHit[]>([]);
   const searchNote = signal("");
   let cancelled = false;
+  let searchInput: InputRef | undefined;
 
   const rankedHits = computed(() => rankSearchHits(hits(), searchedQuery()));
   const filtersActive = computed(
@@ -112,6 +116,8 @@ export function SearchPage(props: SearchPageProps) {
     }
     return list;
   });
+
+  effect(() => keymap.bind("mod+f", () => searchInput?.focus()));
 
   effect(() => {
     cancelled = false;
@@ -398,6 +404,10 @@ export function SearchPage(props: SearchPageProps) {
                 />
               </View>
               <Input
+                ref={(ref) => {
+                  searchInput = ref;
+                }}
+                autoFocus={!isMobile()}
                 testID="discover-search-input"
                 accessibilityLabel="搜索书名或作者"
                 value={query()}

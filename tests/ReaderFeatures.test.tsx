@@ -584,6 +584,79 @@ test("renders cross-block highlights and opens annotation actions", async () => 
   expect(app.spanStyle("id:chapter-row-0 >> text:海上来。").backgroundColor).toBeFalsy();
 });
 
+test("scroll mode scrolls with the keyboard", async () => {
+  const html = Array.from({ length: 80 }, (_, index) => `<p>段落${index} 内容测试。</p>`).join("");
+  const chapters = [{ title: "长章", html }];
+  const storage = {
+    "quire.index": JSON.stringify([
+      {
+        id: "scroll1",
+        title: "滚动之书",
+        author: "某人",
+        format: "txt",
+        chapters: 1,
+        addedAt: 1,
+        openedAt: 2,
+        percent: 0,
+      },
+    ]),
+    ...bookStorage("scroll1", {
+      title: "滚动之书",
+      author: "某人",
+      format: "txt",
+      chapters,
+      toc: [{ title: "长章", chapter: 0 }],
+    }),
+    "quire.settings": JSON.stringify({
+      fontSize: 18,
+      lineHeight: 1.7,
+      pageMargin: 20,
+      paragraphSpacing: 0,
+      theme: "light",
+      mode: "scroll",
+    }),
+  };
+  const app = await openReader(storage, "滚动之书");
+  const before = app.layout("id:chapter-row-0")!.y;
+  await app.keyboard.press("pagedown");
+  await app.wait(250);
+  const after = app.layout("id:chapter-row-0")!.y;
+  expect(after).toBeLessThan(before);
+  await app.keyboard.press("pageup");
+  await app.wait(250);
+  expect(app.layout("id:chapter-row-0")!.y).toBeGreaterThan(after);
+});
+
+test("shares annotation text through the system share sheet", async () => {
+  const annotations: BookAnnotation[] = [
+    {
+      id: "h3",
+      kind: "highlight",
+      chapter: 0,
+      fraction: 0.1,
+      text: "风从海上来",
+      createdAt: 10,
+    },
+  ];
+  const app = await openReader(
+    seedStorage({ "quire.annotations.seed1": JSON.stringify(annotations) }),
+  );
+  await app.fake("nsh-extra/share", "answer", [{ action: "shared", target: "mail" }]);
+  await app.waitUntil(
+    () => !!app.spanStyle("id:chapter-row-0 >> text:风从海上来").backgroundColor,
+  );
+  await app.longPress("text:风从海上来。");
+  await app.waitFor("id:annotation-menu-share");
+  await app.press("id:annotation-menu-share");
+  const shares = (await app.fake("nsh-extra/share", "shares")) as {
+    title?: string | null;
+    text?: string | null;
+  }[];
+  expect(shares).toHaveLength(1);
+  expect(shares[0].title).toBe("风之书");
+  expect(shares[0].text).toContain("风从海上来");
+});
+
 test("defaults to auto theme and follows the system color scheme", async () => {
   const storage = seedStorage();
   delete storage["quire.settings"];

@@ -24,6 +24,9 @@ export function Page(props: {
   testID?: string;
   largeTitle?: boolean;
   headerVisible?: boolean;
+  headerTransparent?: boolean;
+  headerTitle?: JSX.Element;
+  headerBackTitle?: string;
   animation?: ScreenAnimation;
   iosHeaderItems?: HeaderItem[];
   iosHeaderLeftItems?: HeaderItem[];
@@ -99,6 +102,9 @@ export function Page(props: {
       testID={props.testID}
       headerLargeTitle={(props.largeTitle ?? true) && (props.headerVisible ?? true)}
       headerVisible={props.headerVisible ?? true}
+      headerTransparent={props.headerTransparent}
+      headerTitle={props.headerTitle}
+      headerBackTitle={props.headerBackTitle}
       headerShadowVisible={false}
       animation={props.animation}
       ios={iosHost()}

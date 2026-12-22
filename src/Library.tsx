@@ -1,4 +1,4 @@
-import { computed, createAnimatedValue, effect, Image, List, safeArea, signal, Text, token, untracked, View, windowSize, type Accessor } from "nsh";
+import { computed, createAnimatedValue, effect, Image, List, safeArea, signal, Text, token, untracked, View, windowSize, type Accessor, type ViewRef } from "nsh";
 import { ContextMenu, Menu, MenuButton, MenuItem, MenuSeparator, type MenuButtonItem } from "nsh/base";
 import checkIcon from "./icons/check.svg";
 import cloudIcon from "./icons/cloud.svg";
@@ -17,6 +17,7 @@ import { IconButton } from "./ui/IconButton";
 import { LargeTitleHeader, largeTitleHeaderHeight } from "./ui/LargeTitleHeader";
 import { Page } from "./ui/Page";
 import { isMobile } from "./ui/surface";
+import { shareContent } from "./ui/share";
 import { TextButton } from "./ui/TextButton";
 import { ICON_SIZE, touchRowClass, touchTargetSize } from "./ui/tokens";
 
@@ -79,6 +80,7 @@ function menuItems(book: BookMeta) {
         ? [{ id: "release", label: "释放本机内容" }]
         : []),
     { id: "edit", label: "编辑图书信息" },
+    { id: "share", label: "分享书籍" },
     { id: "delete", label: "删除", icon: "trash", destructive: true },
   ];
 }
@@ -87,6 +89,13 @@ function handleMenuSelect(id: string, book: BookMeta, props: ShelfActions) {
   if (id === "backup") props.onBackup(book);
   else if (id === "release") props.onRelease(book);
   else if (id === "edit") props.onEdit(book);
+  else if (id === "share") {
+    const author = book.author.trim();
+    void shareContent({
+      title: book.title,
+      text: author ? `${book.title} - ${author}` : book.title,
+    });
+  }
   else if (id === "delete") props.onDelete(book);
 }
 
@@ -209,6 +218,7 @@ function DisplayMenu(props: {
   selecting: Accessor<boolean>;
   onToggleSelect: () => void;
   onSync: () => void;
+  triggerRef?: (ref: ViewRef) => void;
 }) {
   const choose = (patch: Partial<ShelfView>) => props.onChange({ ...props.view(), ...patch });
   const select = (id: string) => {
@@ -227,6 +237,7 @@ function DisplayMenu(props: {
   if (isMobile()) {
     return (
       <MenuButton
+        ref={props.triggerRef}
         testID="shelf-display"
         items={displayMenuItems(props.view(), props.selecting())}
         accessibilityLabel="显示与排序"
@@ -248,6 +259,7 @@ function DisplayMenu(props: {
     <Menu
       trigger={
         <IconButton
+          ref={props.triggerRef}
           testID="shelf-display"
           icon={moreIcon}
           label="显示与排序"
@@ -372,6 +384,13 @@ function BookTile(props: BookCellProps) {
               accessibilityState={
                 props.selecting() ? { checked: props.selected() } : undefined
               }
+              accessibilityActions={menuItems(props.book()).map((item) => ({
+                name: item.id,
+                label: item.label,
+              }))}
+              onAccessibilityAction={(event) =>
+                handleMenuSelect(event.actionName, props.book(), props)
+              }
               onPress={press}
               class="items-center justify-center active:opacity-75"
               style={{ position: "relative" }}
@@ -439,6 +458,13 @@ function BookRow(props: BookCellProps) {
           accessibilityState={
             props.selecting() ? { checked: props.selected() } : undefined
           }
+          accessibilityActions={menuItems(props.book()).map((item) => ({
+            name: item.id,
+            label: item.label,
+          }))}
+          onAccessibilityAction={(event) =>
+            handleMenuSelect(event.actionName, props.book(), props)
+          }
           onPress={press}
           class="w-full flex-row items-center active:opacity-75"
           style={{
@@ -499,6 +525,8 @@ export function Library(props: LibraryProps) {
   const selectedIds = signal<Set<string>>(new Set());
   const scroll = createAnimatedValue(0);
   const headerHeight = signal(largeTitleHeaderHeight());
+  let displayButton: ViewRef | undefined;
+  let wasSelecting = false;
 
   function coverKey(book: BookMeta): string {
     return book.online?.coverUrl || book.cover?.key || "";
@@ -586,6 +614,14 @@ export function Library(props: LibraryProps) {
     if (Math.abs(headerHeight() - height) > 0.5) headerHeight.set(height);
   }
 
+  effect(() => {
+    const current = selecting();
+    if (wasSelecting && !current) {
+      queueMicrotask(() => displayButton?.focus());
+    }
+    wasSelecting = current;
+  });
+
   function toggleSelecting() {
     const next = !selecting();
     selecting.set(next);
@@ -648,6 +684,9 @@ export function Library(props: LibraryProps) {
           selecting={selecting}
           onToggleSelect={toggleSelecting}
           onSync={props.onSync}
+          triggerRef={(ref) => {
+            displayButton = ref;
+          }}
         />
         <IconButton testID="import" icon={plusIcon} label="导入书籍" onPress={props.onImport} />
       </If>

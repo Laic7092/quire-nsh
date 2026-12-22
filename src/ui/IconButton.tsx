@@ -1,4 +1,4 @@
-import { Image, token, type ColorValue, type ImageAsset, type ViewStyle } from "nsh";
+import { Image, token, type ColorValue, type ImageAsset, type ViewRef, type ViewStyle } from "nsh";
 import { Button } from "nsh/base";
 import { glassSurface, isApple } from "./surface";
 import { CONTROL_SIZE, touchHitSlop } from "./tokens";
@@ -15,6 +15,7 @@ export function IconButton(props: {
   color?: ColorValue;
   surface?: ViewStyle;
   hitSlop?: number;
+  ref?: ViewRef | ((ref: ViewRef) => void);
 }) {
   const size = props.size ?? CONTROL_SIZE.icon;
   const iconSize = props.iconSize ?? (size < 36 ? 16 : size < 44 ? 18 : 22);
@@ -39,6 +40,7 @@ export function IconButton(props: {
         : token("foreground"));
   return (
     <Button
+      ref={props.ref}
       testID={props.testID}
       accessibilityLabel={props.label}
       disabled={props.disabled ?? false}
