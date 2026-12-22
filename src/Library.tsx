@@ -711,7 +711,7 @@ export function Library(props: LibraryProps) {
           }
           separator={
             props.view().layout === "list" ? (
-              <View testID="shelf-separator" class="ml-20 h-px bg-border" />
+              <View testID="shelf-separator" class="mx-5 h-px bg-border" />
             ) : undefined
           }
           footer={

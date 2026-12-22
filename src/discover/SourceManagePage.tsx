@@ -7,9 +7,10 @@ import {
   token,
   View,
   type Accessor,
+  type HeaderItem,
   type JSX,
 } from "nsh";
-import { Button, Input, Menu, MenuItem, Tab, Tabs, type MenuButtonItem } from "nsh/base";
+import { Button, Input, Menu, MenuButton, MenuItem, Tab, Tabs, type MenuButtonItem } from "nsh/base";
 import boltIcon from "../icons/bolt.svg";
 import checkIcon from "../icons/check.svg";
 import closeIcon from "../icons/close.svg";
@@ -42,6 +43,7 @@ import { CheckMark } from "../ui/CheckMark";
 import { IconButton } from "../ui/IconButton";
 import { Page } from "../ui/Page";
 import { Sheet } from "../ui/Sheet";
+import { isMobile } from "../ui/surface";
 import { showToast } from "../ui/toast";
 import { SourceSessionDialog } from "./SourceSessionDialog";
 
@@ -52,6 +54,18 @@ function ActionMenu(props: {
   class?: string;
   children: JSX.Element;
 }) {
+  if (isMobile()) {
+    return (
+      <MenuButton
+        testID={props.testID}
+        items={props.items}
+        onSelect={(event) => props.onSelect(event.id)}
+        class={props.class ?? "flex-1 flex-row items-center active:bg-muted"}
+      >
+        {props.children}
+      </MenuButton>
+    );
+  }
   return (
     <Menu
       trigger={
@@ -854,6 +868,41 @@ export function SourceManagePage(props: { onBack: () => void }) {
 
   const active = () => (tab() === "book" ? book : rss);
 
+  const iosHeaderItems = (): HeaderItem[] => {
+    const manager = active();
+    const items: HeaderItem[] = [];
+    if (manager.selecting()) {
+      items.push({
+        key: `${manager.prefix}-select-all`,
+        symbol: manager.allSelected() ? "checkmark.circle.fill" : "circle",
+        label: manager.allSelected() ? "取消全选" : "全选",
+        onPress: () => manager.toggleAllSelected(),
+      });
+    }
+    items.push({
+      key: `${manager.prefix}-select-toggle`,
+      symbol: manager.selecting() ? "checkmark" : "checkmark.circle",
+      label: manager.selecting() ? "完成选择" : "选择",
+      onPress: () => manager.toggleSelecting(),
+    });
+    if (!manager.selecting()) {
+      items.push({
+        key: `${manager.prefix}-groups`,
+        symbol: "folder",
+        label: "管理分组",
+        onPress: () => manager.groupsOpen.set(true),
+      });
+      items.push({
+        key: `${manager.prefix}-test-all`,
+        symbol: "bolt",
+        label: manager.testing() ? "正在测试书源" : "测试全部",
+        disabled: manager.testing() || manager.sources().length === 0,
+        onPress: () => void manager.testSources(manager.sources()),
+      });
+    }
+    return items;
+  };
+
   const headerActions = (
     <View class="flex-row items-center gap-1">
       <If when={active().selecting()}>
@@ -893,6 +942,7 @@ export function SourceManagePage(props: { onBack: () => void }) {
         title="管理书源"
         largeTitle={false}
         testID="source-manage-page"
+        iosHeaderItems={iosHeaderItems()}
         actions={headerActions}
         desktopBack={{ label: "返回发现", testID: "source-manage-back", onPress: props.onBack }}
         style={{ flex: 1 }}

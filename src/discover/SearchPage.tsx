@@ -460,7 +460,7 @@ export function SearchPage(props: SearchPageProps) {
           refreshing={refreshing()}
           onRefresh={() => void refreshSearch()}
           contentStyle={{ paddingBottom: insets().bottom + 32 }}
-          separator={<View class="ml-20 h-px bg-border" />}
+          separator={<View class="mx-4 h-px bg-border" />}
           header={
             <ListNote
               testID="discover-search-note"

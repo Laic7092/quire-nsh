@@ -7,11 +7,12 @@ import { ToastHost } from "./src/ui/toast";
 import { Page } from "./src/ui/Page";
 import { DiscoverPage } from "./src/DiscoverPage";
 import { BookDetailPage } from "./src/discover/BookDetailPage";
+import { ChapterPreviewPage } from "./src/discover/ChapterPreviewPage";
 import { RssPage } from "./src/discover/RssPage";
 import { SourceManagePage } from "./src/discover/SourceManagePage";
 import { SearchPage } from "./src/discover/SearchPage";
 import { SourceBrowserHost } from "./src/discover/SourceBrowserHost";
-import type { SourceSearchHit } from "./src/legado/types";
+import type { EngineBook, EngineChapter, SourceSearchHit } from "./src/legado/types";
 import { pickImportBatch, readDroppedItems, readOpenedPaths } from "./src/importing";
 import { Library } from "./src/Library";
 import { BookEditSheet } from "./src/BookEditSheet";
@@ -84,6 +85,13 @@ type Route =
   | { name: "discover-search" }
   | { name: "discover-rss" }
   | { name: "book-detail"; hit: SourceSearchHit }
+  | {
+      name: "chapter-preview";
+      sourceId: string;
+      book: EngineBook;
+      chapter: EngineChapter;
+      index: number;
+    }
   | { name: "source-manage" }
   | { name: "stats" };
 
@@ -740,6 +748,20 @@ function App() {
                         hit={route.hit}
                         books={books}
                         onAdded={handleOnlineBookAdded}
+                        onBack={() => discoverNav.pop()}
+                        onPreviewChapter={(input) =>
+                          discoverNav.push({ name: "chapter-preview", ...input })
+                        }
+                      />
+                    );
+                  }
+                  if (route.name === "chapter-preview") {
+                    return (
+                      <ChapterPreviewPage
+                        sourceId={route.sourceId}
+                        book={route.book}
+                        chapter={route.chapter}
+                        index={route.index}
                         onBack={() => discoverNav.pop()}
                       />
                     );

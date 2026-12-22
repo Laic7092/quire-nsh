@@ -23,7 +23,13 @@ import { findDuplicateBook } from "../dedupe";
 import { downloadSourceFile } from "../legado/engine";
 import { fetchSourceDetail } from "../legado/search";
 import { loadSources } from "../legado/sources";
-import type { SourceDetail, SourceDownloadOption, SourceSearchHit } from "../legado/types";
+import type {
+  EngineBook,
+  EngineChapter,
+  SourceDetail,
+  SourceDownloadOption,
+  SourceSearchHit,
+} from "../legado/types";
 import { DuplicateBookError, importBook, saveOnlineBook } from "../store";
 import { COVER_SHADOW, messageOf } from "../theme";
 import { htmlSummary } from "../text";
@@ -46,12 +52,20 @@ export function BookDetailPage(props: {
   books: Accessor<BookMeta[]>;
   onAdded: (book: BookMeta) => void;
   onBack: () => void;
+  onPreviewChapter: (input: {
+    sourceId: string;
+    book: EngineBook;
+    chapter: EngineChapter;
+    index: number;
+  }) => void;
 }) {
   const detail = signal<SourceDetail | null>(null);
   const busy = signal(true);
   const error = signal("");
   const actionNote = signal("");
   const added = signal(false);
+  const introExpanded = signal(false);
+  const introOverflow = signal(false);
   const failedCover = signal<string | null>(null);
   const insets = safeAreaInsets();
   const web = signal<WebPage | null>(null);
@@ -213,6 +227,46 @@ export function BookDetailPage(props: {
     return !!info && info.sourceType === 3 && info.chapters.length === 0;
   };
 
+  const introText = () =>
+    htmlSummary(detail()?.book.intro || props.hit.intro || "") || "没有简介";
+
+  const metaLine = () => {
+    const book = detail()?.book;
+    const parts = [props.hit.sourceName];
+    const kind = typeof book?.kind === "string" ? book.kind : props.hit.kind;
+    const wordCount = typeof book?.wordCount === "string" ? book.wordCount : props.hit.wordCount;
+    if (kind?.trim()) parts.push(kind.trim());
+    if (wordCount?.trim()) parts.push(wordCount.trim());
+    return parts.filter(Boolean).join(" · ");
+  };
+
+  const latestChapter = () => {
+    const book = detail()?.book;
+    const value = typeof book?.lastChapter === "string" ? book.lastChapter : props.hit.lastChapter;
+    return typeof value === "string" ? value.trim() : "";
+  };
+
+  const latestChapterIndex = () => {
+    const title = latestChapter();
+    const chapters = detail()?.chapters ?? [];
+    if (!title || chapters.length === 0) return -1;
+    const exact = chapters.findIndex((chapter) => chapter.title.trim() === title);
+    return exact >= 0 ? exact : chapters.length - 1;
+  };
+
+  function previewChapter(index: number) {
+    const info = detail();
+    const chapter = info?.chapters[index];
+    if (!info || !chapter) return;
+    hapticImpact();
+    props.onPreviewChapter({
+      sourceId: props.hit.sourceId,
+      book: info.book,
+      chapter,
+      index,
+    });
+  }
+
   const summaryLine = () => {
     const info = detail();
     if (!info) return "";
@@ -258,18 +312,16 @@ export function BookDetailPage(props: {
           </If>
           <If when={detail()}>
             <View class="gap-3">
-              <View
-                class="flex-row gap-3 rounded-xl border border-border bg-card p-3"
-              >
+              <View class="flex-row gap-3 rounded-xl border border-border bg-card p-3">
                 <If
                   when={coverSrc()}
                   else={
                     <BookCover
                       title={detail()?.book.name || props.hit.name || "书"}
-                      width={68}
-                      height={92}
-                      titleSize={10}
-                      pad={6}
+                      width={56}
+                      height={78}
+                      titleSize={9}
+                      pad={5}
                     />
                   }
                 >
@@ -277,9 +329,9 @@ export function BookDetailPage(props: {
                     <View
                       class="overflow-hidden"
                       style={{
-                        width: 68,
-                        height: 92,
-                        borderRadius: 8,
+                        width: 56,
+                        height: 78,
+                        borderRadius: 6,
                         backgroundColor: "transparent",
                         boxShadow: COVER_SHADOW,
                       }}
@@ -290,8 +342,8 @@ export function BookDetailPage(props: {
                         fadeDuration={0}
                         onError={() => failedCover.set(src())}
                         style={{
-                          width: 68,
-                          height: 92,
+                          width: 56,
+                          height: 78,
                           backgroundColor: "transparent",
                           objectFit: "cover",
                         }}
@@ -299,20 +351,74 @@ export function BookDetailPage(props: {
                     </View>
                   )}
                 </If>
-                <View class="flex-1 gap-1.5">
-                  <Text class="text-base font-medium text-foreground" style={{ numberOfLines: 2 }}>
-                    {detail()?.book.name || props.hit.name || "未命名"}
-                  </Text>
-                  <Text class="text-sm text-muted-foreground">
+                <View class="flex-1 justify-center gap-1.5">
+                  <Text class="text-sm font-medium text-foreground">
                     {detail()?.book.author || props.hit.author || "佚名"}
                   </Text>
-                  <Text class="text-xs text-muted-foreground">
+                  <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+                    {metaLine()}
+                  </Text>
+                  <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
                     {summaryLine()}
                   </Text>
-                  <Text class="text-xs leading-5 text-muted-foreground" style={{ numberOfLines: 2 }}>
-                    {htmlSummary(detail()?.book.intro || props.hit.intro || "") || "没有简介"}
+                  <If when={latestChapter().length > 0}>
+                    <Text
+                      testID="book-detail-latest"
+                      role="link"
+                      class="text-xs"
+                      style={{
+                        numberOfLines: 1,
+                        color: token("primary"),
+                        textDecorationLine: "underline",
+                      }}
+                      onPress={() => {
+                        const index = latestChapterIndex();
+                        if (index >= 0) previewChapter(index);
+                      }}
+                    >
+                      {`最新章节：${latestChapter()}`}
+                    </Text>
+                  </If>
+                </View>
+              </View>
+              <View class="gap-1 px-1">
+                <View style={{ position: "relative" }}>
+                  <Text
+                    testID="book-detail-intro"
+                    class="text-sm leading-6 text-muted-foreground"
+                    style={{ numberOfLines: introExpanded() ? undefined : 2 }}
+                  >
+                    {introText()}
+                  </Text>
+                  <Text
+                    accessibilityElementsHidden
+                    class="text-sm leading-6"
+                    style={{
+                      position: "absolute",
+                      left: 0,
+                      right: 0,
+                      opacity: 0,
+                      pointerEvents: "none",
+                    }}
+                    onTextLayout={(event) => {
+                      const overflow = event.lines.length > 2;
+                      if (introOverflow() !== overflow) introOverflow.set(overflow);
+                    }}
+                  >
+                    {introText()}
                   </Text>
                 </View>
+                <If when={introOverflow()}>
+                  <Text
+                    testID="book-detail-intro-toggle"
+                    role="button"
+                    class="self-start text-xs font-medium"
+                    style={{ color: token("primary") }}
+                    onPress={() => introExpanded.set(!introExpanded())}
+                  >
+                    {introExpanded() ? "收起" : "展开"}
+                  </Text>
+                </If>
               </View>
               <If when={(detail()?.downloads.length ?? 0) > 0}>
                 <View class="gap-2 rounded-xl border border-border bg-card p-3">
@@ -355,7 +461,7 @@ export function BookDetailPage(props: {
             each={detail()?.chapters ?? []}
             keyExtractor={(chapter, index) => `${chapter.url}:${index}`}
             contentStyle={{ paddingBottom: insets().bottom + 104 }}
-            separator={<View class="ml-4 h-px bg-border" />}
+            separator={<View class="mx-4 h-px bg-border" />}
             empty={
               <Text testID="book-detail-no-chapters" class="p-4 text-sm text-muted-foreground">
                 没有解析到章节
@@ -370,6 +476,9 @@ export function BookDetailPage(props: {
                 trigger={
                   <View
                     testID={`book-detail-chapter-${index()}`}
+                    role="button"
+                    accessibilityLabel={`预览 ${chapter().title || "未命名章节"}`}
+                    onPress={() => previewChapter(index())}
                     class="flex-row items-center gap-2 px-4 py-2.5 active:bg-muted"
                   >
                     <Text class="w-8 text-xs text-muted-foreground">{index() + 1}</Text>

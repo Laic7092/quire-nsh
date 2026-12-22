@@ -44,8 +44,7 @@
     "infoPlist": {
       "ITSAppUsesNonExemptEncryption": false,
       "NSAppTransportSecurity": {
-        "NSAllowsArbitraryLoads": true,
-        "NSAllowsArbitraryLoadsInWebContent": true
+        "NSAllowsArbitraryLoads": true
       }
     },
     "launchScreen": {

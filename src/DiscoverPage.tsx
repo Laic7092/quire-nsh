@@ -392,7 +392,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
           onRefresh={() => void refreshExplore()}
           contentStyle={{ paddingBottom: insets().bottom + 32 }}
           onLoadMore={loadMoreExplore}
-          separator={<View class="ml-20 h-px bg-border" />}
+          separator={<View class="mx-4 h-px bg-border" />}
           header={
             <View class="gap-1.5">
               <View class="px-4 py-2">
