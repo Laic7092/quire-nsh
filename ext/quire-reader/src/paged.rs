@@ -48,7 +48,6 @@ pub enum PagedEvent {
     },
     Highlight { chapter: u32 },
     Note { chapter: u32 },
-    Share { chapter: u32 },
     AnnotationAction { id: SharedString, action: SharedString },
     Turn,
     Chrome,
@@ -854,9 +853,6 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                                     }),
                                     nsh_core::element::desktop::MenuItem::new("笔记").on_select(move || {
                                         cx.emit(PagedEvent::Note { chapter: entry.chapter });
-                                    }),
-                                    nsh_core::element::desktop::MenuItem::new("分享").on_select(move || {
-                                        cx.emit(PagedEvent::Share { chapter: entry.chapter });
                                     }),
                                 ]);
                             if active {

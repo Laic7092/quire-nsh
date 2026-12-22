@@ -627,36 +627,6 @@ test("scroll mode scrolls with the keyboard", async () => {
   expect(app.layout("id:chapter-row-0")!.y).toBeGreaterThan(after);
 });
 
-test("shares annotation text through the system share sheet", async () => {
-  const annotations: BookAnnotation[] = [
-    {
-      id: "h3",
-      kind: "highlight",
-      chapter: 0,
-      fraction: 0.1,
-      text: "风从海上来",
-      createdAt: 10,
-    },
-  ];
-  const app = await openReader(
-    seedStorage({ "quire.annotations.seed1": JSON.stringify(annotations) }),
-  );
-  await app.fake("nsh-extra/share", "answer", [{ action: "shared", target: "mail" }]);
-  await app.waitUntil(
-    () => !!app.spanStyle("id:chapter-row-0 >> text:风从海上来").backgroundColor,
-  );
-  await app.longPress("text:风从海上来。");
-  await app.waitFor("id:annotation-menu-share");
-  await app.press("id:annotation-menu-share");
-  const shares = (await app.fake("nsh-extra/share", "shares")) as {
-    title?: string | null;
-    text?: string | null;
-  }[];
-  expect(shares).toHaveLength(1);
-  expect(shares[0].title).toBe("风之书");
-  expect(shares[0].text).toContain("风从海上来");
-});
-
 test("defaults to auto theme and follows the system color scheme", async () => {
   const storage = seedStorage();
   delete storage["quire.settings"];

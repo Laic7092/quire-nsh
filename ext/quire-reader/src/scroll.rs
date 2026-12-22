@@ -52,7 +52,6 @@ pub enum ScrollViewEvent {
     },
     Highlight { chapter: u32 },
     Note { chapter: u32 },
-    Share { chapter: u32 },
     AnnotationAction { id: SharedString, action: SharedString },
 }
 
@@ -910,7 +909,6 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                                 .selection_menu({
                                     let cx1 = cx;
                                     let cx2 = cx;
-                                    let cx3 = cx;
                                     let chapter = row.chapter;
                                     vec![
                                         nsh_core::element::desktop::MenuItem::new("高亮")
@@ -920,10 +918,6 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                                         nsh_core::element::desktop::MenuItem::new("笔记")
                                             .on_select(move || {
                                                 cx2.emit(ScrollViewEvent::Note { chapter });
-                                            }),
-                                        nsh_core::element::desktop::MenuItem::new("分享")
-                                            .on_select(move || {
-                                                cx3.emit(ScrollViewEvent::Share { chapter });
                                             }),
                                     ]
                                 });

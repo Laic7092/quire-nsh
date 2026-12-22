@@ -17,7 +17,6 @@ import { IconButton } from "./ui/IconButton";
 import { LargeTitleHeader, largeTitleHeaderHeight } from "./ui/LargeTitleHeader";
 import { Page } from "./ui/Page";
 import { isMobile } from "./ui/surface";
-import { shareContent } from "./ui/share";
 import { TextButton } from "./ui/TextButton";
 import { ICON_SIZE, touchRowClass, touchTargetSize } from "./ui/tokens";
 
@@ -80,7 +79,6 @@ function menuItems(book: BookMeta) {
         ? [{ id: "release", label: "释放本机内容" }]
         : []),
     { id: "edit", label: "编辑图书信息" },
-    { id: "share", label: "分享书籍" },
     { id: "delete", label: "删除", icon: "trash", destructive: true },
   ];
 }
@@ -89,13 +87,6 @@ function handleMenuSelect(id: string, book: BookMeta, props: ShelfActions) {
   if (id === "backup") props.onBackup(book);
   else if (id === "release") props.onRelease(book);
   else if (id === "edit") props.onEdit(book);
-  else if (id === "share") {
-    const author = book.author.trim();
-    void shareContent({
-      title: book.title,
-      text: author ? `${book.title} - ${author}` : book.title,
-    });
-  }
   else if (id === "delete") props.onDelete(book);
 }
 

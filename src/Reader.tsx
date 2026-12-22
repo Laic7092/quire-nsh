@@ -27,7 +27,6 @@ import {
 import { Page } from "./ui/Page";
 import { Sheet } from "./ui/Sheet";
 import { glassSurface, isMobile } from "./ui/surface";
-import { shareContent } from "./ui/share";
 import { showToast } from "./ui/toast";
 import { ReaderBottomChrome, ReaderTopChrome } from "./reader/ReaderChrome";
 import { ReaderSettingsPanel } from "./reader/ReaderSettings";
@@ -665,17 +664,6 @@ export function Reader(props: ReaderProps) {
     noteTarget.set(null);
   }
 
-  function shareSelection(chapterIndex: number) {
-    const info = selection();
-    const text = info?.chapter === chapterIndex ? info.text.trim() : "";
-    if (!text) return;
-    const title = props.content.chapters[chapterIndex]?.title ?? "";
-    void shareContent({
-      title: title ? `${props.meta.title} · ${title}` : props.meta.title,
-      text,
-    });
-  }
-
   function handleAnnotationAction(id: string, action: string) {
     tapSuppressedUntil = Date.now() + 350;
     const item = annotations().find((entry) => entry.id === id);
@@ -683,11 +671,6 @@ export function Reader(props: ReaderProps) {
     if (isMobile()) Haptics.selection();
     if (action === "copy") {
       copyAnnotationText(item);
-    } else if (action === "share") {
-      void shareContent({
-        title: props.meta.title,
-        text: item.note ? `${item.text}\n\n${item.note}` : item.text,
-      });
     } else if (action === "note") {
       editAnnotationNote(item);
     } else if (action === "delete") {
@@ -899,7 +882,6 @@ export function Reader(props: ReaderProps) {
               onSelection={(info) => reportSelection(info)}
               onHighlight={({ chapter: index }) => addHighlight(index)}
               onNote={({ chapter: index }) => startNote(index)}
-              onShare={({ chapter: index }) => shareSelection(index)}
               onAnnotationAction={({ id, action }) => handleAnnotationAction(id, action)}
               onTurn={() => {
                 chrome.set(false);
@@ -927,7 +909,6 @@ export function Reader(props: ReaderProps) {
             onSelection={(info) => reportSelection(info)}
             onHighlight={({ chapter: index }) => addHighlight(index)}
             onNote={({ chapter: index }) => startNote(index)}
-            onShare={({ chapter: index }) => shareSelection(index)}
             onAnnotationAction={({ id, action }) => handleAnnotationAction(id, action)}
           />
         </If>

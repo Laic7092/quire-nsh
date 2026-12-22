@@ -149,7 +149,6 @@ fn annotation_action_items(
 ) -> (Vec<MenuButtonItem>, Vec<AnyElement>) {
     let actions = [
         ("copy", "复制"),
-        ("share", "分享"),
         ("note", if has_note { "编辑笔记" } else { "添加笔记" }),
         ("delete", "删除"),
     ];
@@ -1554,7 +1553,6 @@ pub fn render_page_content(
                     };
                     let entries = [
                         ("copy", "复制"),
-                        ("share", "分享"),
                         ("note", if *has_note { "编辑笔记" } else { "添加笔记" }),
                         ("delete", "删除"),
                     ];
