@@ -35,6 +35,7 @@ import { hapticImpact, hapticSelection } from "../ui/haptics";
 import { IconButton } from "../ui/IconButton";
 import { LoadingBar } from "../ui/Loading";
 import { Page } from "../ui/Page";
+import { ICON_SIZE, KEYBOARD_INSET, touchHitSlop, touchRowClass, touchTargetSize } from "../ui/tokens";
 import type { BookMeta } from "../types";
 import { SearchHitCard } from "./cards";
 import { ListNote } from "./ListStatus";
@@ -338,14 +339,14 @@ export function SearchPage(props: SearchPageProps) {
       accessibilityLabel="筛选"
       onSelect={(event) => chooseFilter(event.id)}
       class="items-center justify-center rounded-full active:opacity-60"
-      style={{ width: 44, height: 44, borderRadius: 22 }}
+      style={{ width: touchTargetSize(), height: touchTargetSize() }}
     >
       <Image
         src={filterIcon}
         accessibilityElementsHidden
         style={{
-          width: 22,
-          height: 22,
+          width: ICON_SIZE.lg,
+          height: ICON_SIZE.lg,
           tintColor: filtersActive() ? token("primary") : token("foreground"),
         }}
         fadeDuration={0}
@@ -373,13 +374,12 @@ export function SearchPage(props: SearchPageProps) {
       actions={filterButton}
       desktopBack={{ label: "返回发现", testID: "discover-search-back", onPress: props.onBack }}
     >
-      <View class="flex-1 bg-background">
+      <View class="flex-1 bg-background" style={{ paddingBottom: KEYBOARD_INSET }}>
         <View class="px-4 pb-1.5 pt-1">
           <View class="flex-row items-center gap-2">
             <View
               role="search"
-              class="flex-1 flex-row items-center gap-1 rounded-lg bg-muted pl-2 pr-1"
-              style={{ minHeight: 36 }}
+              class={`flex-1 flex-row items-center gap-1 rounded-lg bg-muted pl-2 pr-1 ${touchRowClass()}`}
             >
               <View
                 testID="discover-search-submit"
@@ -387,7 +387,7 @@ export function SearchPage(props: SearchPageProps) {
                 accessibilityLabel="搜索"
                 disabled={!available}
                 onPress={() => void search()}
-                hitSlop={8}
+                hitSlop={touchHitSlop(24, 8)}
                 class="items-center justify-center rounded-full p-1 active:opacity-60 disabled:opacity-40"
               >
                 <Image
@@ -399,6 +399,7 @@ export function SearchPage(props: SearchPageProps) {
               </View>
               <Input
                 testID="discover-search-input"
+                accessibilityLabel="搜索书名或作者"
                 value={query()}
                 placeholder="搜索书名或作者"
                 returnKeyType="search"
@@ -418,7 +419,6 @@ export function SearchPage(props: SearchPageProps) {
                   iconSize={12}
                   tone="muted"
                   surface={{ backgroundColor: "transparent" }}
-                  hitSlop={4}
                   onPress={() => query.set("")}
                 />
               </If>
@@ -431,7 +431,6 @@ export function SearchPage(props: SearchPageProps) {
                   iconSize={13}
                   tone="muted"
                   surface={{ backgroundColor: "transparent" }}
-                  hitSlop={4}
                   disabled={stopped()}
                   onPress={stopSearch}
                 />
@@ -443,7 +442,8 @@ export function SearchPage(props: SearchPageProps) {
                 role="button"
                 accessibilityLabel="取消搜索"
                 onPress={clearSearchInput}
-                class="px-1 text-sm text-primary active:opacity-60"
+                class={`${touchRowClass()} items-center px-1 text-sm text-primary active:opacity-60`}
+                hitSlop={touchHitSlop(20)}
               >
                 取消
               </Text>

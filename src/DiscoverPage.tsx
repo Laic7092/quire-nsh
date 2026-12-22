@@ -44,6 +44,7 @@ import { EmptyState } from "./ui/EmptyState";
 import { IconButton } from "./ui/IconButton";
 import { LoadingBar } from "./ui/Loading";
 import { Page } from "./ui/Page";
+import { ICON_SIZE, touchTargetSize } from "./ui/tokens";
 import { isMobile } from "./ui/surface";
 
 export interface DiscoverPageProps {
@@ -92,12 +93,12 @@ function MoreMenu(props: {
     <View
       testID="discover-more"
       class="items-center justify-center rounded-full active:opacity-70"
-      style={{ width: 44, height: 44, borderRadius: 22 }}
+      style={{ width: touchTargetSize(), height: touchTargetSize() }}
     >
       <Image
         src={moreIcon}
         accessibilityElementsHidden
-        style={{ width: 22, height: 22, tintColor: token("foreground") }}
+        style={{ width: ICON_SIZE.lg, height: ICON_SIZE.lg, tintColor: token("foreground") }}
         fadeDuration={0}
       />
     </View>
@@ -345,12 +346,12 @@ export function DiscoverPage(props: DiscoverPageProps) {
       disabled={exploreSources().length === 0}
       onSelect={(event) => chooseExploreSource(event.id)}
       class="items-center justify-center rounded-full active:opacity-70"
-      style={{ width: 44, height: 44, borderRadius: 22 }}
+      style={{ width: touchTargetSize(), height: touchTargetSize() }}
     >
       <Image
         src={filterIcon}
         accessibilityElementsHidden
-        style={{ width: 22, height: 22, tintColor: token("foreground") }}
+        style={{ width: ICON_SIZE.lg, height: ICON_SIZE.lg, tintColor: token("foreground") }}
         fadeDuration={0}
       />
     </MenuButton>

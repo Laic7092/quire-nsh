@@ -9,6 +9,7 @@ import tocIcon from "../icons/toc.svg";
 import type { Palette } from "../theme";
 import { IconButton } from "../ui/IconButton";
 import { glassSurface } from "../ui/surface";
+import { touchHitSlop, touchRowClass } from "../ui/tokens";
 import type { ReaderSearchState } from "./searchState";
 
 export function ReaderTopChrome(props: {
@@ -35,12 +36,8 @@ export function ReaderTopChrome(props: {
         style={{ paddingTop: safeArea().top + 8, pointerEvents: "box-none" }}
       >
         <View
-          class="flex-row items-center justify-between"
-          style={{
-            height: 44,
-            paddingHorizontal: 16,
-            pointerEvents: "box-none",
-          }}
+          class="h-11 flex-row items-center justify-between px-4"
+          style={{ pointerEvents: "box-none" }}
         >
           <IconButton
             icon={backIcon}
@@ -92,13 +89,8 @@ export function ReaderTopChrome(props: {
           <View class="items-center" style={{ paddingTop: 8, pointerEvents: "box-none" }}>
             <View
               testID="reader-history"
-              class="flex-row items-center"
-              style={{
-                gap: 2,
-                padding: 4,
-                borderRadius: 21,
-                ...glassSurface(false, p()),
-              }}
+              class="flex-row items-center gap-0.5 rounded-full p-1"
+              style={glassSurface(false, p())}
             >
               <IconButton
                 icon={arrowBackIcon}
@@ -129,14 +121,8 @@ export function ReaderTopChrome(props: {
           <View class="items-center" style={{ paddingTop: 8, pointerEvents: "box-none" }}>
             <View
               testID="search-nav"
-              class="flex-row items-center"
-              style={{
-                height: 40,
-                gap: 12,
-                paddingHorizontal: 14,
-                borderRadius: 20,
-                ...glassSurface(false, p()),
-              }}
+              class="h-10 flex-row items-center gap-3 rounded-full px-3.5"
+              style={glassSurface(false, p())}
             >
               <Text
                 testID="search-nav-count"
@@ -152,7 +138,8 @@ export function ReaderTopChrome(props: {
                 role="button"
                 accessibilityLabel="上一个搜索结果"
                 onPress={() => props.onStepSearch(-1)}
-                class="text-xs active:opacity-70"
+                class={`${touchRowClass()} items-center text-xs active:opacity-70`}
+                hitSlop={touchHitSlop(40)}
                 style={{ color: p().accent }}
               >
                 上一个
@@ -162,7 +149,8 @@ export function ReaderTopChrome(props: {
                 role="button"
                 accessibilityLabel="下一个搜索结果"
                 onPress={() => props.onStepSearch(1)}
-                class="text-xs active:opacity-70"
+                class={`${touchRowClass()} items-center text-xs active:opacity-70`}
+                hitSlop={touchHitSlop(40)}
                 style={{ color: p().accent }}
               >
                 下一个
@@ -172,7 +160,8 @@ export function ReaderTopChrome(props: {
                 role="button"
                 accessibilityLabel="清除搜索"
                 onPress={props.onClearSearch}
-                class="text-xs active:opacity-70"
+                class={`${touchRowClass()} items-center text-xs active:opacity-70`}
+                hitSlop={touchHitSlop(40)}
                 style={{ color: p().muted }}
               >
                 清除
@@ -200,14 +189,8 @@ export function ReaderBottomChrome(props: {
       >
         <View class="items-center px-4" style={{ paddingBottom: 8 }}>
           <View
-            class="flex-row items-center justify-center gap-2"
-            style={{
-              height: 44,
-              maxWidth: "100%",
-              borderRadius: 22,
-              paddingHorizontal: 16,
-              ...glassSurface(false, p()),
-            }}
+            class="h-11 max-w-full flex-row items-center justify-center gap-2 rounded-full px-4"
+            style={glassSurface(false, p())}
           >
             <Text
               class="text-xs"

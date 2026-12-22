@@ -4,6 +4,7 @@ import { importBookSources } from "../legado/sources";
 import { messageOf } from "../theme";
 import { Sheet } from "../ui/Sheet";
 import { showToast } from "../ui/toast";
+import { KEYBOARD_INSET } from "../ui/tokens";
 
 export function SourceImportDialog(props: {
   open: Accessor<boolean>;
@@ -62,9 +63,10 @@ export function SourceImportDialog(props: {
       detents={["medium", "large"]}
       defaultDetent="medium"
     >
-      <View testID="source-import-sheet" class="gap-3 p-4" onPress={() => Keyboard.dismiss()}>
+      <View testID="source-import-sheet" class="gap-3 p-4" style={{ paddingBottom: KEYBOARD_INSET }} onPress={() => Keyboard.dismiss()}>
         <Input
           testID="source-import-input"
+          accessibilityLabel="书源或订阅源内容"
           value={text()}
           placeholder="粘贴书源/订阅源 JSON、链接或分享文本"
           multiline

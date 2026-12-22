@@ -4,6 +4,7 @@ import {
   colorScheme,
   computed,
   effect,
+  keymap,
   lifecycle,
   openUrl,
   setColorScheme,
@@ -471,6 +472,43 @@ export function Reader(props: ReaderProps) {
     chrome.set(!chrome());
   }
 
+  function overlayOpen() {
+    return (
+      tocOpen() ||
+      settingsOpen() ||
+      notesOpen() ||
+      searchOpen() ||
+      noteOpen() ||
+      preview() !== null
+    );
+  }
+
+  function turnPage(delta: number) {
+    const width = surfaceWidth() > 1 ? surfaceWidth() : 1000;
+    pagedTap.set({
+      seq: pagedTap().seq + 1,
+      x: delta < 0 ? 1 : width - 1,
+    });
+  }
+
+  effect(() => {
+    if (mode() !== "paged") return;
+    return keymap.bind(
+      {
+        left: () => {
+          if (!overlayOpen()) turnPage(-1);
+        },
+        right: () => {
+          if (!overlayOpen()) turnPage(1);
+        },
+        space: () => {
+          if (!overlayOpen()) turnPage(1);
+        },
+      },
+      { when: "notEditing" },
+    );
+  });
+
   function storeAnnotations(next: BookAnnotation[]) {
     annotations.set(next);
     void saveAnnotations(props.meta.id, next);
@@ -759,6 +797,7 @@ export function Reader(props: ReaderProps) {
       title={props.meta.title}
       headerVisible={false}
       desktopHeader={false}
+      onBackPress={() => saveNow()}
       onDismiss={() => {
         saveNow();
         props.onDismiss();
@@ -779,6 +818,16 @@ export function Reader(props: ReaderProps) {
       <View
         class="flex-1 overflow-hidden"
         testID="reader-surface"
+        accessibilityLabel={
+          mode() === "paged"
+            ? "阅读正文，点按左右两侧翻页"
+            : "阅读正文，点按显示或隐藏控制栏"
+        }
+        accessibilityHint={
+          mode() === "paged"
+            ? "点按左侧上一页，点按右侧下一页，点按中间显示或隐藏控制栏"
+            : "点按正文显示或隐藏控制栏"
+        }
         onLayout={(event) => {
           const width = event.bounds.size.width;
           if (Math.abs(width - surfaceWidth()) > 0.5) surfaceWidth.set(width);

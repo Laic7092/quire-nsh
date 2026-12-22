@@ -1,5 +1,6 @@
 import { Image, Text, View } from "nsh";
 import { COVER_SHADOW, COVER_TITLE_COLOR, coverColor } from "../theme";
+import { RADIUS_PX } from "./tokens";
 
 export function BookCover(props: {
   title: string;
@@ -11,7 +12,7 @@ export function BookCover(props: {
   radius?: number;
   imageTestID?: string;
 }) {
-  const radius = () => props.radius ?? 8;
+  const radius = () => props.radius ?? RADIUS_PX.sm;
 
   return (
     <View

@@ -14,6 +14,7 @@ import { Card } from "./ui/Card";
 import { Field } from "./ui/Field";
 import { IconButton } from "./ui/IconButton";
 import { Page } from "./ui/Page";
+import { touchHitSlop } from "./ui/tokens";
 import { showToast } from "./ui/toast";
 
 export interface SyncPageProps {
@@ -218,6 +219,8 @@ export function SyncPage(props: SyncPageProps) {
                 <Text class="text-sm text-foreground">启动时自动同步</Text>
                 <Switch
                   testID="sync-auto"
+                  accessibilityLabel="启动时自动同步"
+                  hitSlop={touchHitSlop(28, 8)}
                   checked={props.store().auto}
                   onChange={(event) => props.onAuto(event.checked)}
                   trackClass="h-7 w-12 rounded-full bg-muted p-0.5 checked:bg-primary"

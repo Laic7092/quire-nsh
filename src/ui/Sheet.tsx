@@ -4,6 +4,7 @@ import checkIcon from "../icons/check.svg";
 import closeIcon from "../icons/close.svg";
 import { IconButton } from "./IconButton";
 import { glassSurface, isIOS } from "./surface";
+import { OVERLAY, RADIUS } from "./tokens";
 import { activateToastHost, deactivateToastHost, nextToastHostId, ToastHost } from "./toast";
 
 export function Sheet(props: {
@@ -38,7 +39,7 @@ export function Sheet(props: {
   const background = props.background ?? token("background");
   const foreground = props.foreground ?? token("foreground");
   const border = props.border ?? token("border");
-  const overlay = props.overlay ?? "rgba(0, 0, 0, 0.35)";
+  const overlay = props.overlay ?? OVERLAY.sheet;
   const close = () => {
     if (props.onClose) props.onClose();
     else props.onOpenChange(false);
@@ -71,18 +72,13 @@ export function Sheet(props: {
       grabber
       detents={props.detents ?? ["large"]}
       defaultDetent={props.defaultDetent}
-      class={ios ? "overflow-hidden" : "overflow-hidden rounded-2xl"}
+      class={ios ? "overflow-hidden" : `overflow-hidden ${RADIUS.card}`}
       style={ios ? { flex: 1, backgroundColor: background } : desktopStyle}
       backdropStyle={ios ? undefined : { backgroundColor: overlay }}
     >
       <View
-        class="flex-row items-center justify-between"
-        style={{
-          height: 56,
-          paddingHorizontal: 16,
-          borderBottomWidth: 1,
-          borderColor: border,
-        }}
+        class="h-14 flex-row items-center justify-between border-b px-4"
+        style={{ borderColor: border }}
       >
         <Text
           class="flex-1 text-base font-semibold pr-2"

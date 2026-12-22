@@ -19,6 +19,7 @@ import { IconButton } from "../ui/IconButton";
 import { Sheet } from "../ui/Sheet";
 import { showToast } from "../ui/toast";
 import { TextButton } from "../ui/TextButton";
+import { KEYBOARD_INSET } from "../ui/tokens";
 import { SourceWebView, type WebPage } from "./SourceWebView";
 
 interface PairRow {
@@ -242,7 +243,7 @@ export function SourceSessionDialog(props: {
       detents={["medium", "large"]}
       defaultDetent="medium"
     >
-      <View testID="source-session-sheet" class="flex-1">
+      <View testID="source-session-sheet" class="flex-1" style={{ paddingBottom: KEYBOARD_INSET }}>
         <Scroll class="flex-1" keyboardDismissMode="interactive">
           <View class="gap-4 p-4">
             <If when={!showVariable() && !showCookie()}>
@@ -262,6 +263,7 @@ export function SourceSessionDialog(props: {
                 <If when={variableMode() === "raw"}>
                   <Input
                     testID="source-variable-input"
+                    accessibilityLabel="变量文本"
                     value={variableRaw()}
                     placeholder="变量文本"
                     multiline

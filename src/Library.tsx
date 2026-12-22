@@ -18,6 +18,7 @@ import { LargeTitleHeader, largeTitleHeaderHeight } from "./ui/LargeTitleHeader"
 import { Page } from "./ui/Page";
 import { isMobile } from "./ui/surface";
 import { TextButton } from "./ui/TextButton";
+import { ICON_SIZE, touchRowClass, touchTargetSize } from "./ui/tokens";
 
 export interface LibraryProps {
   books: Accessor<BookMeta[]>;
@@ -185,7 +186,7 @@ function DisplayOption(props: {
       testID={props.testID}
       checked={props.selected}
       onSelect={props.onPress}
-      class="rounded-lg px-3 py-2 active:bg-muted"
+      class={`rounded-lg px-3 py-2 active:bg-muted ${touchRowClass()}`}
     >
       <View class="flex-row items-center justify-between gap-3" style={{ flex: 1 }}>
         <Text class="text-sm text-foreground">{props.label}</Text>
@@ -231,12 +232,12 @@ function DisplayMenu(props: {
         accessibilityLabel="显示与排序"
         onSelect={(event) => select(event.id)}
         class="items-center justify-center active:opacity-70"
-        style={{ width: 44, height: 44, borderRadius: 22 }}
+        style={{ width: touchTargetSize(), height: touchTargetSize() }}
       >
         <Image
           src={moreIcon}
           accessibilityElementsHidden
-          style={{ width: 22, height: 22, tintColor: token("primary") }}
+          style={{ width: ICON_SIZE.lg, height: ICON_SIZE.lg, tintColor: token("primary") }}
           fadeDuration={0}
         />
       </MenuButton>
@@ -330,8 +331,8 @@ function BookMenuItems(props: { book: Accessor<BookMeta>; actions: ShelfActions 
           onSelect={() => handleMenuSelect(item().id, props.book(), props.actions)}
           class={
             item().destructive
-              ? "rounded-lg px-3 py-2 data-destructive:text-destructive active:bg-muted"
-              : "rounded-lg px-3 py-2 active:bg-muted"
+              ? `rounded-lg px-3 py-2 data-destructive:text-destructive active:bg-muted ${touchRowClass()}`
+              : `rounded-lg px-3 py-2 active:bg-muted ${touchRowClass()}`
           }
         >
           <Text class="text-sm">{item().label}</Text>

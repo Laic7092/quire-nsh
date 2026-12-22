@@ -35,6 +35,7 @@ export function Page(props: {
   desktopHeader?: boolean | JSX.Element;
   style?: ViewStyle;
   onDismiss?: () => void;
+  onBackPress?: () => void;
   statusBar?: { foreground?: "auto" | "light" | "dark"; hidden?: boolean; animated?: boolean };
   children: JSX.Element;
 }) {
@@ -51,8 +52,7 @@ export function Page(props: {
       : showDesktopHeader
         ? (
           <View
-            class="flex-row items-center gap-2 border-b border-border px-5"
-            style={{ minHeight: 44, paddingVertical: 6 }}
+            class="min-h-11 flex-row items-center gap-2 border-b border-border px-5 py-1.5"
           >
             {props.leading}
             <If when={!!props.desktopBack}>
@@ -106,6 +106,7 @@ export function Page(props: {
       headerRight={mobile && !hasNativeHeaderItems() ? props.actions : undefined}
       header={header}
       onDismiss={props.onDismiss}
+      onBackPress={props.onBackPress}
       statusBar={props.statusBar}
       style={{ flex: 1, backgroundColor: token("background"), ...props.style }}
     >

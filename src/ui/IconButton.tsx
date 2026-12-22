@@ -1,6 +1,7 @@
 import { Image, token, type ColorValue, type ImageAsset, type ViewStyle } from "nsh";
 import { Button } from "nsh/base";
 import { glassSurface, isApple } from "./surface";
+import { CONTROL_SIZE, touchHitSlop } from "./tokens";
 
 export function IconButton(props: {
   icon: ImageAsset;
@@ -15,7 +16,7 @@ export function IconButton(props: {
   surface?: ViewStyle;
   hitSlop?: number;
 }) {
-  const size = props.size ?? 44;
+  const size = props.size ?? CONTROL_SIZE.icon;
   const iconSize = props.iconSize ?? (size < 36 ? 16 : size < 44 ? 18 : 22);
   const tone = props.tone ?? "plain";
   const primary = tone === "primary";
@@ -42,12 +43,11 @@ export function IconButton(props: {
       accessibilityLabel={props.label}
       disabled={props.disabled ?? false}
       onPress={props.onPress}
-      hitSlop={props.hitSlop ?? 8}
-      class="items-center justify-center transition-transform duration-150 ease-spring-[620,36] active:scale-[0.94] active:opacity-80 disabled:opacity-40 motion-reduce:active:scale-100"
+      hitSlop={props.hitSlop ?? touchHitSlop(size)}
+      class="items-center justify-center rounded-full transition-transform duration-150 ease-spring-[620,36] active:scale-[0.94] active:opacity-80 disabled:opacity-40 motion-reduce:active:scale-100"
       style={{
         width: size,
         height: size,
-        borderRadius: size / 2,
         ...defaultSurface,
       }}
     >

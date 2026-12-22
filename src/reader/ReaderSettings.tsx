@@ -7,6 +7,7 @@ import { READER_LIMITS, clampSetting } from "../settings";
 import { IconButton } from "../ui/IconButton";
 import { glassSurface, isApple } from "../ui/surface";
 import { TextButton } from "../ui/TextButton";
+import { RADIUS, touchHitSlop } from "../ui/tokens";
 
 const MODE_LABELS: { mode: ReaderMode; label: string }[] = [
   { mode: "scroll", label: "无缝滚动" },
@@ -52,14 +53,8 @@ function SegmentedControl<T extends string>(props: {
         {props.label}
       </Text>
       <View
-        class="flex-row"
-        style={{
-          height: 36,
-          borderWidth: 1,
-          borderColor: props.palette.border,
-          borderRadius: 10,
-          overflow: "hidden",
-        }}
+        class="h-9 flex-row overflow-hidden rounded-[10px] border"
+        style={{ borderColor: props.palette.border }}
       >
         <Each of={props.options} key={(entry) => entry.value}>
           {(entry) => (
@@ -69,6 +64,7 @@ function SegmentedControl<T extends string>(props: {
               accessibilityLabel={`${props.label} ${entry().label}`}
               onPress={() => props.onChange(entry().value)}
               class="flex-1 items-center justify-center transition-transform duration-150 ease-spring-[620,36] active:scale-[0.97] active:opacity-80 motion-reduce:active:scale-100"
+              hitSlop={touchHitSlop(36)}
               style={{
                 backgroundColor:
                   props.value === entry().value ? props.palette.accent : "transparent",
@@ -109,13 +105,9 @@ function SettingCard(props: {
   const p = props.palette;
   return (
     <View
-      class="flex-1"
+      class={`flex-1 gap-2 p-2.5 ${RADIUS.panel} border`}
       style={{
-        padding: 10,
-        gap: 8,
-        borderRadius: 12,
         backgroundColor: p.card,
-        borderWidth: 1,
         borderColor: p.border,
       }}
     >
@@ -219,8 +211,8 @@ export function ReaderSettingsPanel(props: {
 
   return (
     <View testID="settings-sheet">
-      <View style={{ padding: 16, gap: 14 }}>
-        <View class="flex-row" style={{ gap: 10 }}>
+      <View class="gap-3.5 p-4">
+        <View class="flex-row gap-2.5">
           <SegmentedControl
             label="翻页方式"
             options={MODE_LABELS.map((entry) => ({ value: entry.mode, label: entry.label }))}
@@ -245,11 +237,11 @@ export function ReaderSettingsPanel(props: {
           </If>
         </View>
 
-        <View class="flex-row items-center" style={{ gap: 10 }}>
+        <View class="flex-row items-center gap-2.5">
           <Text class="text-xs" style={{ color: p().muted, width: 28 }}>
             背景
           </Text>
-          <View class="flex-1 flex-row" style={{ gap: 8 }}>
+          <View class="flex-1 flex-row gap-2">
             <Each of={THEME_LABELS} key={(entry) => entry.theme}>
               {(entry) => (
                 <View
@@ -257,11 +249,9 @@ export function ReaderSettingsPanel(props: {
                   role="button"
                   accessibilityLabel={`背景 ${entry().label}`}
                   onPress={() => change({ theme: entry().theme })}
-                  class="flex-1 flex-row items-center justify-center gap-1.5 transition-transform duration-150 ease-spring-[620,36] active:scale-[0.96] active:opacity-80 motion-reduce:active:scale-100"
+                  class="h-10 flex-1 flex-row items-center justify-center gap-1.5 rounded-[10px] border transition-transform duration-150 ease-spring-[620,36] active:scale-[0.96] active:opacity-80 motion-reduce:active:scale-100"
+                  hitSlop={touchHitSlop(40)}
                   style={{
-                    height: 40,
-                    borderRadius: 10,
-                    borderWidth: 1,
                     borderColor:
                       settings().theme === entry().theme ? p().accent : p().border,
                     backgroundColor:
@@ -314,8 +304,8 @@ export function ReaderSettingsPanel(props: {
           onChange={(fontFamily) => change({ fontFamily })}
         />
 
-        <View style={{ gap: 8 }}>
-          <View class="flex-row" style={{ gap: 10 }}>
+        <View class="gap-2">
+          <View class="flex-row gap-2.5">
             <SettingCard
               label="字号"
               value={`${settings().fontSize}`}
@@ -341,7 +331,7 @@ export function ReaderSettingsPanel(props: {
             />
           </View>
 
-          <View class="flex-row" style={{ gap: 10 }}>
+          <View class="flex-row gap-2.5">
             <SettingCard
               label="页边距"
               value={`${settings().pageMargin}`}

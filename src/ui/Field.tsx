@@ -14,6 +14,7 @@ export function Field(props: {
       <Text class="text-xs text-muted-foreground">{props.label}</Text>
       <Input
         testID={props.testID}
+        accessibilityLabel={props.label}
         value={props.value}
         placeholder={props.placeholder}
         masked={props.masked ?? false}

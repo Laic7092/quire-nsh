@@ -1,5 +1,6 @@
 import { token, type ColorValue, type JSX } from "nsh";
 import { Dialog } from "nsh/base";
+import { OVERLAY, RADIUS } from "./tokens";
 
 export function CenterDialog(props: {
   open: boolean;
@@ -11,9 +12,9 @@ export function CenterDialog(props: {
       testID={props.testID}
       open={props.open}
       animation="fade"
-      class="rounded-2xl border border-border bg-card px-6 py-5"
+      class={`${RADIUS.card} border border-border bg-card px-6 py-5`}
       style={{ minWidth: 200, marginHorizontal: "auto", marginVertical: "auto" }}
-      backdropStyle={{ backgroundColor: "rgba(0, 0, 0, 0.30)" }}
+      backdropStyle={{ backgroundColor: OVERLAY.dialog }}
     >
       {props.children}
     </Dialog>

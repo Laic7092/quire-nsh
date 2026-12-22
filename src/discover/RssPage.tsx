@@ -28,6 +28,7 @@ import { hapticImpact, hapticSelection } from "../ui/haptics";
 import { IconButton } from "../ui/IconButton";
 import { LoadingBar } from "../ui/Loading";
 import { Page } from "../ui/Page";
+import { ICON_SIZE, touchTargetSize } from "../ui/tokens";
 import { Sheet } from "../ui/Sheet";
 import { RssArticleCard } from "./cards";
 import { ListNote, LoadMoreFooter } from "./ListStatus";
@@ -88,12 +89,12 @@ export function RssPage(props: RssPageProps) {
         if (source) selectRssSource(source);
       }}
       class="items-center justify-center rounded-full active:opacity-70"
-      style={{ width: 44, height: 44, borderRadius: 22 }}
+      style={{ width: touchTargetSize(), height: touchTargetSize() }}
     >
       <Image
         src={filterIcon}
         accessibilityElementsHidden
-        style={{ width: 22, height: 22, tintColor: token("foreground") }}
+        style={{ width: ICON_SIZE.lg, height: ICON_SIZE.lg, tintColor: token("foreground") }}
         fadeDuration={0}
       />
     </MenuButton>

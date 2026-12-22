@@ -2,6 +2,7 @@ import { Image, token } from "nsh";
 import { Checkbox } from "nsh/base";
 import checkIcon from "../icons/check.svg";
 import minusIcon from "../icons/minus.svg";
+import { CONTROL_SIZE, touchHitSlop } from "./tokens";
 
 export function CheckMark(props: {
   checked: boolean;
@@ -11,7 +12,7 @@ export function CheckMark(props: {
   size?: number;
   onPress?: () => void;
 }) {
-  const size = () => props.size ?? 22;
+  const size = () => props.size ?? CONTROL_SIZE.checkbox;
   const marked = () => Boolean(props.checked || props.mixed);
   return (
     <Checkbox
@@ -21,18 +22,16 @@ export function CheckMark(props: {
       disabled={!props.onPress}
       accessibilityLabel={props.onPress ? props.label : undefined}
       accessibilityElementsHidden={!props.onPress}
-      hitSlop={props.onPress ? 8 : undefined}
+      hitSlop={props.onPress ? touchHitSlop(size(), 8) : undefined}
       onChange={() => props.onPress?.()}
       class={
         props.onPress
-          ? "items-center justify-center transition-transform duration-150 active:scale-[0.94] active:opacity-80"
-          : "items-center justify-center"
+          ? "items-center justify-center rounded-md border-[1.5px] transition-transform duration-150 active:scale-[0.94] active:opacity-80"
+          : "items-center justify-center rounded-md border-[1.5px]"
       }
       style={{
         width: size(),
         height: size(),
-        borderRadius: 6,
-        borderWidth: 1.5,
         borderColor: marked() ? token("primary") : token("border"),
         backgroundColor: marked() ? token("primary") : token("background"),
         alignItems: "center",

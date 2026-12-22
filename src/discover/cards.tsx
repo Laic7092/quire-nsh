@@ -51,8 +51,7 @@ export function SearchHitCard(props: {
           role="button"
           accessibilityLabel={`查看《${props.hit.name}》`}
           onPress={props.onPress}
-          class="w-full flex-row items-center active:bg-muted"
-          style={{ gap: 12, paddingHorizontal: 16, paddingVertical: 10 }}
+          class="w-full flex-row items-center gap-3 px-4 py-2.5 active:bg-muted"
         >
           <View
             class="items-center justify-center overflow-hidden rounded-lg bg-muted"
@@ -125,8 +124,7 @@ export function RssArticleCard(props: {
           role="button"
           accessibilityLabel={`阅读 ${props.article.title}`}
           onPress={props.onPress}
-          class="w-full flex-row active:bg-muted"
-          style={{ gap: 12, paddingHorizontal: 16, paddingVertical: 10 }}
+          class="w-full flex-row gap-3 px-4 py-2.5 active:bg-muted"
         >
           <View class="flex-1 gap-1">
             <Text class="text-base font-medium text-foreground" style={{ numberOfLines: 2 }}>
@@ -146,7 +144,8 @@ export function RssArticleCard(props: {
               <Image
                 src={src()}
                 fadeDuration={0}
-                style={{ width: 56, height: 56, borderRadius: 8, objectFit: "cover" }}
+                class="size-14 rounded-lg"
+                style={{ objectFit: "cover" }}
               />
             )}
           </If>

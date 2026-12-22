@@ -23,6 +23,7 @@ import { FullscreenDialog } from "../ui/Overlay";
 import { Sheet } from "../ui/Sheet";
 import { glassSurface, glassTintSurface } from "../ui/surface";
 import { TextButton } from "../ui/TextButton";
+import { KEYBOARD_INSET, RADIUS, touchHitSlop, touchRowClass } from "../ui/tokens";
 import type { ReaderSearchState } from "./searchState";
 
 function snippetParts(hit: SearchHit): { text: string; match: boolean }[] {
@@ -84,9 +85,8 @@ export function TocSheet(props: {
               role="button"
               accessibilityLabel={`跳转到 ${item().title}`}
               onPress={() => props.onSelect(item())}
-              class="flex-row items-center gap-3 px-4 py-3.5 active:opacity-70"
+              class="flex-row items-center gap-3 border-b px-4 py-3.5 active:opacity-70"
               style={{
-                borderBottomWidth: 1,
                 borderColor: p().border,
                 backgroundColor:
                   item().chapter === props.chapter() ? `${p().accent}14` : "transparent",
@@ -159,10 +159,10 @@ export function AnnotationsSheet(props: {
     >
       <If when={props.open()}>
         <View testID="notes-sheet" class="flex-1">
-          <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
+          <View class="px-4 pt-3">
             <Tabs
               orientation="horizontal"
-              class="flex-row rounded-xl border border-border bg-muted p-1"
+              class={`flex-row ${RADIUS.panel} border border-border bg-muted p-1`}
               indicatorClass="inset-y-1 rounded-lg bg-card"
               accessibilityLabel="书签与笔记"
             >
@@ -170,7 +170,7 @@ export function AnnotationsSheet(props: {
                 testID="notes-tab-bookmarks"
                 selected={tab() === "bookmarks"}
                 onPress={() => tab.set("bookmarks")}
-                class="flex-1 items-center justify-center rounded-lg py-1.5"
+                class={`flex-1 items-center justify-center ${RADIUS.control} py-1.5 ${touchRowClass()}`}
               >
                 <Text class="text-sm font-medium text-foreground">
                   {`书签 ${props.bookmarks().length}`}
@@ -180,7 +180,7 @@ export function AnnotationsSheet(props: {
                 testID="notes-tab-marks"
                 selected={tab() === "marks"}
                 onPress={() => tab.set("marks")}
-                class="flex-1 items-center justify-center rounded-lg py-1.5"
+                class={`flex-1 items-center justify-center ${RADIUS.control} py-1.5 ${touchRowClass()}`}
               >
                 <Text class="text-sm font-medium text-foreground">
                   {`高亮与笔记 ${props.marks().length}`}
@@ -189,7 +189,7 @@ export function AnnotationsSheet(props: {
             </Tabs>
           </View>
           <Scroll class="flex-1" keyboardDismissMode="interactive">
-            <View style={{ padding: 16, gap: 12 }}>
+            <View class="gap-3 p-4">
               <If when={tab() === "bookmarks"}>
                 <View class="flex-row items-center justify-between gap-2">
                   <Text class="text-xs text-muted-foreground">
@@ -214,13 +214,8 @@ export function AnnotationsSheet(props: {
                   <Each of={props.bookmarks()} key={(item) => item.id}>
                     {(item) => (
                       <View
-                        class="flex-row items-center"
-                        style={{
-                          gap: 8,
-                          paddingVertical: 8,
-                          borderBottomWidth: 1,
-                          borderColor: p().border,
-                        }}
+                        class={`flex-row items-center gap-2 border-b py-2 ${touchRowClass()}`}
+                        style={{ borderColor: p().border }}
                       >
                         <View
                           testID={`annotation-${item().id}`}
@@ -270,13 +265,8 @@ export function AnnotationsSheet(props: {
                   <Each of={props.marks()} key={(item) => item.id}>
                     {(item) => (
                       <View
-                        class="flex-row"
-                        style={{
-                          gap: 8,
-                          paddingVertical: 8,
-                          borderBottomWidth: 1,
-                          borderColor: p().border,
-                        }}
+                        class={`flex-row gap-2 border-b py-2 ${touchRowClass()}`}
+                        style={{ borderColor: p().border }}
                       >
                         <View
                           testID={`annotation-${item().id}`}
@@ -365,14 +355,15 @@ export function SearchSheet(props: {
       closeSurface={glassSurface(true, p())}
     >
       <If when={props.open()}>
-        <View testID="search-sheet" style={{ flex: 1 }}>
+        <View testID="search-sheet" style={{ flex: 1, paddingBottom: KEYBOARD_INSET }}>
           <View
-            style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 8 }}
+            class="gap-2 px-4 py-3"
             onPress={() => Keyboard.dismiss()}
           >
-            <View class="flex-row items-center" style={{ gap: 8 }}>
+            <View class="flex-row items-center gap-2">
               <Input
                 testID="search-input"
+                accessibilityLabel="搜索内容"
                 value={s().query}
                 placeholder="输入要查找的文字"
                 onChange={(event) => props.onQueryChange(event.value)}
@@ -395,7 +386,7 @@ export function SearchSheet(props: {
                 surface={glassTintSurface(p().accent, true, p())}
               />
             </View>
-            <View class="flex-row items-center" style={{ gap: 8 }}>
+            <View class="flex-row items-center gap-2">
               <Text
                 testID="search-summary"
                 class="flex-1 text-xs"
@@ -409,7 +400,8 @@ export function SearchSheet(props: {
                   role="button"
                   accessibilityLabel="停止搜索"
                   onPress={props.onStop}
-                  class="text-xs active:opacity-70"
+                  class={`${touchRowClass()} items-center text-xs active:opacity-70`}
+                  hitSlop={touchHitSlop(40)}
                   style={{ color: p().accent }}
                 >
                   停止
@@ -417,7 +409,7 @@ export function SearchSheet(props: {
               </If>
             </View>
             <If when={s().results.length > 0}>
-              <View class="flex-row items-center" style={{ gap: 12 }}>
+              <View class="flex-row items-center gap-3">
                 <Text
                   testID="search-position"
                   class="flex-1 text-xs"
@@ -432,7 +424,8 @@ export function SearchSheet(props: {
                   role="button"
                   accessibilityLabel="上一个结果"
                   onPress={() => props.onStep(-1)}
-                  class="text-xs active:opacity-70"
+                  class={`${touchRowClass()} items-center text-xs active:opacity-70`}
+                  hitSlop={touchHitSlop(40)}
                   style={{ color: p().accent }}
                 >
                   上一个
@@ -442,7 +435,8 @@ export function SearchSheet(props: {
                   role="button"
                   accessibilityLabel="下一个结果"
                   onPress={() => props.onStep(1)}
-                  class="text-xs active:opacity-70"
+                  class={`${touchRowClass()} items-center text-xs active:opacity-70`}
+                  hitSlop={touchHitSlop(40)}
                   style={{ color: p().accent }}
                 >
                   下一个
@@ -451,7 +445,7 @@ export function SearchSheet(props: {
             </If>
           </View>
           <Scroll class="flex-1" keyboardDismissMode="interactive">
-            <View testID="search-results" style={{ paddingHorizontal: 16, paddingBottom: 24 }}>
+            <View testID="search-results" class="px-4 pb-6">
               <Each
                 of={props.results()}
                 key={(hit, index) => `${hit.chapter}:${hit.offset}:${index}`}
@@ -462,13 +456,8 @@ export function SearchSheet(props: {
                     role="button"
                     accessibilityLabel="搜索结果"
                     onPress={() => props.onJump(hit(), index())}
-                    class="active:opacity-70"
-                    style={{
-                      gap: 3,
-                      paddingVertical: 10,
-                      borderBottomWidth: 1,
-                      borderColor: p().border,
-                    }}
+                    class={`gap-0.5 border-b py-2.5 active:opacity-70 ${touchRowClass()}`}
+                    style={{ borderColor: p().border }}
                   >
                     <Text class="text-xs" style={{ color: p().accent, numberOfLines: 1 }}>
                       {`${hit().chapter + 1} · ${Math.round(hit().fraction * 100)}% · ${
@@ -504,8 +493,7 @@ export function SearchSheet(props: {
                   role="button"
                   accessibilityLabel="显示更多结果"
                   onPress={props.onShowMore}
-                  class="items-center active:opacity-70"
-                  style={{ paddingVertical: 14 }}
+                  class={`items-center py-3.5 active:opacity-70 ${touchRowClass()}`}
                 >
                   <Text class="text-xs" style={{ color: p().accent }}>
                     {`显示更多（还有 ${
@@ -555,8 +543,8 @@ export function NoteSheet(props: {
       closeSurface={glassSurface(true, p())}
     >
       <If when={props.open()}>
-        <View testID="note-sheet" onPress={() => Keyboard.dismiss()}>
-          <View style={{ padding: 16, gap: 12 }}>
+        <View testID="note-sheet" style={{ paddingBottom: KEYBOARD_INSET }} onPress={() => Keyboard.dismiss()}>
+          <View class="gap-3 p-4">
             <If when={props.target() !== null}>
               <Text
                 class="text-sm"
@@ -567,6 +555,7 @@ export function NoteSheet(props: {
             </If>
             <Input
               testID="note-input"
+              accessibilityLabel="笔记内容"
               multiline
               value={props.draft()}
               placeholder="写点笔记…"
@@ -626,8 +615,8 @@ export function ImagePreview(props: {
             />
           </Scroll>
           <View
-            class="absolute top-0 right-0"
-            style={{ paddingTop: safeArea().top + 12, paddingRight: 12 }}
+            class="absolute top-0 right-0 pr-3"
+            style={{ paddingTop: safeArea().top + 12 }}
           >
             <IconButton
               icon={closeIcon}

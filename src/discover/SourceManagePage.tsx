@@ -43,6 +43,7 @@ import { CheckMark } from "../ui/CheckMark";
 import { IconButton } from "../ui/IconButton";
 import { Page } from "../ui/Page";
 import { Sheet } from "../ui/Sheet";
+import { touchHitSlop } from "../ui/tokens";
 import { isMobile } from "../ui/surface";
 import { showToast } from "../ui/toast";
 import { SourceSessionDialog } from "./SourceSessionDialog";
@@ -131,14 +132,9 @@ function ChipButton(props: {
       accessibilityLabel={props.label}
       disabled={props.disabled ?? false}
       onPress={props.onPress}
-      hitSlop={4}
-      class="items-center justify-center rounded-lg active:opacity-70 disabled:opacity-40"
-      style={{
-        height: 28,
-        paddingHorizontal: 8,
-        borderRadius: 8,
-        backgroundColor: SOFT_CONTROL_SURFACE,
-      }}
+      hitSlop={touchHitSlop(28, 4)}
+      class="h-7 items-center justify-center rounded-lg px-2 active:opacity-70 disabled:opacity-40"
+      style={{ backgroundColor: SOFT_CONTROL_SURFACE }}
     >
       <Text
         class="text-xs font-medium"
