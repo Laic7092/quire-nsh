@@ -3,7 +3,7 @@ import { Dialog } from "nsh/base";
 import checkIcon from "../icons/check.svg";
 import closeIcon from "../icons/close.svg";
 import { IconButton } from "./IconButton";
-import { glassSurface, isIOS } from "./surface";
+import { glassSurface, isIOS, screenEdge } from "./surface";
 import { OVERLAY, RADIUS } from "./tokens";
 import { activateToastHost, deactivateToastHost, nextToastHostId, ToastHost } from "./toast";
 
@@ -79,8 +79,8 @@ export function Sheet(props: {
         class="min-h-16 flex-row items-center justify-between gap-3 border-b py-3"
         style={{
           borderColor: border,
-          paddingLeft: safeArea().left + 20,
-          paddingRight: safeArea().right + 20,
+          paddingLeft: screenEdge(20, "left"),
+          paddingRight: screenEdge(20, "right"),
         }}
       >
         <Text

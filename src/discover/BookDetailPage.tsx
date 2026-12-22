@@ -290,13 +290,7 @@ export function BookDetailPage(props: {
       style={{ flex: 1 }}
     >
       <View class="flex-1 bg-background" testID="book-detail">
-        <View
-          class="gap-3 pb-3 pt-4"
-          style={{
-            paddingLeft: 16 + insets().left,
-            paddingRight: 16 + insets().right,
-          }}
-        >
+        <View class="gap-3 px-4 pb-3 pt-4">
           <If when={busy() && detail() === null}>
             <View class="items-center gap-3 py-8">
               <LoadingBar label="正在读取详情" width={160} />
@@ -466,11 +460,7 @@ export function BookDetailPage(props: {
             testID="book-detail-chapters"
             each={detail()?.chapters ?? []}
             keyExtractor={(chapter, index) => `${chapter.url}:${index}`}
-            contentStyle={{
-              paddingLeft: insets().left,
-              paddingRight: insets().right,
-              paddingBottom: insets().bottom + 104,
-            }}
+            contentStyle={{ paddingBottom: insets().bottom + 104 }}
             separator={<View class="mx-4 h-px bg-border" />}
             empty={
               <Text testID="book-detail-no-chapters" class="p-4 text-sm text-muted-foreground">

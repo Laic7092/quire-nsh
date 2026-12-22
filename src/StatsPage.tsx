@@ -50,7 +50,7 @@ import type { BookMeta } from "./types";
 import { IconButton } from "./ui/IconButton";
 import { LargeTitleHeader, largeTitleHeaderHeight } from "./ui/LargeTitleHeader";
 import { Page } from "./ui/Page";
-import { isMobile } from "./ui/surface";
+import { isMobile, screenEdge, tabBarClearance } from "./ui/surface";
 import { STATS } from "./ui/tokens";
 
 export interface StatsPageProps {
@@ -62,7 +62,7 @@ export function StatsPage(props: StatsPageProps) {
   const mobile = isMobile();
   const scroll = createAnimatedValue(0);
   const headerHeight = signal(largeTitleHeaderHeight());
-  const tabBarInset = computed(() => (isMobile() ? safeArea().bottom + 56 : 0));
+  const tabBarInset = computed(() => tabBarClearance());
   const wide = computed(() => windowSize().width >= 720);
 
   const stats = signal<ReadingStats>(emptyStats());
@@ -195,8 +195,8 @@ export function StatsPage(props: StatsPageProps) {
           testID="stats-scroll"
           scrollValue={scroll}
           scrollbarInset={{
-            top: headerHeight(),
-            bottom: tabBarInset(),
+            top: Math.max(0, headerHeight() - safeArea().top),
+            bottom: isMobile() ? 56 : 0,
           }}
         >
           <View
@@ -204,8 +204,8 @@ export function StatsPage(props: StatsPageProps) {
             style={{
               maxWidth: STATS.pageMaxWidth,
               paddingTop: headerHeight() + STATS.headerGap,
-              paddingLeft: 16 + safeArea().left,
-              paddingRight: 16 + safeArea().right,
+              paddingLeft: screenEdge(16, "left"),
+              paddingRight: screenEdge(16, "right"),
               paddingBottom: 40 + tabBarInset(),
             }}
           >

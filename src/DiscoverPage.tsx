@@ -392,8 +392,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
           refreshing={refreshing()}
           onRefresh={() => void refreshExplore()}
           contentStyle={{
-            paddingLeft: insets().left,
-            paddingRight: insets().right,
             paddingBottom: insets().bottom + 32 + (isMobile() ? 56 : 0),
           }}
           onLoadMore={loadMoreExplore}

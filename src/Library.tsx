@@ -16,9 +16,13 @@ import { EmptyState } from "./ui/EmptyState";
 import { IconButton } from "./ui/IconButton";
 import { LargeTitleHeader, largeTitleHeaderHeight } from "./ui/LargeTitleHeader";
 import { Page } from "./ui/Page";
-import { glassSurface, isMobile } from "./ui/surface";
+import { glassSurface, isMobile, screenEdge, tabBarClearance } from "./ui/surface";
 import { TextButton } from "./ui/TextButton";
 import { ICON_SIZE, touchRowClass, touchTargetSize } from "./ui/tokens";
+
+const GRID_TILE_PAD_X = 12;
+const GRID_TILE_PAD_Y = 10;
+const GRID_TILE_GAP = 6;
 
 export interface LibraryProps {
   books: Accessor<BookMeta[]>;
@@ -356,7 +360,12 @@ function BookTile(props: BookCellProps) {
   return (
     <View
       class="items-center"
-      style={{ width: "100%", paddingHorizontal: 16, paddingVertical: 12, gap: 8 }}
+      style={{
+        width: "100%",
+        paddingHorizontal: GRID_TILE_PAD_X,
+        paddingVertical: GRID_TILE_PAD_Y,
+        gap: GRID_TILE_GAP,
+      }}
     >
       <View class="w-full items-center justify-center" style={{ height: height() }}>
         <ContextMenu
@@ -461,8 +470,8 @@ function BookRow(props: BookCellProps) {
           style={{
             gap: 14,
             paddingVertical: 15,
-            paddingLeft: 20 + safeArea().left,
-            paddingRight: 20 + safeArea().right,
+            paddingLeft: screenEdge(20, "left"),
+            paddingRight: screenEdge(20, "right"),
             backgroundColor:
               props.selecting() && props.selected() ? token("card") : "transparent",
           }}
@@ -517,7 +526,7 @@ export function Library(props: LibraryProps) {
   const selectedIds = signal<Set<string>>(new Set());
   const scroll = createAnimatedValue(0);
   const headerHeight = signal(largeTitleHeaderHeight());
-  const tabBarInset = computed(() => (isMobile() ? safeArea().bottom + 56 : 0));
+  const tabBarInset = computed(() => tabBarClearance());
   let displayButton: ViewRef | undefined;
   let wasSelecting = false;
 
@@ -575,12 +584,18 @@ export function Library(props: LibraryProps) {
     return 1;
   });
 
+  const gridPadLeft = computed(() =>
+    Math.max(0, Math.max(20, safeArea().left) - GRID_TILE_PAD_X),
+  );
+  const gridPadRight = computed(() =>
+    Math.max(0, Math.max(20, safeArea().right) - GRID_TILE_PAD_X),
+  );
   const tileCoverWidth = computed(() => {
     const cell = Math.max(
       60,
-      (windowSize().width - 40 - safeArea().left - safeArea().right) / columns(),
+      (windowSize().width - gridPadLeft() - gridPadRight()) / columns(),
     );
-    return Math.max(40, Math.floor(cell - 32));
+    return Math.max(40, Math.floor(cell - GRID_TILE_PAD_X * 2));
   });
   const tileCoverHeight = computed(() => Math.round(tileCoverWidth() / 0.68));
   const tileTitleSize = computed(() => Math.max(9, Math.min(17, tileCoverWidth() * 0.11)));
@@ -726,12 +741,12 @@ export function Library(props: LibraryProps) {
           keyExtractor={(row) => row[0].id}
           numColumns={1}
           estimatedItemSize={
-            props.view().layout === "list" ? 96 : Math.round(tileCoverHeight() + 56)
+            props.view().layout === "list" ? 96 : Math.round(tileCoverHeight() + 48)
           }
           scrollValue={scroll}
           scrollbarInset={{
-            top: headerHeight(),
-            bottom: tabBarInset(),
+            top: Math.max(0, headerHeight() - safeArea().top),
+            bottom: isMobile() ? 56 : 0,
           }}
           contentStyle={
             props.view().layout === "list"
@@ -741,8 +756,8 @@ export function Library(props: LibraryProps) {
                 }
               : {
                   paddingTop: headerHeight(),
-                  paddingLeft: 20 + safeArea().left,
-                  paddingRight: 20 + safeArea().right,
+                  paddingLeft: gridPadLeft(),
+                  paddingRight: gridPadRight(),
                   paddingBottom: 40 + tabBarInset() + (selecting() ? 72 : 0),
                 }
           }
@@ -752,8 +767,8 @@ export function Library(props: LibraryProps) {
                 testID="shelf-separator"
                 class="h-px bg-border"
                 style={{
-                  marginLeft: 20 + safeArea().left,
-                  marginRight: 20 + safeArea().right,
+                  marginLeft: screenEdge(20, "left"),
+                  marginRight: screenEdge(20, "right"),
                 }}
               />
             ) : undefined
@@ -837,8 +852,8 @@ export function Library(props: LibraryProps) {
             style={{
               bottom: tabBarInset(),
               height: 56,
-              paddingLeft: 16 + safeArea().left,
-              paddingRight: 16 + safeArea().right,
+              paddingLeft: screenEdge(16, "left"),
+              paddingRight: screenEdge(16, "right"),
             }}
           >
             <Text class="flex-1 text-sm text-foreground">{`已选 ${selectedCount()} 本`}</Text>

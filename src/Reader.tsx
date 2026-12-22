@@ -827,10 +827,7 @@ export function Reader(props: ReaderProps) {
   return (
     <Page
       title={props.meta.title}
-      headerVisible={isMobile() ? chrome() : false}
-      headerTransparent={isMobile()}
-      headerTitle={isMobile() ? <View /> : undefined}
-      headerBackTitle="返回"
+      headerVisible={false}
       desktopHeader={false}
       onBackPress={() => saveNow()}
       onDismiss={() => {

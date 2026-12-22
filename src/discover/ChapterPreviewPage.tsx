@@ -1,4 +1,4 @@
-import { effect, safeArea, Scroll, signal, Text, View } from "nsh";
+import { effect, Scroll, signal, Text, View } from "nsh";
 import { fetchOnlineChapterHtml } from "../legado/search";
 import type { EngineBook, EngineChapter } from "../legado/types";
 import { htmlToText } from "../text";
@@ -76,8 +76,7 @@ export function ChapterPreviewPage(props: {
               width: "100%",
               maxWidth: 720,
               alignSelf: "center",
-              paddingLeft: 20 + safeArea().left,
-              paddingRight: 20 + safeArea().right,
+              paddingHorizontal: 20,
               paddingBottom: 40,
               paddingTop: 16,
               gap: 12,

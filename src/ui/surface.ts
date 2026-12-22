@@ -1,4 +1,4 @@
-import { platform, type ColorValue, type ViewStyle } from "nsh";
+import { platform, safeArea, type ColorValue, type ViewStyle } from "nsh";
 import type { Palette } from "../theme";
 
 export function isIOS(): boolean {
@@ -11,6 +11,17 @@ export function isMobile(): boolean {
 
 export function isApple(): boolean {
   return platform.os === "ios" || platform.os === "macos";
+}
+
+export function screenEdge(
+  base: number,
+  side: "top" | "right" | "bottom" | "left",
+): number {
+  return Math.max(base, safeArea()[side]);
+}
+
+export function tabBarClearance(): number {
+  return isMobile() ? safeArea().bottom + 56 : 0;
 }
 
 export function glassTintSurface(

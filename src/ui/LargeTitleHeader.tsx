@@ -1,5 +1,6 @@
 import { fontScale, safeArea, Text, View, type AnimatedValue, type JSX } from "nsh";
 import { TYPE } from "./tokens";
+import { screenEdge } from "./surface";
 
 const HIDE_DISTANCE = 44;
 
@@ -25,8 +26,8 @@ export function LargeTitleHeader(props: {
       class="absolute top-0 left-0 right-0 z-20 flex-row items-center pb-2"
       style={{
         paddingTop: safeArea().top + 8,
-        paddingLeft: safeArea().left + 16,
-        paddingRight: safeArea().right + 16,
+        paddingLeft: screenEdge(16, "left"),
+        paddingRight: screenEdge(16, "right"),
         pointerEvents: "box-none",
       }}
       onLayout={(event) => props.onHeightChange?.(event.bounds.size.height)}

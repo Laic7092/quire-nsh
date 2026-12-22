@@ -9,7 +9,7 @@ import settingsIcon from "../icons/settings.svg";
 import tocIcon from "../icons/toc.svg";
 import type { Palette } from "../theme";
 import { IconButton } from "../ui/IconButton";
-import { glassSurface, isMobile } from "../ui/surface";
+import { glassSurface, screenEdge } from "../ui/surface";
 import type { ReaderSearchState } from "./searchState";
 
 export function ReaderTopChrome(props: {
@@ -30,23 +30,21 @@ export function ReaderTopChrome(props: {
         style={{ paddingTop: safeArea().top + 8, pointerEvents: "box-none" }}
       >
         <View
-          class={`h-11 flex-row items-center gap-2 ${isMobile() ? "justify-end" : "justify-between"}`}
+          class="h-11 flex-row items-center justify-between gap-2"
           style={{
             pointerEvents: "box-none",
-            paddingLeft: safeArea().left + 16,
-            paddingRight: safeArea().right + 16,
+            paddingLeft: screenEdge(16, "left"),
+            paddingRight: screenEdge(16, "right"),
           }}
         >
-          <If when={!isMobile()}>
-            <IconButton
-              icon={backIcon}
-              label="返回书架"
-              color={p().accent}
-              surface={glassSurface(true, p())}
-              onPress={props.onBack}
-              testID="reader-back"
-            />
-          </If>
+          <IconButton
+            icon={backIcon}
+            label="返回书架"
+            color={p().accent}
+            surface={glassSurface(true, p())}
+            onPress={props.onBack}
+            testID="reader-back"
+          />
           <View
             class="flex-row items-center gap-2"
             style={{ pointerEvents: "box-none" }}
@@ -115,8 +113,8 @@ export function ReaderBottomChrome(props: {
           class="flex-row items-center"
           style={{
             paddingBottom: 8,
-            paddingLeft: safeArea().left + 16,
-            paddingRight: safeArea().right + 16,
+            paddingLeft: screenEdge(16, "left"),
+            paddingRight: screenEdge(16, "right"),
             pointerEvents: "box-none",
           }}
         >

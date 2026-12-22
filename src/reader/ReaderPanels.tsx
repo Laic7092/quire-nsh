@@ -580,7 +580,7 @@ export function ImagePreview(props: {
             class="absolute top-0 right-0"
             style={{
               paddingTop: safeArea().top + 12,
-              paddingRight: safeArea().right + 12,
+              paddingRight: Math.max(12, safeArea().right),
             }}
           >
             <IconButton
