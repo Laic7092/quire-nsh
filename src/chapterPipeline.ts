@@ -10,7 +10,7 @@ export function stripChapterHead(xhtml: string): string {
     .replace(/<link\b[^>]*\brel\s*=\s*["'][^"']*\bstylesheet\b[^"']*["'][^>]*>/gi, "");
 }
 
-function inlineSvgs(html: string): string {
+export function inlineSvgImages(html: string): string {
   if (!/<svg\b/i.test(html)) return html;
   return html.replace(/<svg\b[\s\S]*?<\/svg\s*>/gi, (svg) => {
     const source = svg.includes("xmlns")
@@ -32,41 +32,35 @@ function rewriteImages(
   chapterSrc: string | undefined,
   images: Record<string, BookImageInfo>,
 ): string {
-  const tags = Array.from(html.matchAll(/<img\b[^>]*>/gi), (match) => match[0]);
-  const replacements = new Map<string, string>();
-
-  for (const tag of tags) {
-    if (replacements.has(tag)) continue;
-    const src = attr(tag, "src");
-    if (!src) {
-      replacements.set(tag, "");
-      continue;
-    }
-    if (src.startsWith("data:")) {
-      replacements.set(tag, tag);
-      continue;
-    }
+  return html.replace(/<(img|image)\b[^>]*>/gi, (tag, kind: string) => {
+    const isImg = kind.toLowerCase() === "img";
+    const attribute = isImg
+      ? "src"
+      : /\bxlink:href\s*=/i.test(tag)
+        ? "xlink:href"
+        : "href";
+    const src = attr(tag, attribute);
+    if (!src) return "";
+    if (src.startsWith("data:")) return tag;
     const resolved = resolvePath(chapterSrc ?? "", src);
     const key = imageKey(resolved);
     const info = images[key];
-    if (!info) {
-      replacements.set(tag, "");
-      continue;
-    }
-    let rewritten = tag.replace(/\bsrc\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/i, `src="quire-img:${key}"`);
+    if (!info) return "";
+    let rewritten = tag.replace(
+      new RegExp(`\\b${attribute}\\s*=\\s*("[^"]*"|'[^']*'|[^\\s>]+)`, "i"),
+      `${attribute}="quire-img:${key}"`,
+    );
     if (info.width && !/\bwidth\s*=/i.test(rewritten)) {
       rewritten = rewritten.replace(/\s*(\/?)>$/, ` width="${info.width}"$1>`);
     }
     if (info.height && !/\bheight\s*=/i.test(rewritten)) {
       rewritten = rewritten.replace(/\s*(\/?)>$/, ` height="${info.height}"$1>`);
     }
-    if (!/\balt\s*=/i.test(rewritten)) {
+    if (isImg && !/\balt\s*=/i.test(rewritten)) {
       rewritten = rewritten.replace(/\s*(\/?)>$/, ` alt=""$1>`);
     }
-    replacements.set(tag, rewritten);
-  }
-
-  return html.replace(/<img\b[^>]*>/gi, (tag) => replacements.get(tag) ?? "");
+    return rewritten;
+  });
 }
 
 export function prepareChapter(
@@ -76,7 +70,6 @@ export function prepareChapter(
   images: Record<string, BookImageInfo>,
 ): ChapterPayload {
   let html = stripChapterHead(rawHtml);
-  html = inlineSvgs(html);
   html = rewriteImages(html, chapterSrc, images);
   return css ? { html, css } : { html };
 }

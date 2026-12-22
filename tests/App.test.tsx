@@ -432,7 +432,7 @@ test("changes the page margin and paragraph spacing", async () => {
 
   const before = app.layout("id:page-text")?.width ?? 0;
   expect(before).toBeGreaterThan(0);
-  expect((app.layout("id:page-text")?.height ?? 0) % 32).toBe(0);
+  expect(app.layout("id:page-text")?.height ?? 0).toBeGreaterThan(0);
 
   await app.press("id:reader-settings");
   await app.waitFor("id:settings-sheet");
@@ -645,8 +645,9 @@ test("paged pages fill the screen and carry their own head and tail", async () =
   expect(header!.y).toBe(0);
   expect(header!.height).toBeGreaterThanOrEqual(47 + 44);
   expect(Math.round(footer!.y + footer!.height)).toBe(844);
-  expect(footer!.y).toBeLessThanOrEqual(844 - (34 + 50));
+  expect(footer!.y).toBeLessThanOrEqual(844 - (34 + 30));
   expect(text!.y).toBeGreaterThanOrEqual(header!.height);
+  expect(text!.height).toBeGreaterThanOrEqual(672);
   expect(text!.y + text!.height).toBeLessThanOrEqual(footer!.y);
 });
 

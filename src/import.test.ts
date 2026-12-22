@@ -1,5 +1,7 @@
 import { expect, test } from "nsh/test";
-import { parseEpub } from "./epub";
+import { chapterImageSources, parseEpub } from "./epub";
+import { inlineSvgImages, prepareChapter } from "./chapterPipeline";
+import { imageKey } from "./imageSize";
 import { parseTxt } from "./txt";
 import { decodeBytes, decodeGbk, htmlToText, resolveHref, resolvePath } from "./text";
 import { SAMPLE_EPUB_BASE64 } from "./fixtures/sample-epub";
@@ -229,4 +231,29 @@ test("imports a valid EPUB saved with a wrapper prefix", async () => {
   const book = await parseEpub(prefixed, "fallback");
   expect(book.title).toBe("星海拾遗");
   expect(book.chapters).toHaveLength(2);
+});
+
+test("rewrites SVG image references and inlines SVGs after resolution", () => {
+  const chapter = "OEBPS/text/cover.xhtml";
+  const source = "OEBPS/images/cover.jpg";
+  const key = imageKey(source);
+  const html = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 600 800"><image width="600" height="800" xlink:href="../images/cover.jpg"/></svg>`;
+  expect(chapterImageSources(html, chapter)).toEqual([{ path: source, mime: "image/jpeg" }]);
+  const prepared = prepareChapter(html, null, chapter, {
+    [key]: { mime: "image/jpeg", width: 600, height: 800 },
+  });
+  expect(prepared.html).toContain(`xlink:href="quire-img:${key}"`);
+  const resolved = prepared.html.replace(`quire-img:${key}`, "data:image/jpeg;base64,AA==");
+  const inlined = inlineSvgImages(resolved);
+  expect(inlined).toContain('<img src="data:image/svg+xml;base64,');
+  expect(inlined).not.toContain("<svg");
+});
+
+test("inlines arbitrary inline SVGs without dropping their content", () => {
+  const html = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="red"/></svg>';
+  const inlined = inlineSvgImages(html);
+  expect(inlined).toContain('<img src="data:image/svg+xml;base64,');
+  expect(inlined).toContain('width="24"');
+  expect(inlined).toContain('height="24"');
+  expect(inlined).not.toContain("<svg");
 });

@@ -1,5 +1,5 @@
 use crate::chapter::{
-    apply_chapter_json, chapter_title, ensure_chapter_loaded, now_ms, typography_key,
+    apply_chapter_json, ensure_chapter_loaded, now_ms, typography_key,
     ChapterStore, EnsureOutcome,
 };
 use crate::host::{
@@ -89,22 +89,17 @@ struct PageMetrics {
     text_height: f64,
 }
 
+const HEADER_HEIGHT: f64 = 44.0;
+const FOOTER_HEIGHT: f64 = 30.0;
+
 fn page_metrics(settings: &Value, width: f64, height: f64) -> PageMetrics {
+    let safe = safe_area();
     let margin = page_margin(settings).min(width * 0.25);
     let content_width = (width - margin * 2.0).max(1.0);
-    let body_line = (num(settings, "fontSize", 18.0) * num(settings, "lineHeight", 1.7))
-        .round()
-        .max(1.0);
-    let header_h = safe_area().top.0 as f64 + 44.0;
-    let footer_h = safe_area().bottom.0 as f64 + 50.0;
-    let text_top = header_h + 6.0;
-    let available = (height - header_h - footer_h - 12.0).max(1.0);
-    let rows = (available / body_line).floor();
-    let text_height = if rows >= 1.0 {
-        rows * body_line
-    } else {
-        available
-    };
+    let header_h = safe.top.0 as f64 + HEADER_HEIGHT;
+    let footer_h = safe.bottom.0 as f64 + FOOTER_HEIGHT;
+    let text_top = header_h;
+    let text_height = (height - header_h - footer_h).max(1.0);
     PageMetrics {
         margin,
         content_width,
@@ -926,7 +921,6 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                             let footer_id = if active { "reader-page-footer" } else { "reader-page-footer-idle" };
                             let page_id = if active { "reader-page" } else { "reader-page-idle" };
                             let percent_id = if active { "reader-percent" } else { "reader-percent-idle" };
-                            let title_id = if active { "reader-page-title" } else { "reader-page-title-idle" };
                             let radius = screen_radius(w, h);
                             let mut layer = view()
                                 .absolute()
@@ -973,6 +967,7 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                             }
                             if furniture {
                                 let safe_top = safe_area().top.0 as f32;
+                                let safe_bottom = safe_area().bottom.0 as f32;
                                 layer = layer
                                     .child(
                                         view()
@@ -981,23 +976,16 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                                             .right(px(0.0))
                                             .top(px(0.0))
                                             .h(px(header_h as f32))
+                                            .pt(px(safe_top))
+                                            .items_center()
+                                            .justify_center()
                                             .test_id(header_id)
                                             .child(
-                                                view()
-                                                    .absolute()
-                                                    .left(px(0.0))
-                                                    .right(px(0.0))
-                                                    .top(px(safe_top + 6.0))
-                                                    .h(px(38.0))
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .child(
-                                                        text(props.title.get())
-                                                            .allow_font_scaling(false)
-                                                            .text_size(px(12.0))
-                                                            .line_height(nsh_core::LineHeight::Points(px(16.0)))
-                                                            .text_color(palette.muted),
-                                                    ),
+                                                text(props.title.get())
+                                                    .allow_font_scaling(false)
+                                                    .text_size(px(12.0))
+                                                    .line_height(nsh_core::LineHeight::Points(px(16.0)))
+                                                    .text_color(palette.muted),
                                             ),
                                     )
                                     .child(
@@ -1007,18 +995,12 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                                             .right(px(0.0))
                                             .bottom(px(0.0))
                                             .h(px(footer_h as f32))
+                                            .pb(px(safe_bottom))
                                             .flex_row()
                                             .items_center()
                                             .justify_center()
                                             .gap_2()
                                             .test_id(footer_id)
-                                            .child(
-                                                text(chapter_title(&chapters, p.chapter))
-                                                    .allow_font_scaling(false)
-                                                    .test_id(title_id)
-                                                    .text_size(px(12.0))
-                                                    .text_color(palette.muted),
-                                            )
                                             .child(
                                                 text(format!("{} / {}", p.page_index + 1, p.page_count))
                                                     .allow_font_scaling(false)

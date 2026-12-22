@@ -2,7 +2,7 @@ import { Storage } from "nsh";
 import { exists, readFile } from "fs/promises";
 import { QuireEpub } from "quire-epub";
 import { parseEpub } from "./epub";
-import { prepareChapter } from "./chapterPipeline";
+import { inlineSvgImages, prepareChapter } from "./chapterPipeline";
 import { extractEpubImages, importEpubFiles, nativeEpubAvailable } from "./nativeEpub";
 import { decodeBytes } from "./text";
 import { bookStorage, bytesFromDataUrl, dataUrlOf } from "./bookStorage";
@@ -205,12 +205,12 @@ export async function loadChapter(id: string, index: number): Promise<ChapterPay
   }
   if (html === null) return { html: "" };
   const imageInfo = book?.images ?? {};
-  if (book?.online) return { html: await resolveImages(id, html, imageInfo) };
+  if (book?.online) return { html: inlineSvgImages(await resolveImages(id, html, imageInfo)) };
 
   const css = await readChapterCss(id, index);
   const src = book?.chapters[index]?.src;
   const prepared = prepareChapter(html, css, src, imageInfo);
-  return { ...prepared, html: await resolveImages(id, prepared.html, imageInfo) };
+  return { ...prepared, html: inlineSvgImages(await resolveImages(id, prepared.html, imageInfo)) };
 }
 
 async function removeContentFiles(id: string, book: BookText | undefined): Promise<void> {

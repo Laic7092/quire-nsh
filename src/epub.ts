@@ -542,11 +542,14 @@ export interface ChapterImageSource {
 }
 
 export function chapterImageSources(raw: string, chapterPath: string): ChapterImageSource[] {
-  if (!/<img\b/i.test(raw)) return [];
+  if (!/<(?:img|image)\b/i.test(raw)) return [];
   const out: ChapterImageSource[] = [];
   const seen = new Set<string>();
-  for (const match of raw.matchAll(/<img\b[^>]*>/gi)) {
-    const src = attr(match[0], "src");
+  for (const match of raw.matchAll(/<(?:img|image)\b[^>]*>/gi)) {
+    const tag = match[0];
+    const src = /^<img\b/i.test(tag)
+      ? attr(tag, "src")
+      : attr(tag, "xlink:href") ?? attr(tag, "href");
     if (!src || src.startsWith("data:")) continue;
     const path = resolvePath(chapterPath, src);
     if (seen.has(path)) continue;
