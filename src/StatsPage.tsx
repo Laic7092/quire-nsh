@@ -48,7 +48,7 @@ import {
 } from "./statsPanels";
 import type { BookMeta } from "./types";
 import { IconButton } from "./ui/IconButton";
-import { LARGE_TITLE_BAR_HEIGHT, LargeTitleHeader } from "./ui/LargeTitleHeader";
+import { LargeTitleHeader, largeTitleHeaderHeight } from "./ui/LargeTitleHeader";
 import { Page } from "./ui/Page";
 import { isMobile } from "./ui/surface";
 
@@ -60,6 +60,7 @@ export interface StatsPageProps {
 export function StatsPage(props: StatsPageProps) {
   const mobile = isMobile();
   const scroll = createAnimatedValue(0);
+  const headerHeight = signal(largeTitleHeaderHeight());
   const wide = computed(() => windowSize().width >= 720);
 
   const stats = signal<ReadingStats>(emptyStats());
@@ -128,6 +129,10 @@ export function StatsPage(props: StatsPageProps) {
     hoverDay.set(null);
   }
 
+  function updateHeaderHeight(height: number) {
+    if (Math.abs(headerHeight() - height) > 0.5) headerHeight.set(height);
+  }
+
   async function changeGoal(minutes: number) {
     if (stats().goalMinutes === minutes) return;
     if (mobile) Haptics.selection();
@@ -180,12 +185,17 @@ export function StatsPage(props: StatsPageProps) {
           actions={headerActions}
           testID="stats-header"
           titleTestID="stats-title"
+          onHeightChange={updateHeaderHeight}
         />
         <Scroll
           class="flex-1"
           keyboardDismissMode="interactive"
           testID="stats-scroll"
           scrollValue={scroll}
+          scrollbarInset={{
+            top: headerHeight(),
+            bottom: safeArea().bottom,
+          }}
         >
           <View
             style={{
@@ -193,7 +203,7 @@ export function StatsPage(props: StatsPageProps) {
               maxWidth: 880,
               alignSelf: "center",
               paddingHorizontal: 16,
-              paddingTop: safeArea().top + LARGE_TITLE_BAR_HEIGHT + 4,
+              paddingTop: headerHeight() + 4,
               paddingBottom: 40,
               gap: 16,
             }}

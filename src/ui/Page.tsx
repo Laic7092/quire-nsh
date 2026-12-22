@@ -97,7 +97,7 @@ export function Page(props: {
     <NavPage
       title={props.title}
       testID={props.testID}
-      headerLargeTitle={props.largeTitle ?? true}
+      headerLargeTitle={(props.largeTitle ?? true) && (props.headerVisible ?? true)}
       headerVisible={props.headerVisible ?? true}
       headerShadowVisible={false}
       animation={props.animation}

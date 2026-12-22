@@ -1,8 +1,10 @@
-import { Animated, safeArea, Text, View, type AnimatedValue, type JSX } from "nsh";
-
-export const LARGE_TITLE_BAR_HEIGHT = 60;
+import { fontScale, safeArea, Text, View, type AnimatedValue, type JSX } from "nsh";
 
 const HIDE_DISTANCE = 44;
+
+export function largeTitleHeaderHeight(): number {
+  return safeArea().top + 16 + 44 * fontScale();
+}
 
 export function LargeTitleHeader(props: {
   title: string;
@@ -10,9 +12,9 @@ export function LargeTitleHeader(props: {
   actions?: JSX.Element;
   testID?: string;
   titleTestID?: string;
+  onHeightChange?: (height: number) => void;
 }) {
-  const collapse = Animated.diffClamp(props.scroll, 0, HIDE_DISTANCE, { snap: true });
-  const opacity = collapse.interpolate({
+  const opacity = props.scroll.interpolate({
     inputRange: [0, HIDE_DISTANCE],
     outputRange: [1, 0],
   });
@@ -26,6 +28,7 @@ export function LargeTitleHeader(props: {
         paddingHorizontal: 16,
         pointerEvents: "box-none",
       }}
+      onLayout={(event) => props.onHeightChange?.(event.bounds.size.height)}
     >
       <View class="flex-1" style={{ pointerEvents: "none" }}>
         <Text

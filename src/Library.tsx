@@ -1,9 +1,9 @@
 import { computed, createAnimatedValue, effect, Image, List, safeArea, signal, Text, token, untracked, View, windowSize, type Accessor } from "nsh";
-import { ContextMenu, Menu, MenuButton, MenuItem, type MenuButtonItem } from "nsh/base";
+import { ContextMenu, Menu, MenuButton, MenuItem, MenuSeparator, type MenuButtonItem } from "nsh/base";
 import checkIcon from "./icons/check.svg";
 import cloudIcon from "./icons/cloud.svg";
 import cloudOffIcon from "./icons/cloud-off.svg";
-import filterIcon from "./icons/filter.svg";
+import moreIcon from "./icons/more.svg";
 import plusIcon from "./icons/plus.svg";
 import { sortShelfBooks } from "./shelf";
 import { loadCover } from "./store";
@@ -14,7 +14,7 @@ import { BookCover } from "./ui/BookCover";
 import { CheckMark } from "./ui/CheckMark";
 import { EmptyState } from "./ui/EmptyState";
 import { IconButton } from "./ui/IconButton";
-import { LARGE_TITLE_BAR_HEIGHT, LargeTitleHeader } from "./ui/LargeTitleHeader";
+import { LargeTitleHeader, largeTitleHeaderHeight } from "./ui/LargeTitleHeader";
 import { Page } from "./ui/Page";
 import { isMobile } from "./ui/surface";
 import { TextButton } from "./ui/TextButton";
@@ -141,22 +141,31 @@ function choiceSelected(view: ShelfView, patch: Partial<ShelfView>): boolean {
 }
 
 function displayMenuItems(view: ShelfView, selecting: boolean): MenuButtonItem[] {
+  const icons: Record<string, string> = {
+    "layout-grid": "square.grid.2x2",
+    "layout-list": "list.bullet",
+    "sort-recent": "clock",
+    "sort-title": "textformat",
+    "sort-author": "person",
+    "sort-manual": "hand.draw",
+  };
   return [
     { id: "select", label: selecting ? "完成选择" : "选择", icon: "checkmark.circle" },
     ...DISPLAY_SECTIONS.map((section) => ({
       id: section.id,
-      label: section.label,
+      label: section.id === "sort" ? section.label : "",
       inline: true,
       singleSelection: true,
       items: section.choices.map((choice) => ({
         id: choice.id,
         label: choice.label,
+        icon: icons[choice.id],
         checked: choiceSelected(view, choice.patch),
       })),
     })),
     {
       id: "actions",
-      label: "操作",
+      label: "",
       inline: true,
       items: [
         { id: "sync", label: "同步与备份", icon: "icloud.and.arrow.up" },
@@ -219,14 +228,13 @@ function DisplayMenu(props: {
       <MenuButton
         testID="shelf-display"
         items={displayMenuItems(props.view(), props.selecting())}
-        title="显示与排序"
         accessibilityLabel="显示与排序"
         onSelect={(event) => select(event.id)}
         class="items-center justify-center active:opacity-70"
         style={{ width: 44, height: 44, borderRadius: 22 }}
       >
         <Image
-          src={filterIcon}
+          src={moreIcon}
           accessibilityElementsHidden
           style={{ width: 22, height: 22, tintColor: token("primary") }}
           fadeDuration={0}
@@ -240,7 +248,7 @@ function DisplayMenu(props: {
       trigger={
         <IconButton
           testID="shelf-display"
-          icon={filterIcon}
+          icon={moreIcon}
           label="显示与排序"
           onPress={() => {}}
         />
@@ -256,18 +264,14 @@ function DisplayMenu(props: {
           {props.selecting() ? "完成选择" : "选择"}
         </Text>
       </MenuItem>
+      <MenuSeparator class="mx-2 my-1 h-px bg-border" />
       <Each of={DISPLAY_SECTIONS} key={(section) => section.id}>
-        {(section, sectionIndex) => (
+        {(section) => (
           <>
-            <Text
-              class={
-                sectionIndex() === 0
-                  ? "px-3 pb-1 pt-2 text-xs text-muted-foreground"
-                  : "px-3 pb-1 pt-3 text-xs text-muted-foreground"
-              }
-            >
-              {section().label}
-            </Text>
+            <If when={section().id === "sort"}>
+              <MenuSeparator class="mx-2 my-1 h-px bg-border" />
+              <Text class="px-3 pb-1 pt-3 text-xs text-muted-foreground">{section().label}</Text>
+            </If>
             <Each of={section().choices} key={(choice) => choice.id}>
               {(choice) => (
                 <DisplayOption
@@ -281,7 +285,7 @@ function DisplayMenu(props: {
           </>
         )}
       </Each>
-      <Text class="px-3 pb-1 pt-3 text-xs text-muted-foreground">操作</Text>
+      <MenuSeparator class="mx-2 my-1 h-px bg-border" />
       <MenuItem
         testID="sync-open"
         onSelect={props.onSync}
@@ -493,6 +497,7 @@ export function Library(props: LibraryProps) {
   const selecting = signal(false);
   const selectedIds = signal<Set<string>>(new Set());
   const scroll = createAnimatedValue(0);
+  const headerHeight = signal(largeTitleHeaderHeight());
 
   function coverKey(book: BookMeta): string {
     return book.online?.coverUrl || book.cover?.key || "";
@@ -575,6 +580,10 @@ export function Library(props: LibraryProps) {
   );
   const selectedCount = computed(() => selectedBooks().length);
   const allSelected = computed(() => count() > 0 && selectedCount() === count());
+
+  function updateHeaderHeight(height: number) {
+    if (Math.abs(headerHeight() - height) > 0.5) headerHeight.set(height);
+  }
 
   function toggleSelecting() {
     const next = !selecting();
@@ -671,6 +680,7 @@ export function Library(props: LibraryProps) {
           actions={headerActions}
           testID="library-header"
           titleTestID="library-title"
+          onHeightChange={updateHeaderHeight}
         />
         <List
           keyboardDismissMode="interactive"
@@ -683,14 +693,18 @@ export function Library(props: LibraryProps) {
             props.view().layout === "list" ? 82 : Math.round(tileCoverHeight() + 48)
           }
           scrollValue={scroll}
+          scrollbarInset={{
+            top: headerHeight(),
+            bottom: safeArea().bottom,
+          }}
           contentStyle={
             props.view().layout === "list"
               ? {
-                  paddingTop: safeArea().top + LARGE_TITLE_BAR_HEIGHT,
+                  paddingTop: headerHeight(),
                   paddingBottom: 40 + (selecting() ? 72 : 0),
                 }
               : {
-                  paddingTop: safeArea().top + LARGE_TITLE_BAR_HEIGHT,
+                  paddingTop: headerHeight(),
                   paddingHorizontal: 12,
                   paddingBottom: 40 + (selecting() ? 72 : 0),
                 }
