@@ -7,6 +7,7 @@ import {
   keymap,
   List,
   safeAreaInsets,
+  Scroll,
   signal,
   Text,
   token,
@@ -23,14 +24,25 @@ import searchIcon from "../icons/search.svg";
 import { findDuplicateBook } from "../dedupe";
 import stopIcon from "../icons/stop.svg";
 import { engineAvailable } from "../legado/engine";
+import { searchRssSources, type RssSearchHit } from "../legado/rss";
 import {
   cancelSearch,
   normalizeSearchText,
   rankSearchHits,
   searchSources,
 } from "../legado/search";
-import { loadSources, seedSourceVariable, sourcesRevision } from "../legado/sources";
-import type { BookSourceEntry, SourceSearchHit } from "../legado/types";
+import {
+  loadSources,
+  seedSourceVariable,
+  sourceKindOf,
+  sourcesRevision,
+} from "../legado/sources";
+import type {
+  BookSourceEntry,
+  RssArticle,
+  RssSourceEntry,
+  SourceSearchHit,
+} from "../legado/types";
 import { messageOf } from "../theme";
 import { EmptyState } from "../ui/EmptyState";
 import { hapticImpact, hapticSelection } from "../ui/haptics";
@@ -40,8 +52,28 @@ import { Page } from "../ui/Page";
 import { isMobile } from "../ui/surface";
 import { ICON_SIZE, KEYBOARD_INSET, touchHitSlop, touchRowClass, touchTargetSize } from "../ui/tokens";
 import type { BookMeta } from "../types";
-import { SearchHitCard } from "./cards";
+import { RssArticleCard, SearchHitCard } from "./cards";
 import { ListNote } from "./ListStatus";
+import { RssArticleSheet } from "./RssArticleSheet";
+import { SourceWebView, type WebPage } from "./SourceWebView";
+
+type SearchKind = "all" | "text" | "audio" | "video" | "rss";
+
+const KIND_OPTIONS: { id: SearchKind; label: string }[] = [
+  { id: "all", label: "全部" },
+  { id: "text", label: "书籍" },
+  { id: "audio", label: "音频" },
+  { id: "video", label: "视频" },
+  { id: "rss", label: "订阅" },
+];
+
+function scopeSourceLabel(kind: SearchKind): string {
+  if (kind === "text") return "书源";
+  if (kind === "audio") return "音频源";
+  if (kind === "video") return "视频源";
+  if (kind === "rss") return "订阅源";
+  return "源";
+}
 
 export interface SearchPageProps {
   books: Accessor<BookMeta[]>;
@@ -68,12 +100,19 @@ export function SearchPage(props: SearchPageProps) {
   const matchScope = signal<"all" | "title" | "author">("all");
   const coverOnly = signal(false);
   const hideAdded = signal(false);
+  const kindScope = signal<SearchKind>("text");
   const searching = signal(false);
   const stopped = signal(false);
   const refreshing = signal(false);
   const hits = signal<SourceSearchHit[]>([]);
+  const rssHits = signal<RssSearchHit[]>([]);
+  const rssOpen = signal(false);
+  const rssTarget = signal<RssArticle | null>(null);
+  const rssSource = signal<RssSourceEntry | null>(null);
+  const web = signal<WebPage | null>(null);
   const searchNote = signal("");
   let cancelled = false;
+  let searchSeq = 0;
   let searchInput: InputRef | undefined;
 
   const rankedHits = computed(() => rankSearchHits(hits(), searchedQuery()));
@@ -139,51 +178,66 @@ export function SearchPage(props: SearchPageProps) {
     Keyboard.dismiss();
   }
 
-  async function search() {
-    if (searching()) return;
-    const key = query().trim();
-    if (!key) {
-      searchNote.set("输入书名或作者");
-      return;
-    }
-    const active = sources().filter((source) => source.enabled);
+  async function searchBooks(key: string) {
+    const current = kindScope();
+    const scope: "all" | "text" | "audio" | "video" = current === "rss" ? "all" : current;
+    const active = sources().filter((source) => {
+      if (!source.enabled) return false;
+      const kind = sourceKindOf(source);
+      if (kind === "unsupported") return false;
+      return scope === "all" ? true : kind === scope;
+    });
     if (active.length === 0) {
-      searchNote.set("先导入并启用书源");
+      searchNote.set(
+        sources().length === 0
+          ? "先导入书源"
+          : scope === "text"
+            ? "没有启用的书源"
+            : scope === "audio"
+              ? "没有启用的音频源"
+              : scope === "video"
+                ? "没有启用的视频源"
+                : "没有可用的书源",
+      );
       return;
     }
+    const seq = ++searchSeq;
     hapticSelection();
     searching.set(true);
     stopped.set(false);
     searchedQuery.set(key);
     hits.set([]);
-    searchNote.set(`正在搜索 ${active.length} 个书源…`);
+    rssHits.set([]);
+    searchNote.set(`正在搜索 ${active.length} 个${scopeSourceLabel(scope)}…`);
     const exactQuery = normalizeSearchText(key);
-    let shouldStop = false;
     const timer = setTimeout(() => {
-      if (!cancelled && searching() && hits().length === 0) searchNote.set("还在搜索…");
+      if (!cancelled && seq === searchSeq && searching() && hits().length === 0) {
+        searchNote.set("还在搜索…");
+      }
     }, 4000);
     try {
       const result = await searchSources(
         key,
-        () => shouldStop || cancelled,
+        () => stopped() || cancelled || seq !== searchSeq,
         (batch, progress) => {
-          if (cancelled || shouldStop) return;
+          if (cancelled || stopped() || seq !== searchSeq) return;
           if (batch.length > 0) hits.set([...hits(), ...batch]);
           const exact = hits().filter((hit) => isExactHit(hit, exactQuery)).length;
           const failed = progress.failed > 0 ? `，${progress.failed} 个失败` : "";
           const found = hits().length;
           searchNote.set(
-            `已搜索 ${progress.done}/${progress.total} 个书源 · ${found} 个结果${
+            `已搜索 ${progress.done}/${progress.total} 个${scopeSourceLabel(scope)} · ${found} 个结果${
               exact > 0 ? `（精确 ${exact}）` : ""
             }${failed}`,
           );
         },
+        { kind: scope },
       );
-      if (cancelled) return;
+      if (cancelled || seq !== searchSeq) return;
       const exact = hits().filter((hit) => isExactHit(hit, exactQuery)).length;
-      const failed = result.failed > 0 ? `，${result.failed} 个书源失败` : "";
+      const failed = result.failed > 0 ? `，${result.failed} 个${scopeSourceLabel(scope)}失败` : "";
       const exactNote = exact > 0 ? `，其中精确匹配 ${exact} 个` : "";
-      if (shouldStop) {
+      if (stopped()) {
         searchNote.set(`已停止，找到 ${result.hits.length} 个结果${exactNote}${failed}`);
       } else if (result.hits.length === 0) {
         searchNote.set(`没有找到结果${failed}`);
@@ -191,11 +245,77 @@ export function SearchPage(props: SearchPageProps) {
         searchNote.set(`找到 ${result.hits.length} 个结果${exactNote}${failed}`);
       }
     } catch (error) {
-      if (!cancelled) searchNote.set(messageOf(error));
+      if (!cancelled && seq === searchSeq) searchNote.set(messageOf(error));
     } finally {
       clearTimeout(timer);
-      if (!cancelled) searching.set(false);
+      if (!cancelled && seq === searchSeq) searching.set(false);
     }
+  }
+
+  async function searchRss(key: string) {
+    const seq = ++searchSeq;
+    hapticSelection();
+    searching.set(true);
+    stopped.set(false);
+    searchedQuery.set(key);
+    hits.set([]);
+    rssHits.set([]);
+    searchNote.set("正在读取订阅源…");
+    try {
+      const result = await searchRssSources(
+        key,
+        () => stopped() || cancelled || seq !== searchSeq,
+        (batch, progress) => {
+          if (cancelled || stopped() || seq !== searchSeq) return;
+          if (batch.length > 0) rssHits.set([...rssHits(), ...batch]);
+          const failed = progress.failed > 0 ? `，${progress.failed} 个失败` : "";
+          searchNote.set(
+            `已搜索 ${progress.done}/${progress.total} 个订阅源 · ${rssHits().length} 篇文章${failed}`,
+          );
+        },
+      );
+      if (cancelled || seq !== searchSeq) return;
+      const failed = result.failed > 0 ? `，${result.failed} 个订阅源失败` : "";
+      if (stopped()) {
+        searchNote.set(`已停止，找到 ${result.hits.length} 篇文章${failed}`);
+      } else if (result.total === 0) {
+        searchNote.set("先导入并启用订阅源");
+      } else if (result.hits.length === 0) {
+        searchNote.set(`没有找到订阅文章${failed}`);
+      } else {
+        searchNote.set(`找到 ${result.hits.length} 篇文章${failed}`);
+      }
+    } catch (error) {
+      if (!cancelled && seq === searchSeq) searchNote.set(messageOf(error));
+    } finally {
+      if (!cancelled && seq === searchSeq) searching.set(false);
+    }
+  }
+
+  async function search() {
+    if (searching()) return;
+    const key = query().trim();
+    if (!key) {
+      searchNote.set(kindScope() === "rss" ? "输入文章标题或关键词" : "输入书名或作者");
+      return;
+    }
+    if (kindScope() === "rss") await searchRss(key);
+    else await searchBooks(key);
+  }
+
+  function selectKind(kind: SearchKind) {
+    if (kindScope() === kind) return;
+    hapticSelection();
+    kindScope.set(kind);
+    searchSeq += 1;
+    cancelSearch();
+    searching.set(false);
+    stopped.set(false);
+    hits.set([]);
+    rssHits.set([]);
+    searchedQuery.set("");
+    searchNote.set("");
+    if (query().trim()) void search();
   }
 
   function stopSearch() {
@@ -360,16 +480,47 @@ export function SearchPage(props: SearchPageProps) {
     </MenuButton>
   );
 
-  const iosHeaderItems = (): HeaderItem[] => [
-    {
-      key: "discover-exact",
-      symbol: filtersActive()
-        ? "line.3.horizontal.decrease.circle.fill"
-        : "line.3.horizontal.decrease.circle",
-      label: filtersActive() ? "筛选：已启用" : "筛选",
-      menu: nativeFilterItems(),
-    },
-  ];
+  const iosHeaderItems = (): HeaderItem[] =>
+    kindScope() === "rss"
+      ? []
+      : [
+          {
+            key: "discover-exact",
+            symbol: filtersActive()
+              ? "line.3.horizontal.decrease.circle.fill"
+              : "line.3.horizontal.decrease.circle",
+            label: filtersActive() ? "筛选：已启用" : "筛选",
+            menu: nativeFilterItems(),
+          },
+        ];
+
+  const headerActions = (
+    <If when={kindScope() !== "rss"}>
+      {filterButton}
+    </If>
+  );
+
+  const openRssHit = (hit: RssSearchHit) => {
+    hapticImpact();
+    rssSource.set(hit.source);
+    rssTarget.set(hit.article);
+    rssOpen.set(true);
+  };
+
+  const handleRssAction = (id: string, article: RssArticle) => {
+    if (id === "open") {
+      const hit = rssHits().find((item) => item.article.link === article.link);
+      if (hit) openRssHit(hit);
+    } else if (id === "openWeb") {
+      if (!article.link) return;
+      hapticImpact();
+      web.set({ url: article.link, title: article.title || "文章", note: "订阅文章" });
+    } else if (id === "copyLink") {
+      if (!article.link) return;
+      hapticImpact();
+      void Clipboard.writeText(article.link).catch(() => {});
+    }
+  };
 
   return (
     <Page
@@ -377,7 +528,7 @@ export function SearchPage(props: SearchPageProps) {
       largeTitle={false}
       testID="discover-search-page"
       iosHeaderItems={iosHeaderItems()}
-      actions={filterButton}
+      actions={headerActions}
       desktopBack={{ label: "返回发现", testID: "discover-search-back", onPress: props.onBack }}
     >
       <View class="flex-1 bg-background" style={{ paddingBottom: KEYBOARD_INSET }}>
@@ -409,9 +560,9 @@ export function SearchPage(props: SearchPageProps) {
                 }}
                 autoFocus={!isMobile()}
                 testID="discover-search-input"
-                accessibilityLabel="搜索书名或作者"
+                accessibilityLabel={kindScope() === "rss" ? "搜索订阅文章" : "搜索书名或作者"}
                 value={query()}
-                placeholder="搜索书名或作者"
+                placeholder={kindScope() === "rss" ? "搜索订阅文章" : "搜索书名或作者"}
                 returnKeyType="search"
                 autoCapitalize="none"
                 onFocus={() => searchFocused.set(true)}
@@ -459,71 +610,158 @@ export function SearchPage(props: SearchPageProps) {
               </Text>
             </If>
           </View>
+          <Scroll horizontal scrollbar={false} class="w-full pt-2">
+            <View class="flex-row items-center gap-2">
+              <Each of={KIND_OPTIONS} key={(item) => item.id}>
+                {(item) => (
+                  <View
+                    testID={`discover-search-scope-${item().id}`}
+                    role="button"
+                    accessibilityLabel={item().label}
+                    accessibilityState={{ selected: kindScope() === item().id }}
+                    onPress={() => selectKind(item().id)}
+                    class="rounded-full px-3 py-1 active:opacity-70"
+                    style={{
+                      backgroundColor:
+                        kindScope() === item().id ? token("primary") : token("muted"),
+                    }}
+                  >
+                    <Text
+                      class="text-xs font-medium"
+                      style={{
+                        color:
+                          kindScope() === item().id
+                            ? token("primary-foreground")
+                            : token("foreground"),
+                      }}
+                    >
+                      {item().label}
+                    </Text>
+                  </View>
+                )}
+              </Each>
+            </View>
+          </Scroll>
         </View>
 
-        <List
-          keyboardDismissMode="interactive"
-          class="flex-1"
-          testID="discover-results"
-          each={visibleHits()}
-          keyExtractor={(hit, index) => `${hit.sourceId}:${hit.bookUrl}:${index}`}
-          refreshing={refreshing()}
-          onRefresh={() => void refreshSearch()}
-          contentStyle={{ paddingBottom: insets().bottom + 32 }}
-          separator={<View class="mx-4 h-px bg-border" />}
-          header={
-            <ListNote
-              testID="discover-search-note"
-              note={searchNote}
-              busy={searching}
-              hasItems={() => hits().length > 0}
-              loadingLabel="正在搜索"
-            />
-          }
-          footer={
-            <If
-              when={
-                hits().length > 0 &&
-                filtersActive() &&
-                visibleHits().length === 0
+        <If
+          when={kindScope() === "rss"}
+          else={
+            <List
+              keyboardDismissMode="interactive"
+              class="flex-1"
+              testID="discover-results"
+              each={visibleHits()}
+              keyExtractor={(hit, index) => `${hit.sourceId}:${hit.bookUrl}:${index}`}
+              refreshing={refreshing()}
+              onRefresh={() => void refreshSearch()}
+              contentStyle={{ paddingBottom: insets().bottom + 32 }}
+              separator={<View class="mx-4 h-px bg-border" />}
+              header={
+                <ListNote
+                  testID="discover-search-note"
+                  note={searchNote}
+                  busy={searching}
+                  hasItems={() => hits().length > 0}
+                  loadingLabel="正在搜索"
+                />
               }
-            >
-              <EmptyState
-                testID="discover-filter-empty"
-                style={{ paddingVertical: 32 }}
-                note="当前筛选没有匹配结果"
-              />
-            </If>
-          }
-          empty={
-            <EmptyState
-              testID="discover-empty"
-              style={{ paddingVertical: 40 }}
-              action={
-                <If when={searching()}>
-                  <LoadingBar label="正在搜索" width={140} />
+              footer={
+                <If
+                  when={
+                    hits().length > 0 &&
+                    filtersActive() &&
+                    visibleHits().length === 0
+                  }
+                >
+                  <EmptyState
+                    testID="discover-filter-empty"
+                    style={{ paddingVertical: 32 }}
+                    note="当前筛选没有匹配结果"
+                  />
                 </If>
               }
-              note={
-                !available
-                  ? "当前平台不支持书源引擎"
-                  : searchNote() || (sources().length === 0 ? "还没有书源" : undefined)
+              empty={
+                <EmptyState
+                  testID="discover-empty"
+                  style={{ paddingVertical: 40 }}
+                  action={
+                    <If when={searching()}>
+                      <LoadingBar label="正在搜索" width={140} />
+                    </If>
+                  }
+                  note={
+                    !available
+                      ? "当前平台不支持书源引擎"
+                      : searchNote() || (sources().length === 0 ? "还没有书源" : undefined)
+                  }
+                />
               }
-            />
+            >
+              {(hit, index) => (
+                <SearchHitCard
+                  hit={hit()}
+                  testID={`discover-result-${index()}`}
+                  onPress={() => {
+                    hapticImpact();
+                    props.onOpenDetail(hit());
+                  }}
+                  onAction={handleHitAction}
+                />
+              )}
+            </List>
           }
         >
-          {(hit, index) => (
-            <SearchHitCard
-              hit={hit()}
-              testID={`discover-result-${index()}`}
-              onPress={() => {
-                hapticImpact();
-                props.onOpenDetail(hit());
-              }}
-              onAction={handleHitAction}
-            />
-          )}
-        </List>
+          <List
+            keyboardDismissMode="interactive"
+            class="flex-1"
+            testID="discover-search-rss-results"
+            each={rssHits()}
+            keyExtractor={(hit, index) => `${hit.source.id}:${hit.article.link || hit.article.title}:${index}`}
+            refreshing={refreshing()}
+            onRefresh={() => void refreshSearch()}
+            contentStyle={{ paddingBottom: insets().bottom + 32 }}
+            separator={<View class="mx-4 h-px bg-border" />}
+            header={
+              <ListNote
+                testID="discover-search-note"
+                note={searchNote}
+                busy={searching}
+                hasItems={() => rssHits().length > 0}
+                loadingLabel="正在搜索"
+              />
+            }
+            empty={
+              <EmptyState
+                testID="discover-empty"
+                style={{ paddingVertical: 40 }}
+                action={
+                  <If when={searching()}>
+                    <LoadingBar label="正在搜索" width={140} />
+                  </If>
+                }
+                note={!available ? "当前平台不支持书源引擎" : searchNote() || "搜索订阅文章"}
+              />
+            }
+          >
+            {(hit, index) => (
+              <RssArticleCard
+                article={hit().article}
+                sourceName={hit().source.name}
+                testID={`discover-search-rss-result-${index()}`}
+                onPress={() => openRssHit(hit())}
+                onAction={handleRssAction}
+              />
+            )}
+          </List>
+        </If>
+        <RssArticleSheet
+          open={rssOpen}
+          source={rssSource}
+          article={rssTarget}
+          onOpenChange={(open) => rssOpen.set(open)}
+        />
+        <SourceWebView page={web} onClose={() => web.set(null)} />
       </View>
     </Page>
   );

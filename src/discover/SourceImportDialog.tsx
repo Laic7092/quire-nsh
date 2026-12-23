@@ -24,21 +24,22 @@ export function SourceImportDialog(props: {
     busy.set(true);
     try {
       const result = await importBookSources(value);
-      const imported = result.added > 0 || result.rssAdded > 0;
+      const imported = result.added > 0 || result.rssAdded > 0 || result.replaceAdded > 0;
       if (imported) {
         text.set("");
         const parts: string[] = [];
         if (result.added > 0) parts.push(`${result.added} 个书源`);
         if (result.rssAdded > 0) parts.push(`${result.rssAdded} 个订阅源`);
+        if (result.replaceAdded > 0) parts.push(`${result.replaceAdded} 条净化规则`);
         showToast(`已导入 ${parts.join("、")}`);
         props.onImported();
         props.onOpenChange(false);
       } else {
-        const skipped = result.skipped + result.rssSkipped;
+        const skipped = result.skipped + result.rssSkipped + result.replaceSkipped;
         showToast(
           skipped > 0
-            ? `这 ${skipped} 个来源已经导入过了`
-            : "没有找到书源或订阅源规则",
+            ? `这 ${skipped} 个来源或规则已经导入过了`
+            : "没有找到书源、订阅源或净化规则",
           { testID: "source-import-note" },
         );
       }

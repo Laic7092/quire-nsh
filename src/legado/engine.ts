@@ -8,6 +8,7 @@ import type {
   RssPage,
   SourceBook,
   SourceBrowserRequest,
+  MediaContent,
   SourceCookie,
   SourceDownloadResult,
   WebViewCapture,
@@ -218,19 +219,45 @@ export async function importSourceText(
 ): Promise<{
   bookSources: Record<string, unknown>[];
   rssSources: Record<string, unknown>[];
+  replaceRules: Record<string, unknown>[];
   unknown: number;
 }> {
   await openEngine();
   const parsed = JSON.parse(await invoke(Legado.import(text))) as {
     bookSources?: Record<string, unknown>[];
     rssSources?: Record<string, unknown>[];
+    replaceRules?: Record<string, unknown>[];
     unknown?: number;
   };
   return {
     bookSources: parsed.bookSources ?? [],
     rssSources: parsed.rssSources ?? [],
+    replaceRules: parsed.replaceRules ?? [],
     unknown: parsed.unknown ?? 0,
   };
+}
+
+export function applyReplaceRules(
+  text: string,
+  rulesJson: string,
+  contextJson: string,
+  target: "title" | "content",
+): string {
+  if (!engineAvailable()) return text;
+  const api = Legado as unknown as {
+    applyReplace?: (
+      text: string,
+      rulesJson: string,
+      contextJson: string,
+      target: string,
+    ) => string;
+  };
+  if (typeof api.applyReplace !== "function") return text;
+  try {
+    return api.applyReplace.call(Legado, text, rulesJson, contextJson, target);
+  } catch {
+    return text;
+  }
 }
 
 export async function searchSource(
@@ -328,14 +355,14 @@ export async function clearSourceCookies(sourceJson: string): Promise<void> {
   await invoke(Legado.clearCookies(sourceJson));
 }
 
-export async function evalSource(
-  sourceJson: string,
-  script: string,
-  input = "",
-  baseUrl = "",
-): Promise<string> {
+export async function getSourceVariable(sourceJson: string): Promise<string> {
   await openEngine();
-  return invoke(Legado.eval(sourceJson, script, input, baseUrl));
+  return invoke(Legado.sourceVariable(sourceJson));
+}
+
+export async function setSourceVariable(sourceJson: string, value: string): Promise<void> {
+  await openEngine();
+  await invoke(Legado.setSourceVariable(sourceJson, value));
 }
 
 export async function fetchInfo(sourceJson: string, bookUrl: string): Promise<EngineBook> {
@@ -364,6 +391,20 @@ export async function fetchChapterText(
   return retryWithBrowser(sourceJson, () =>
     invoke(Legado.content(sourceJson, JSON.stringify(book), JSON.stringify(chapter))),
   );
+}
+
+export async function fetchMediaContent(
+  sourceJson: string,
+  book: EngineBook,
+  chapter: EngineChapter,
+): Promise<MediaContent> {
+  await openEngine();
+  return retryWithBrowser(sourceJson, async () => {
+    const parsed = JSON.parse(
+      await invoke(Legado.mediaContent(sourceJson, JSON.stringify(book), JSON.stringify(chapter))),
+    ) as MediaContent;
+    return parsed;
+  });
 }
 
 export async function downloadSourceFile(

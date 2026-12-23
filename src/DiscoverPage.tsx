@@ -21,6 +21,7 @@ import {
 import type { MenuItem as SystemMenuItem } from "nsh/desktop";
 import filterIcon from "./icons/filter.svg";
 import moreIcon from "./icons/more.svg";
+import rssIcon from "./icons/rss.svg";
 import searchIcon from "./icons/search.svg";
 import { MENU_POPUP, SearchHitCard } from "./discover/cards";
 import { ListNote, LoadMoreFooter } from "./discover/ListStatus";
@@ -55,7 +56,6 @@ export interface DiscoverPageProps {
 }
 
 const MORE_ITEMS = [
-  { id: "rss", label: "订阅", icon: "newspaper" },
   { id: "manage", label: "管理书源", icon: "list.bullet.rectangle" },
   { id: "import", label: "导入书源", icon: "plus" },
 ] as const;
@@ -65,11 +65,10 @@ function moreMenuItems(): MenuButtonItem[] {
 }
 
 function nativeMoreMenuItems(
-  onOpenRss: () => void,
   onManage: () => void,
   onImport: () => void,
 ): SystemMenuItem[] {
-  const actions = { rss: onOpenRss, manage: onManage, import: onImport };
+  const actions = { manage: onManage, import: onImport };
   return MORE_ITEMS.map((item) => ({
     label: item.label,
     symbol: item.icon,
@@ -78,12 +77,10 @@ function nativeMoreMenuItems(
 }
 
 function MoreMenu(props: {
-  onOpenRss: () => void;
   onManage: () => void;
   onImport: () => void;
 }) {
   const actions: Record<string, () => void> = {
-    rss: props.onOpenRss,
     manage: props.onManage,
     import: props.onImport,
   };
@@ -293,11 +290,16 @@ export function DiscoverPage(props: DiscoverPageProps) {
         label="搜索"
         onPress={props.onOpenSearch}
       />
-      <MoreMenu
-        onOpenRss={() => {
+      <IconButton
+        testID="discover-rss-open"
+        icon={rssIcon}
+        label="订阅"
+        onPress={() => {
           hapticSelection();
           props.onOpenRss();
         }}
+      />
+      <MoreMenu
         onManage={() => props.onOpenManage()}
         onImport={() => importOpen.set(true)}
       />
@@ -312,11 +314,19 @@ export function DiscoverPage(props: DiscoverPageProps) {
       onPress: props.onOpenSearch,
     },
     {
+      key: "discover-rss-open",
+      symbol: "newspaper",
+      label: "订阅",
+      onPress: () => {
+        hapticSelection();
+        props.onOpenRss();
+      },
+    },
+    {
       key: "discover-more",
       symbol: "ellipsis.circle",
       label: "更多",
       menu: nativeMoreMenuItems(
-        props.onOpenRss,
         () => props.onOpenManage(),
         () => importOpen.set(true),
       ),

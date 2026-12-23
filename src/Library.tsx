@@ -1,5 +1,6 @@
-import { computed, createAnimatedValue, effect, Image, List, safeArea, signal, Text, token, untracked, View, windowSize, type Accessor, type ViewRef } from "nsh";
+import { computed, createAnimatedValue, effect, Image, List, platform, safeArea, signal, Text, token, untracked, View, windowSize, type Accessor, type ViewRef } from "nsh";
 import { ContextMenu, Menu, MenuButton, MenuItem, MenuSeparator, type MenuButtonItem } from "nsh/base";
+import { Icon as TabBarIcon, TabBar, type TabBarItem } from "nsh/mobile";
 import checkIcon from "./icons/check.svg";
 import cloudIcon from "./icons/cloud.svg";
 import cloudOffIcon from "./icons/cloud-off.svg";
@@ -16,8 +17,7 @@ import { EmptyState } from "./ui/EmptyState";
 import { IconButton } from "./ui/IconButton";
 import { LargeTitleHeader, largeTitleHeaderHeight } from "./ui/LargeTitleHeader";
 import { Page } from "./ui/Page";
-import { glassSurface, isMobile, screenEdge, tabBarClearance } from "./ui/surface";
-import { TextButton } from "./ui/TextButton";
+import { glassSurface, isIOS, isMobile, screenEdge, tabBarClearance } from "./ui/surface";
 import { ICON_SIZE, touchRowClass, touchTargetSize } from "./ui/tokens";
 
 const GRID_TILE_PAD_X = 12;
@@ -37,6 +37,7 @@ export interface LibraryProps {
   onBackup: (book: BookMeta) => void;
   onRelease: (book: BookMeta) => void;
   onDrop: (items: { name: string; file?: File; uri?: string }[]) => void;
+  onSelectingChange?: (selecting: boolean) => void;
 }
 
 interface ShelfActions {
@@ -103,6 +104,9 @@ function fileName(uri: string): string {
 }
 
 const BOOK_MENU_POPUP = "min-w-40 rounded-xl border border-border bg-card p-1 shadow-lg";
+const SELECT_ALL_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5l1.5 1.5L7 5.5"/><path d="M3 12l1.5 1.5L7 11"/><path d="M3 17.5l1.5 1.5L7 16.5"/><path d="M10 6h11"/><path d="M10 12h11"/><path d="M10 18h11"/></svg>`;
+const DELETE_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`;
+const DONE_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>`;
 
 interface DisplayChoice {
   id: string;
@@ -300,6 +304,55 @@ function DisplayMenu(props: {
         class="rounded-lg px-3 py-2 active:bg-muted"
       >
         <Text class="text-sm text-foreground">同步与备份</Text>
+      </MenuItem>
+    </Menu>
+  );
+}
+
+function SelectionMenu(props: {
+  allSelected: Accessor<boolean>;
+  selectedCount: Accessor<number>;
+  onSelectAll: () => void;
+  onDelete: () => void;
+  onDone: () => void;
+}) {
+  return (
+    <Menu
+      trigger={
+        <IconButton
+          testID="shelf-selection-menu"
+          icon={moreIcon}
+          label="选择操作"
+          onPress={() => {}}
+        />
+      }
+      popupClass={BOOK_MENU_POPUP}
+    >
+      <MenuItem
+        testID="shelf-select-all"
+        onSelect={props.onSelectAll}
+        class="rounded-lg px-3 py-2 active:bg-muted"
+      >
+        <Text class="text-sm text-foreground">
+          {props.allSelected() ? "取消全选" : "全选"}
+        </Text>
+      </MenuItem>
+      <MenuItem
+        testID="shelf-batch-delete"
+        disabled={props.selectedCount() === 0}
+        destructive
+        onSelect={props.onDelete}
+        class="rounded-lg px-3 py-2 data-destructive:text-destructive active:bg-muted disabled:opacity-40"
+      >
+        <Text class="text-sm">删除</Text>
+      </MenuItem>
+      <MenuSeparator class="mx-2 my-1 h-px bg-border" />
+      <MenuItem
+        testID="shelf-select-done"
+        onSelect={props.onDone}
+        class="rounded-lg px-3 py-2 active:bg-muted"
+      >
+        <Text class="text-sm text-foreground">完成</Text>
       </MenuItem>
     </Menu>
   );
@@ -633,10 +686,12 @@ export function Library(props: LibraryProps) {
     wasSelecting = current;
   });
 
+
   function toggleSelecting() {
     const next = !selecting();
     selecting.set(next);
     if (!next) selectedIds.set(new Set());
+    props.onSelectingChange?.(next);
   }
 
   function toggleSelected(id: string) {
@@ -662,6 +717,7 @@ export function Library(props: LibraryProps) {
     if (deleted !== false) {
       selectedIds.set(new Set());
       selecting.set(false);
+      props.onSelectingChange?.(false);
     }
   }
 
@@ -672,36 +728,64 @@ export function Library(props: LibraryProps) {
     onBackup: props.onBackup,
     onRelease: props.onRelease,
   });
+  const selectionTabItems = (): TabBarItem[] =>
+    isIOS()
+      ? [
+          {
+            title: allSelected() ? "取消全选" : "全选",
+            icon: (
+              <TabBarIcon
+                symbol={allSelected() ? "checkmark.circle.fill" : "checkmark.circle"}
+              />
+            ),
+          },
+          { title: "删除", icon: <TabBarIcon symbol="trash" /> },
+          { title: "完成", icon: <TabBarIcon symbol="checkmark" /> },
+        ]
+      : [
+          {
+            title: allSelected() ? "取消全选" : "全选",
+            icon: <TabBarIcon svg={SELECT_ALL_TAB_SVG} />,
+          },
+          { title: "删除", icon: <TabBarIcon svg={DELETE_TAB_SVG} /> },
+          { title: "完成", icon: <TabBarIcon svg={DONE_TAB_SVG} /> },
+        ];
+
+  function handleSelectionTab(event: { index: number }) {
+    if (event.index === 0) toggleAllSelected();
+    else if (event.index === 1) void deleteSelected();
+    else if (event.index === 2) toggleSelecting();
+  }
+
   const headerActions = (
-    <View class="flex-row items-center gap-1">
-      <If when={selecting()}>
-        <TextButton
-          testID="shelf-select-all"
-          label={allSelected() ? "取消全选" : "全选"}
-          color={token("foreground")}
-          onPress={toggleAllSelected}
-        />
-        <TextButton
-          testID="shelf-select-done"
-          label="完成"
-          color={token("foreground")}
-          onPress={toggleSelecting}
+    <If
+      when={selecting()}
+      else={
+        <View class="flex-row items-center gap-1">
+          <DisplayMenu
+            view={props.view}
+            onChange={props.onChangeView}
+            selecting={selecting}
+            onToggleSelect={toggleSelecting}
+            onSync={props.onSync}
+            triggerRef={(ref) => {
+              displayButton = ref;
+            }}
+          />
+          <IconButton testID="import" icon={plusIcon} label="导入书籍" onPress={props.onImport} />
+        </View>
+      }
+    >
+      <If when={!isMobile()}>
+        <SelectionMenu
+          allSelected={allSelected}
+          selectedCount={selectedCount}
+          onSelectAll={toggleAllSelected}
+          onDelete={() => void deleteSelected()}
+          onDone={toggleSelecting}
         />
       </If>
-      <If when={!selecting()}>
-        <DisplayMenu
-          view={props.view}
-          onChange={props.onChangeView}
-          selecting={selecting}
-          onToggleSelect={toggleSelecting}
-          onSync={props.onSync}
-          triggerRef={(ref) => {
-            displayButton = ref;
-          }}
-        />
-        <IconButton testID="import" icon={plusIcon} label="导入书籍" onPress={props.onImport} />
-      </If>
-    </View>
+    </If>
   );
 
   return (
@@ -726,7 +810,7 @@ export function Library(props: LibraryProps) {
         }}
       >
         <LargeTitleHeader
-          title="书架"
+          title={selecting() ? `已选 ${selectedCount()} 本` : "书架"}
           scroll={scroll}
           actions={headerActions}
           testID="library-header"
@@ -752,13 +836,13 @@ export function Library(props: LibraryProps) {
             props.view().layout === "list"
               ? {
                   paddingTop: headerHeight(),
-                  paddingBottom: 40 + tabBarInset() + (selecting() ? 72 : 0),
+                  paddingBottom: 40 + tabBarInset(),
                 }
               : {
                   paddingTop: headerHeight(),
                   paddingLeft: gridPadLeft(),
                   paddingRight: gridPadRight(),
-                  paddingBottom: 40 + tabBarInset() + (selecting() ? 72 : 0),
+                  paddingBottom: 40 + tabBarInset(),
                 }
           }
           separator={
@@ -845,26 +929,18 @@ export function Library(props: LibraryProps) {
             </If>
           )}
         </List>
-        <If when={selecting()}>
-          <View
+        <If when={selecting() && isMobile()}>
+          <TabBar
             testID="shelf-batch-bar"
-            class="absolute left-0 right-0 z-20 flex-row items-center gap-2 border-t border-border bg-card"
-            style={{
-              bottom: tabBarInset(),
-              height: 56,
-              paddingLeft: screenEdge(16, "left"),
-              paddingRight: screenEdge(16, "right"),
-            }}
-          >
-            <Text class="flex-1 text-sm text-foreground">{`已选 ${selectedCount()} 本`}</Text>
-            <TextButton
-              testID="shelf-batch-delete"
-              label="删除"
-              color={token("destructive")}
-              disabled={selectedCount() === 0}
-              onPress={() => void deleteSelected()}
-            />
-          </View>
+            items={selectionTabItems()}
+            selectedIndex={3}
+            onChange={handleSelectionTab}
+            class={
+              platform.os === "android"
+                ? "absolute inset-x-0 bottom-0 bg-background"
+                : "absolute inset-x-0 bottom-0"
+            }
+          />
         </If>
       </View>
     </Page>

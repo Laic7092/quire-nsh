@@ -1,6 +1,7 @@
 import { Image, signal, Text, token, View } from "nsh";
 import { ContextMenu, MenuItem, type MenuButtonItem } from "nsh/base";
 import globeIcon from "../icons/globe.svg";
+import { sourceTypeLabel } from "../legado/sources";
 import type { RssArticle, SourceSearchHit } from "../legado/types";
 import { htmlSummary } from "../text";
 
@@ -84,7 +85,9 @@ export function SearchHitCard(props: {
               {props.hit.name}
             </Text>
             <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
-              {props.hit.author || "佚名"} · {props.hit.sourceName}
+              {props.hit.author || "佚名"} · {sourceTypeLabel(props.hit.sourceType)} · {
+                props.hit.sourceName
+              }
             </Text>
             <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>
               {htmlSummary(props.hit.intro || props.hit.lastChapter || "") || "没有简介"}
@@ -110,6 +113,7 @@ export function SearchHitCard(props: {
 export function RssArticleCard(props: {
   article: RssArticle;
   testID: string;
+  sourceName?: string;
   onPress: () => void;
   onAction: (id: string, article: RssArticle) => void;
 }) {
@@ -140,7 +144,9 @@ export function RssArticleCard(props: {
               </Text>
             </If>
             <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
-              {props.article.pubDate || props.article.sort || "订阅文章"}
+              {[props.article.pubDate || props.article.sort || "订阅文章", props.sourceName]
+                .filter(Boolean)
+                .join(" · ")}
             </Text>
           </View>
           <If when={props.article.image ?? undefined}>

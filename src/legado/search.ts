@@ -1,16 +1,20 @@
 import {
+  applyReplaceRules,
   cancelEngine,
   fetchChapterText,
   fetchInfo,
+  fetchMediaContent,
   fetchToc,
   searchSource,
 } from "./engine";
 import { bodyToHtml } from "./body";
+import { loadReplaceRules } from "./replace";
 import { htmlSummary } from "../text";
-import { loadSources, parseDownloadOptions, sourceTypeOf } from "./sources";
+import { loadSources, parseDownloadOptions, sourceKindOf, sourceTypeOf, type SourceKind } from "./sources";
 import type {
   EngineBook,
   EngineChapter,
+  MediaContent,
   SourceBook,
   SourceDetail,
   SourceSearchHit,
@@ -56,8 +60,15 @@ export async function searchSources(
   query: string,
   shouldStop: () => boolean,
   onBatch?: (batch: SourceSearchHit[], progress: SearchProgress) => void,
+  options?: { kind?: SourceKind | "all" },
 ): Promise<{ hits: SourceSearchHit[]; failed: number; done: number }> {
-  const active = (await loadSources()).filter((source) => source.enabled);
+  const scoped = (await loadSources()).filter((source) => source.enabled);
+  const kind = options?.kind ?? "all";
+  const active = scoped.filter((source) => {
+    const value = sourceKindOf(source);
+    if (value === "unsupported") return false;
+    return kind === "all" ? true : value === kind;
+  });
   const hits: SourceSearchHit[] = [];
   const seen = new Set<string>();
   let failed = 0;
@@ -82,6 +93,7 @@ export async function searchSources(
               intro: cleanIntro(book.intro),
               sourceId: source.id,
               sourceName: source.name,
+              sourceType: sourceTypeOf(source),
             };
             hits.push(hit);
             batch.push(hit);
@@ -166,6 +178,58 @@ export async function fetchOnlineChapterHtml(
     ...(online.intro ? { intro: online.intro } : {}),
   };
   const chapter: EngineChapter = { title: chapterTitle, url: chapterUrl, index };
-  const raw = await fetchChapterText(source.json, book, chapter);
+  let raw = await fetchChapterText(source.json, book, chapter);
+  const rules = (await loadReplaceRules()).filter((rule) => rule.isEnabled);
+  if (rules.length > 0) {
+    raw = applyReplaceRules(
+      raw,
+      JSON.stringify(rules),
+      JSON.stringify({ bookName, bookUrl: online.bookUrl, sourceUrl: source.url }),
+      "content",
+    );
+  }
   return bodyToHtml(raw);
+}
+
+export async function fetchOnlineMedia(
+  online: OnlineBookRef,
+  bookName: string,
+  author: string,
+  index: number,
+  chapterTitle: string,
+  chapterUrl: string,
+): Promise<MediaContent> {
+  const source = (await loadSources()).find((item) => item.id === online.sourceId);
+  if (!source) throw new Error("书源已被删除");
+  const book: EngineBook = {
+    name: bookName,
+    author,
+    bookUrl: online.bookUrl,
+    ...(online.tocUrl ? { tocUrl: online.tocUrl } : {}),
+    ...(online.coverUrl ? { coverUrl: online.coverUrl } : {}),
+    ...(online.intro ? { intro: online.intro } : {}),
+  };
+  const chapter: EngineChapter = { title: chapterTitle, url: chapterUrl, index };
+  return fetchMediaContent(source.json, book, chapter);
+}
+
+export function mediaUrlsOf(content: MediaContent): string[] {
+  const urls: string[] = [];
+  const add = (value: string) => {
+    const url = value.trim();
+    if (!url) return;
+    if (!/^https?:\/\//i.test(url) && !/^data:/i.test(url)) return;
+    if (!urls.includes(url)) urls.push(url);
+  };
+  for (const item of content.media ?? []) add(item.url ?? "");
+  if (urls.length === 0) {
+    const text = (content.text ?? "").trim();
+    const attr = /\b(?:src|href|data-src)\s*=\s*["']([^"']+)["']/gi;
+    for (const match of text.matchAll(attr)) add(match[1]);
+  }
+  if (urls.length === 0) {
+    const bare = /https?:\/\/[^\s"'<>]+/gi;
+    for (const match of (content.text ?? "").matchAll(bare)) add(match[0]);
+  }
+  return urls;
 }

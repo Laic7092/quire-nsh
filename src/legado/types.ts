@@ -50,6 +50,7 @@ export interface SourceBook {
 export interface SourceSearchHit extends SourceBook {
   sourceId: string;
   sourceName: string;
+  sourceType?: number;
 }
 
 export interface EngineBook {
@@ -64,6 +65,27 @@ export interface EngineBook {
   sourceType?: number;
   downloadUrls?: string | null;
   [key: string]: unknown;
+}
+
+export interface MediaResource {
+  url: string;
+  kind?: string;
+  title?: string | null;
+  mimeType?: string | null;
+  headers?: Record<string, string>;
+  referer?: string | null;
+}
+
+export interface MediaContent {
+  text?: string;
+  title?: string | null;
+  nextUrl?: string;
+  truncated?: boolean;
+  warnings?: string[];
+  media?: MediaResource[];
+  imageStyle?: string | null;
+  imageDecodeJs?: string | null;
+  payAction?: string | null;
 }
 
 export interface EngineChapter {

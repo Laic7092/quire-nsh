@@ -1,6 +1,6 @@
 use crate::chapter::{
-    apply_chapter_json, ensure_chapter_loaded, now_ms, typography_key, ChapterStore,
-    EnsureOutcome,
+    apply_chapter_json, chapter_has_text, ensure_chapter_loaded, now_ms, typography_key,
+    ChapterStore, EnsureOutcome,
 };
 use crate::host::{
     bind_chapter_effects, bind_measure_and_image_effects, chapter_count, json_or_null,
@@ -110,6 +110,7 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
     let render_lo = signal::<f64>(0.0);
     let render_hi = signal::<f64>(0.0);
     let rebuild_tick = signal::<u64>(0);
+    let placeholder = signal::<u8>(0);
     let image_rev = signal::<u64>(0);
     let measure = MeasureCoordinator::new();
     let scroller = element_ref();
@@ -159,6 +160,7 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         let props = props.clone();
         let rows = rows;
         let list_width = list_width;
+        let placeholder = placeholder;
         let image_rev = image_rev;
         let rebuild_tick = rebuild_tick;
         let render_lo = render_lo;
@@ -259,7 +261,18 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             }
             measure.poll();
             let focus = st.borrow().chapter.min(chapter_count - 1);
-            if !store.borrow().layouts.contains_key(&focus) {
+            let loaded_focus = store.borrow().layouts.contains_key(&focus);
+            let next_placeholder = if loaded_focus {
+                0
+            } else if chapter_has_text(&store, focus) {
+                2
+            } else {
+                1
+            };
+            if placeholder.get_untracked() != next_placeholder {
+                placeholder.set(next_placeholder);
+            }
+            if !loaded_focus {
                 return;
             }
             let viewport_now = st.borrow().viewport_h.max(1.0);
@@ -948,5 +961,29 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         .flex_1()
         .relative()
         .child(scroll_view)
+        .child(dynamic({
+            let placeholder = placeholder;
+            let props = props.clone();
+            move || {
+                let state = placeholder.get();
+                if state == 0 {
+                    return view().into_element();
+                }
+                let palette = Palette::from_json(&json_or_null(&props.palette_json.get()));
+                let label = if state == 1 { "正在加载…" } else { "正在排版…" };
+                view()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(0.0))
+                    .right(px(0.0))
+                    .bottom(px(0.0))
+                    .bg(palette.background)
+                    .items_center()
+                    .justify_center()
+                    .pointer_events(PointerEvents::None)
+                    .child(text(label).text_color(palette.muted))
+                    .into_element()
+            }
+        }))
         .child(measure.measure_layer())
 }

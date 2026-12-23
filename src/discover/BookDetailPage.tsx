@@ -41,6 +41,7 @@ import { hapticImpact, hapticResult } from "../ui/haptics";
 import { LoadingBar } from "../ui/Loading";
 import { Page } from "../ui/Page";
 import { TextButton } from "../ui/TextButton";
+import { showToast } from "../ui/toast";
 import { SourceWebView, type WebPage } from "./SourceWebView";
 
 function chapterMenuItems(): MenuButtonItem[] {
@@ -157,6 +158,7 @@ export function BookDetailPage(props: {
       added.set(true);
       hapticResult(true);
       props.onAdded(book);
+      showToast("已加入书架", { testID: "book-detail-added-note" });
     } catch (reason) {
       hapticResult(false);
       error.set(messageOf(reason));
@@ -191,6 +193,7 @@ export function BookDetailPage(props: {
       added.set(true);
       hapticResult(true);
       props.onAdded(book);
+      showToast("已加入书架", { testID: "book-detail-added-note" });
     } catch (reason) {
       hapticResult(false);
       if (reason instanceof DuplicateBookError) {

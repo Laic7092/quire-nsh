@@ -1,5 +1,5 @@
 import { exploreSourcePage } from "./engine";
-import { sourceExploreCategories } from "./sources";
+import { sourceExploreCategories, sourceTypeOf } from "./sources";
 import type {
   BookSourceEntry,
   ExploreCategory,
@@ -18,6 +18,11 @@ export async function loadExplorePage(
 ): Promise<SourceSearchHit[]> {
   const list = await exploreSourcePage(source.json, category.url, "", page);
   return list
-    .map((book: SourceBook) => ({ ...book, sourceId: source.id, sourceName: source.name }))
+    .map((book: SourceBook) => ({
+      ...book,
+      sourceId: source.id,
+      sourceName: source.name,
+      sourceType: sourceTypeOf(source),
+    }))
     .filter((book) => !!book.name && !!book.bookUrl);
 }

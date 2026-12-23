@@ -11,6 +11,10 @@ import { ChapterPreviewPage } from "./src/discover/ChapterPreviewPage";
 import { RssPage } from "./src/discover/RssPage";
 import { SourceManagePage } from "./src/discover/SourceManagePage";
 import { SearchPage } from "./src/discover/SearchPage";
+import { MediaPage } from "./src/media/MediaPage";
+import { MediaDetailPage } from "./src/media/MediaDetailPage";
+import { MediaPlayerPage } from "./src/media/MediaPlayerPage";
+import { hitOfMediaEntry } from "./src/media/store";
 import { SourceBrowserHost } from "./src/discover/SourceBrowserHost";
 import type { EngineBook, EngineChapter, SourceSearchHit } from "./src/legado/types";
 import { pickImportBatch, readDroppedItems, readOpenedPaths } from "./src/importing";
@@ -21,6 +25,7 @@ import { StatsPage } from "./src/StatsPage";
 import { SyncPage } from "./src/SyncPage";
 import { messageOf } from "./src/theme";
 import globeIcon from "./src/icons/globe.svg";
+import mediaIcon from "./src/icons/media.svg";
 import shelfIcon from "./src/icons/shelf.svg";
 import statsIcon from "./src/icons/stats.svg";
 import {
@@ -93,10 +98,22 @@ type Route =
       index: number;
     }
   | { name: "source-manage" }
+  | { name: "media" }
+  | { name: "media-detail"; hit: SourceSearchHit }
+  | {
+      name: "media-player";
+      sourceId: string;
+      sourceName: string;
+      sourceType: number;
+      book: EngineBook;
+      chapters: EngineChapter[];
+      index: number;
+    }
   | { name: "stats" };
 
 const SHELF_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5v-15"/><path d="M9 7h7"/><path d="M9 11h5"/></svg>`;
 const DISCOVER_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c3 3.2 3 14.8 0 18"/><path d="M12 3c-3 3.2-3 14.8 0 18"/></svg>`;
+const MEDIA_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 9l5 3l-5 3z"/></svg>`;
 const STATS_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16"/><path d="M7 16V10M12 16V5M17 16v-7"/></svg>`;
 function tabItemsIos(): TabBarItem[] {
   return [
@@ -109,6 +126,11 @@ function tabItemsIos(): TabBarItem[] {
       title: "发现",
       icon: <TabBarIcon symbol="globe" />,
       selectedIcon: <TabBarIcon symbol="globe" />,
+    },
+    {
+      title: "媒体",
+      icon: <TabBarIcon symbol="play.rectangle" />,
+      selectedIcon: <TabBarIcon symbol="play.rectangle.fill" />,
     },
     {
       title: "统计",
@@ -130,6 +152,11 @@ function tabItemsSvg(): TabBarItem[] {
       selectedIcon: <TabBarIcon svg={DISCOVER_TAB_SVG} />,
     },
     {
+      title: "媒体",
+      icon: <TabBarIcon svg={MEDIA_TAB_SVG} />,
+      selectedIcon: <TabBarIcon svg={MEDIA_TAB_SVG} />,
+    },
+    {
       title: "统计",
       icon: <TabBarIcon svg={STATS_TAB_SVG} />,
       selectedIcon: <TabBarIcon svg={STATS_TAB_SVG} />,
@@ -143,7 +170,8 @@ function tabItems(): TabBarItem[] {
 const DESKTOP_TABS = [
   { index: 0, testID: "tab-library", label: "书架", accessibilityLabel: "书架", icon: shelfIcon },
   { index: 1, testID: "tab-discover", label: "发现", accessibilityLabel: "发现", icon: globeIcon },
-  { index: 2, testID: "tab-stats", label: "统计", accessibilityLabel: "阅读统计", icon: statsIcon },
+  { index: 2, testID: "tab-media", label: "媒体", accessibilityLabel: "媒体", icon: mediaIcon },
+  { index: 3, testID: "tab-stats", label: "统计", accessibilityLabel: "阅读统计", icon: statsIcon },
 ];
 
 function reportError(message: string) {
@@ -157,11 +185,19 @@ function reportError(message: string) {
 function App() {
   const libraryNav = createNavStack<Route>([{ name: "library" }]);
   const discoverNav = createNavStack<Route>([{ name: "discover" }]);
+  const mediaNav = createNavStack<Route>([{ name: "media" }]);
   const statsNav = createNavStack<Route>([{ name: "stats" }]);
   const activeTab = signal(0);
-  const mountedTabs = signal({ library: true, discover: false, stats: false });
+  const shelfSelecting = signal(false);
+  const mountedTabs = signal({ library: true, discover: false, media: false, stats: false });
   const activeNav = () =>
-    activeTab() === 1 ? discoverNav : activeTab() === 2 ? statsNav : libraryNav;
+    activeTab() === 1
+      ? discoverNav
+      : activeTab() === 2
+        ? mediaNav
+        : activeTab() === 3
+          ? statsNav
+          : libraryNav;
   const books = signal<BookMeta[]>([]);
   const settings = signal<ReaderSettings>({ ...DEFAULT_SETTINGS });
   const shelfView = signal<ShelfView>({ ...DEFAULT_SHELF_VIEW });
@@ -181,13 +217,28 @@ function App() {
   const tabsVisible = computed(() => {
     const routes = activeNav().routes();
     const top = routes[routes.length - 1];
-    return top?.name === "library" || top?.name === "discover" || top?.name === "stats";
+    if (activeTab() === 0 && top?.name === "library" && shelfSelecting()) return false;
+    return (
+      top?.name === "library" ||
+      top?.name === "discover" ||
+      top?.name === "media" ||
+      top?.name === "stats"
+    );
   });
 
   function selectTab(index: number) {
-    const tab = index === 1 ? "discover" : index === 2 ? "stats" : "library";
+    const tab =
+      index === 1 ? "discover" : index === 2 ? "media" : index === 3 ? "stats" : "library";
     if (!mountedTabs()[tab]) mountedTabs.set({ ...mountedTabs(), [tab]: true });
     if (activeTab() !== index) activeTab.set(index);
+  }
+
+  function openDiscoverHit(hit: SourceSearchHit) {
+    if (hit.sourceType === 1 || hit.sourceType === 4) {
+      discoverNav.push({ name: "media-detail", hit });
+      return;
+    }
+    discoverNav.push({ name: "book-detail", hit });
   }
   let stopSyncRequested = false;
   const busyOverlay = computed(() => {
@@ -363,7 +414,12 @@ function App() {
   }
 
   effect(() => {
-    const stacks = [libraryNav.routes(), discoverNav.routes(), statsNav.routes()];
+    const stacks = [
+      libraryNav.routes(),
+      discoverNav.routes(),
+      mediaNav.routes(),
+      statsNav.routes(),
+    ];
     if (
       !openingReader &&
       readerState() !== null &&
@@ -684,6 +740,7 @@ function App() {
                         onBackup={(book) => void handleBackup(book)}
                         onRelease={(book) => void handleRelease(book)}
                         onDrop={handleDrop}
+                        onSelectingChange={(value) => shelfSelecting.set(value)}
                       />
                     );
                   }
@@ -723,7 +780,7 @@ function App() {
                   if (route.name === "discover") {
                     return (
                       <DiscoverPage
-                        onOpenDetail={(hit) => discoverNav.push({ name: "book-detail", hit })}
+                        onOpenDetail={openDiscoverHit}
                         onOpenSearch={() => discoverNav.push({ name: "discover-search" })}
                         onOpenRss={() => discoverNav.push({ name: "discover-rss" })}
                         onOpenManage={() => discoverNav.push({ name: "source-manage" })}
@@ -734,7 +791,7 @@ function App() {
                     return (
                       <SearchPage
                         books={books}
-                        onOpenDetail={(hit) => discoverNav.push({ name: "book-detail", hit })}
+                        onOpenDetail={openDiscoverHit}
                         onBack={() => discoverNav.pop()}
                       />
                     );
@@ -769,6 +826,94 @@ function App() {
                   if (route.name === "source-manage") {
                     return <SourceManagePage onBack={() => discoverNav.pop()} />;
                   }
+                  if (route.name === "media-detail") {
+                    return (
+                      <MediaDetailPage
+                        hit={route.hit}
+                        onBack={() => discoverNav.pop()}
+                        backLabel="返回发现"
+                        onPlay={(input) =>
+                          discoverNav.push({
+                            name: "media-player",
+                            sourceId: route.hit.sourceId,
+                            sourceName: route.hit.sourceName,
+                            sourceType: input.sourceType,
+                            book: input.book,
+                            chapters: input.chapters,
+                            index: input.index,
+                          })
+                        }
+                      />
+                    );
+                  }
+                  if (route.name === "media-player") {
+                    return (
+                      <MediaPlayerPage
+                        sourceId={route.sourceId}
+                        sourceName={route.sourceName}
+                        sourceType={route.sourceType}
+                        book={route.book}
+                        chapters={route.chapters}
+                        index={route.index}
+                        onBack={() => discoverNav.pop()}
+                        backLabel="返回详情"
+                      />
+                    );
+                  }
+                  return <View class="flex-1" />;
+                }}
+              </NavStack>
+            </View>
+          </If>
+          <If when={mountedTabs().media}>
+            <View
+              class="flex-1"
+              style={{ display: activeTab() === 2 ? "flex" : "none" }}
+            >
+              <NavStack state={mediaNav} style={{ flex: 1 }} testID="nav-media">
+                {(route) => {
+                  if (route.name === "media") {
+                    return (
+                      <MediaPage
+                        onOpen={(entry) =>
+                          mediaNav.push({ name: "media-detail", hit: hitOfMediaEntry(entry) })
+                        }
+                        onOpenDiscover={() => selectTab(1)}
+                      />
+                    );
+                  }
+                  if (route.name === "media-detail") {
+                    return (
+                      <MediaDetailPage
+                        hit={route.hit}
+                        onBack={() => mediaNav.pop()}
+                        onPlay={(input) =>
+                          mediaNav.push({
+                            name: "media-player",
+                            sourceId: route.hit.sourceId,
+                            sourceName: route.hit.sourceName,
+                            sourceType: input.sourceType,
+                            book: input.book,
+                            chapters: input.chapters,
+                            index: input.index,
+                          })
+                        }
+                      />
+                    );
+                  }
+                  if (route.name === "media-player") {
+                    return (
+                      <MediaPlayerPage
+                        sourceId={route.sourceId}
+                        sourceName={route.sourceName}
+                        sourceType={route.sourceType}
+                        book={route.book}
+                        chapters={route.chapters}
+                        index={route.index}
+                        onBack={() => mediaNav.pop()}
+                      />
+                    );
+                  }
                   return <View class="flex-1" />;
                 }}
               </NavStack>
@@ -777,7 +922,7 @@ function App() {
           <If when={mountedTabs().stats}>
             <View
               class="flex-1"
-              style={{ display: activeTab() === 2 ? "flex" : "none" }}
+              style={{ display: activeTab() === 3 ? "flex" : "none" }}
             >
               <NavStack state={statsNav} style={{ flex: 1 }} testID="nav-stats">
                 {(route) => {

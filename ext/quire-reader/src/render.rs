@@ -1,7 +1,8 @@
 use nsh_core::EllipsizeMode;
 use nsh_core::LineHeight;
-use nsh_base::{context_menu, menu, menu_item, submenu, MenuButtonItem};
+use nsh_base::{context_menu, menu, menu_button, menu_item, submenu, MenuButtonItem};
 use nsh_core::prelude::*;
+use nsh_core::platform::Os;
 use nsh_core::AccessibilityActionDef;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -183,26 +184,57 @@ fn annotation_menu(
     handlers: &PageHandlers,
 ) -> AnyElement {
     let mut drawn_items = Vec::new();
-    for (id, snippet, has_note) in annotations {
+    let mut system_items = Vec::new();
+    let mut lookup: HashMap<String, (String, String)> = HashMap::new();
+    for (index, (id, snippet, has_note)) in annotations.iter().enumerate() {
         let children = annotation_action_items(id, *has_note, handlers);
+        let actions = [
+            ("copy", "复制"),
+            ("note", if *has_note { "编辑笔记" } else { "添加笔记" }),
+            ("delete", "删除"),
+        ];
+        let mut entries = Vec::new();
+        for (action, label) in actions {
+            let key = format!("{}:{}", index, action);
+            lookup.insert(key.clone(), (id.clone(), action.to_string()));
+            let mut item = MenuButtonItem::new(key, label);
+            if action == "delete" {
+                item = item.destructive(true);
+            }
+            entries.push(item);
+        }
         if annotations.len() == 1 {
             drawn_items.extend(children);
+            system_items.extend(entries);
         } else {
             let label = annotation_label(snippet);
-            let mut sub = submenu().trigger(text(label));
+            let mut sub = submenu().trigger(text(label.clone()));
             for child in children {
                 sub = sub.child(child);
             }
             drawn_items.push(sub.into_element());
+            system_items.push(MenuButtonItem::submenu(label, entries));
         }
     }
     let mark = handlers.mark_interaction.clone();
-    menu()
-        .trigger(trigger.on_press(move || mark()))
-        .popup_class(Some(SharedString::from(
-            "min-w-40 rounded-xl border border-border bg-card p-1 shadow-lg",
-        )))
-        .children(drawn_items)
+    if !matches!(os(), Os::Ios | Os::Android) {
+        return menu()
+            .trigger(trigger.on_press(move || mark()))
+            .popup_class(Some(SharedString::from(
+                "min-w-40 rounded-xl border border-border bg-card p-1 shadow-lg",
+            )))
+            .children(drawn_items)
+            .into_element();
+    }
+    let handler = handlers.clone();
+    menu_button()
+        .items(system_items)
+        .on_select(move |id: &SharedString| {
+            if let Some((ann_id, action)) = lookup.get(id.as_str()) {
+                (handler.annotation_action)(ann_id.clone(), action.clone());
+            }
+        })
+        .child(trigger.on_press(move || mark()))
         .into_element()
 }
 

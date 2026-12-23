@@ -1,6 +1,7 @@
 import {
   computed,
   effect,
+  Image,
   Scroll,
   signal,
   Text,
@@ -10,16 +11,24 @@ import {
   type HeaderItem,
   type JSX,
 } from "nsh";
-import { Button, Input, Menu, MenuButton, MenuItem, Tab, Tabs, type MenuButtonItem } from "nsh/base";
+import { Button, Input, Menu, MenuButton, MenuItem, Switch, Tab, Tabs, type MenuButtonItem } from "nsh/base";
 import boltIcon from "../icons/bolt.svg";
 import checkIcon from "../icons/check.svg";
 import closeIcon from "../icons/close.svg";
 import editIcon from "../icons/edit.svg";
 import folderIcon from "../icons/folder.svg";
 import minusIcon from "../icons/minus.svg";
+import moreIcon from "../icons/more.svg";
 import plusIcon from "../icons/plus.svg";
 import selectAllIcon from "../icons/select-all.svg";
 import { engineAvailable } from "../legado/engine";
+import {
+  loadReplaceRules,
+  nextReplaceRuleId,
+  replaceRulesRevision,
+  upsertReplaceRule,
+  type ReplaceRule,
+} from "../legado/replace";
 import { checkSources, sourceCheckSummary } from "../legado/sourceCheck";
 import {
   groupSources,
@@ -36,6 +45,8 @@ import {
   setSourcesEnabled,
   setSourcesGroup,
   sourceNeedsSession,
+  sourceTypeLabel,
+  sourceTypeOf,
 } from "../legado/sources";
 import type { BookSourceEntry, RssSourceEntry, SourceEntry } from "../legado/types";
 import { messageOf, SOFT_CONTROL_SURFACE } from "../theme";
@@ -46,7 +57,9 @@ import { Sheet } from "../ui/Sheet";
 import { touchHitSlop } from "../ui/tokens";
 import { isMobile } from "../ui/surface";
 import { showToast } from "../ui/toast";
+import { SourceImportDialog } from "./SourceImportDialog";
 import { SourceSessionDialog } from "./SourceSessionDialog";
+import { ReplaceRuleSheet, ReplaceRulesPanel } from "./ReplaceRulesPanel";
 
 function ActionMenu(props: {
   testID: string;
@@ -98,7 +111,7 @@ function ActionMenu(props: {
   );
 }
 
-function SourceInfo(props: { source: Accessor<SourceEntry> }) {
+function SourceInfo(props: { source: Accessor<SourceEntry>; kindLabel?: () => string }) {
   return (
     <View class="flex-1 gap-0.5">
       <Text
@@ -113,7 +126,9 @@ function SourceInfo(props: { source: Accessor<SourceEntry> }) {
         {props.source().name}
       </Text>
       <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
-        {props.source().group.trim() || "未分组"}
+        {[props.source().group.trim() || "未分组", props.kindLabel?.() ?? ""]
+          .filter(Boolean)
+          .join(" · ")}
       </Text>
     </View>
   );
@@ -212,6 +227,7 @@ function createSourceManager(props: {
   empty: string;
   canEdit?: (source: SourceEntry) => boolean;
   onEdit?: (source: SourceEntry) => void;
+  kindLabel?: (source: SourceEntry) => string;
   onChange: (list: SourceEntry[]) => void;
   setEnabled: (ids: string[], enabled: boolean) => Promise<SourceEntry[]>;
   removeMany: (ids: string[]) => Promise<SourceEntry[]>;
@@ -516,6 +532,30 @@ function SourcePanel(input: { manager: SourceManager }) {
     { id: "test", label: "测试连接", icon: "bolt" },
   ];
 
+  const detailOpen = signal(false);
+  const detailSource = signal<SourceEntry | null>(null);
+  const detailJson = () => {
+    const source = detailSource();
+    if (!source) return "";
+    try {
+      return JSON.stringify(JSON.parse(source.json), null, 2);
+    } catch {
+      return source.json;
+    }
+  };
+
+  function openDetail(source: SourceEntry) {
+    detailSource.set(source);
+    detailOpen.set(true);
+  }
+
+  async function setDetailEnabled(enabled: boolean) {
+    const source = detailSource();
+    if (!source) return;
+    const next = await props.setEnabled([source.id], enabled);
+    props.onChange(next);
+  }
+
   function handleGroupMenu(id: string, group: { items: { source: SourceEntry }[] }) {
     const items = group.items.map((entry) => entry.source);
     if (id === "enable") void setItemsEnabled(items, true);
@@ -598,7 +638,7 @@ function SourcePanel(input: { manager: SourceManager }) {
                             testID={`${props.rowTestID}-${index()}`}
                             role={selecting() ? "checkbox" : undefined}
                             accessibilityLabel={
-                              selecting() ? `选择 ${source().name}` : undefined
+                              selecting() ? `选择 ${source().name}` : `打开 ${source().name} 详情`
                             }
                             accessibilityState={
                               selecting() ? { checked: selected() } : undefined
@@ -612,17 +652,19 @@ function SourcePanel(input: { manager: SourceManager }) {
                             <If
                               when={selecting()}
                               else={
-                                <CheckMark
+                                <Switch
                                   testID={`${props.toggleTestID}-${index()}`}
-                                  label={
+                                  accessibilityLabel={
                                     source().enabled
                                       ? `禁用 ${source().name}`
                                       : `启用 ${source().name}`
                                   }
                                   checked={source().enabled}
-                                  onPress={() =>
-                                    void setItemsEnabled([source()], !source().enabled)
+                                  onChange={(event) =>
+                                    void setItemsEnabled([source()], event.checked)
                                   }
+                                  trackClass="h-7 w-12 rounded-full bg-muted p-0.5 checked:bg-primary"
+                                  thumbClass="h-6 w-6 rounded-full bg-white transition-transform checked:translate-x-5"
                                 />
                               }
                             >
@@ -631,20 +673,37 @@ function SourcePanel(input: { manager: SourceManager }) {
                                 checked={selected()}
                               />
                             </If>
-                            <If
-                              when={selecting()}
-                              else={
-                                <ActionMenu
-                                  testID={`${props.prefix}-row-menu-${index()}`}
-                                  items={rowMenuItems(source())}
-                                  onSelect={(id) => handleRowMenu(id, source())}
-                                  class="flex-1 flex-row items-center rounded-lg active:bg-muted"
-                                >
-                                  <SourceInfo source={source} />
-                                </ActionMenu>
+                            <View
+                              role={selecting() ? undefined : "button"}
+                              accessibilityLabel={
+                                selecting() ? undefined : `打开 ${source().name} 详情`
                               }
+                              onPress={() => {
+                                if (!selecting()) openDetail(source());
+                              }}
+                              class="flex-1 active:opacity-70"
                             >
-                              <SourceInfo source={source} />
+                              <SourceInfo
+                                source={source}
+                                kindLabel={
+                                  props.kindLabel ? () => props.kindLabel!(source()) : undefined
+                                }
+                              />
+                            </View>
+                            <If when={!selecting()}>
+                              <ActionMenu
+                                testID={`${props.prefix}-row-menu-${index()}`}
+                                items={rowMenuItems(source())}
+                                onSelect={(id) => handleRowMenu(id, source())}
+                                class="h-9 w-9 items-center justify-center rounded-full active:bg-muted"
+                              >
+                                <Image
+                                  src={moreIcon}
+                                  accessibilityElementsHidden
+                                  style={{ width: 18, height: 18, tintColor: token("muted-foreground") }}
+                                  fadeDuration={0}
+                                />
+                              </ActionMenu>
                             </If>
                           </View>
                         );
@@ -797,16 +856,78 @@ function SourcePanel(input: { manager: SourceManager }) {
         onOpenChange={(open) => groupNameOpen.set(open)}
         onApply={(name) => void applyGroupName(name)}
       />
+
+      <Sheet
+        open={detailOpen()}
+        onOpenChange={(open) => detailOpen.set(open)}
+        title={detailSource()?.name || "源详情"}
+        closeLabel="关闭"
+        closeTestID={`${props.prefix}-detail-close`}
+        onClose={() => detailOpen.set(false)}
+        height="tall"
+      >
+        <Scroll class="flex-1" keyboardDismissMode="interactive">
+          <View testID={`${props.prefix}-detail-sheet`} class="gap-3 p-4">
+            <View class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-card p-3">
+              <View class="flex-1 gap-1">
+                <Text class="text-sm font-medium text-foreground">{detailSource()?.name}</Text>
+                <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+                  {
+                    [
+                      detailSource()?.group.trim() || "未分组",
+                      detailSource() ? props.kindLabel?.(detailSource()!) ?? "" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
+                  }
+                </Text>
+              </View>
+              <Switch
+                testID={`${props.prefix}-detail-enabled`}
+                accessibilityLabel="启用"
+                checked={detailSource()?.enabled ?? false}
+                onChange={(event) => void setDetailEnabled(event.checked)}
+                trackClass="h-7 w-12 rounded-full bg-muted p-0.5 checked:bg-primary"
+                thumbClass="h-6 w-6 rounded-full bg-white transition-transform checked:translate-x-5"
+              />
+            </View>
+            <Text class="text-xs text-muted-foreground">{detailSource()?.url}</Text>
+            <Text class="text-xs font-medium text-muted-foreground">规则内容</Text>
+            <View class="rounded-xl border border-border bg-card p-3">
+              <Text testID={`${props.prefix}-detail-json`} class="text-xs text-foreground">
+                {detailJson()}
+              </Text>
+            </View>
+          </View>
+        </Scroll>
+      </Sheet>
     </>
   );
 }
 
 export function SourceManagePage(props: { onBack: () => void }) {
-  const tab = signal<"book" | "rss">("book");
+  const tab = signal<"book" | "rss" | "replace">("book");
   const sources = signal<BookSourceEntry[]>([]);
   const rssSources = signal<RssSourceEntry[]>([]);
+  const rules = signal<ReplaceRule[]>([]);
+  const query = signal("");
+  const statusFilter = signal<"all" | "enabled" | "disabled">("all");
+  const importOpen = signal(false);
   const editOpen = signal(false);
   const editSource = signal<BookSourceEntry | null>(null);
+  const ruleSheetOpen = signal(false);
+  const editingRule = signal<ReplaceRule | null>(null);
+
+  async function reloadAll() {
+    const [bookList, rssList, ruleList] = await Promise.all([
+      loadSources(),
+      loadRssSources(),
+      loadReplaceRules(),
+    ]);
+    sources.set(bookList);
+    rssSources.set(rssList);
+    rules.set(ruleList);
+  }
 
   effect(() => {
     let stopped = false;
@@ -821,8 +942,90 @@ export function SourceManagePage(props: { onBack: () => void }) {
     };
   });
 
+  effect(() => {
+    let stopped = false;
+    void replaceRulesRevision();
+    void loadReplaceRules().then((list) => {
+      if (!stopped) rules.set(list);
+    });
+    return () => {
+      stopped = true;
+    };
+  });
+
+  const matchesQuery = (source: SourceEntry) => {
+    const key = query().trim().toLowerCase();
+    if (!key) return true;
+    return [source.name, source.url, source.group, source.json]
+      .join(" ")
+      .toLowerCase()
+      .includes(key);
+  };
+
+  const matchesStatus = (source: SourceEntry) => {
+    const status = statusFilter();
+    if (status === "enabled") return source.enabled;
+    if (status === "disabled") return !source.enabled;
+    return true;
+  };
+
+  const visibleSources = computed(() =>
+    sources().filter((source) => matchesQuery(source) && matchesStatus(source)),
+  );
+  const visibleRssSources = computed(() =>
+    rssSources().filter((source) => matchesQuery(source) && matchesStatus(source)),
+  );
+  const visibleRules = computed(() => {
+    const key = query().trim().toLowerCase();
+    const status = statusFilter();
+    return rules().filter((rule) => {
+      if (key) {
+        const haystack = [
+          rule.name,
+          rule.pattern,
+          rule.replacement,
+          rule.group ?? "",
+          rule.scope ?? "",
+          rule.excludeScope ?? "",
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(key)) return false;
+      }
+      if (status === "enabled") return rule.isEnabled;
+      if (status === "disabled") return !rule.isEnabled;
+      return true;
+    });
+  });
+
+  function openNewRule() {
+    editingRule.set({
+      id: 0,
+      name: "",
+      pattern: "",
+      replacement: "",
+      scopeTitle: false,
+      scopeContent: true,
+      isEnabled: true,
+      isRegex: false,
+      timeoutMillisecond: 3000,
+      order: nextReplaceRuleId(rules()),
+    });
+    ruleSheetOpen.set(true);
+  }
+
+  function openEditRule(rule: ReplaceRule) {
+    editingRule.set({ ...rule });
+    ruleSheetOpen.set(true);
+  }
+
+  async function saveRule(rule: ReplaceRule) {
+    await upsertReplaceRule(rule);
+    ruleSheetOpen.set(false);
+  }
+
   const book = createSourceManager({
-    sources,
+    sources: visibleSources,
     kind: "book",
     prefix: "source",
     itemLabel: "书源",
@@ -832,6 +1035,7 @@ export function SourceManagePage(props: { onBack: () => void }) {
     editTestID: "source-edit",
     empty: "还没有书源",
     canEdit: sourceNeedsSession,
+    kindLabel: (source) => sourceTypeLabel(sourceTypeOf(source as BookSourceEntry)),
     onEdit: (source) => {
       editSource.set(source as BookSourceEntry);
       editOpen.set(true);
@@ -845,7 +1049,7 @@ export function SourceManagePage(props: { onBack: () => void }) {
   });
 
   const rss = createSourceManager({
-    sources: rssSources,
+    sources: visibleRssSources,
     kind: "rss",
     prefix: "rss-source",
     itemLabel: "订阅源",
@@ -864,6 +1068,22 @@ export function SourceManagePage(props: { onBack: () => void }) {
   const active = () => (tab() === "book" ? book : rss);
 
   const iosHeaderItems = (): HeaderItem[] => {
+    if (tab() === "replace") {
+      return [
+        {
+          key: "replace-add",
+          symbol: "plus",
+          label: "新建净化规则",
+          onPress: openNewRule,
+        },
+        {
+          key: "source-import-open",
+          symbol: "square.and.arrow.down",
+          label: "导入",
+          onPress: () => importOpen.set(true),
+        },
+      ];
+    }
     const manager = active();
     const items: HeaderItem[] = [];
     if (manager.selecting()) {
@@ -895,95 +1115,208 @@ export function SourceManagePage(props: { onBack: () => void }) {
         onPress: () => void manager.testSources(manager.sources()),
       });
     }
+    items.push({
+      key: "source-import-open",
+      symbol: "square.and.arrow.down",
+      label: "导入",
+      onPress: () => importOpen.set(true),
+    });
     return items;
   };
 
   const headerActions = (
-    <View class="flex-row items-center gap-1">
-      <If when={active().selecting()}>
+    <If
+      when={tab() === "replace"}
+      else={
+        <View class="flex-row items-center gap-1">
+          <If when={active().selecting()}>
+            <IconButton
+              testID={`${active().prefix}-select-all`}
+              icon={selectAllIcon}
+              label={active().allSelected() ? "取消全选" : "全选"}
+              onPress={() => active().toggleAllSelected()}
+            />
+          </If>
+          <IconButton
+            testID={`${active().prefix}-select-toggle`}
+            icon={checkIcon}
+            label={active().selecting() ? "完成选择" : "选择"}
+            onPress={() => active().toggleSelecting()}
+          />
+          <If when={!active().selecting()}>
+            <IconButton
+              testID={`${active().prefix}-groups`}
+              icon={folderIcon}
+              label="管理分组"
+              onPress={() => active().groupsOpen.set(true)}
+            />
+            <IconButton
+              testID={`${active().prefix}-test-all`}
+              icon={boltIcon}
+              label={active().testing() ? "正在测试书源" : "测试全部"}
+              disabled={active().testing() || active().sources().length === 0}
+              onPress={() => void active().testSources(active().sources())}
+            />
+          </If>
+          <IconButton
+            testID="source-import-open"
+            icon={plusIcon}
+            label="导入"
+            onPress={() => importOpen.set(true)}
+          />
+        </View>
+      }
+    >
+      <View class="flex-row items-center gap-1">
         <IconButton
-          testID={`${active().prefix}-select-all`}
-          icon={selectAllIcon}
-          label={active().allSelected() ? "取消全选" : "全选"}
-          onPress={() => active().toggleAllSelected()}
+          testID="replace-add"
+          icon={plusIcon}
+          label="新建净化规则"
+          onPress={openNewRule}
         />
-      </If>
-      <IconButton
-        testID={`${active().prefix}-select-toggle`}
-        icon={checkIcon}
-        label={active().selecting() ? "完成选择" : "选择"}
-        onPress={() => active().toggleSelecting()}
-      />
-      <If when={!active().selecting()}>
         <IconButton
-          testID={`${active().prefix}-groups`}
+          testID="source-import-open"
           icon={folderIcon}
-          label="管理分组"
-          onPress={() => active().groupsOpen.set(true)}
+          label="导入"
+          onPress={() => importOpen.set(true)}
         />
-        <IconButton
-          testID={`${active().prefix}-test-all`}
-          icon={boltIcon}
-          label={active().testing() ? "正在测试书源" : "测试全部"}
-          disabled={active().testing() || active().sources().length === 0}
-          onPress={() => void active().testSources(active().sources())}
-        />
-      </If>
-    </View>
+      </View>
+    </If>
   );
 
   return (
     <Page
-        title="管理书源"
-        largeTitle={false}
-        testID="source-manage-page"
-        iosHeaderItems={iosHeaderItems()}
-        actions={headerActions}
-        desktopBack={{ label: "返回发现", testID: "source-manage-back", onPress: props.onBack }}
-        style={{ flex: 1 }}
-      >
-        <View class="flex-1 bg-background">
-          <View testID="source-manage-body" class="flex-1 gap-2 p-4">
-            <Tabs
-              orientation="horizontal"
-              class="flex-row rounded-xl border border-border bg-muted p-1"
-              indicatorClass="inset-y-1 rounded-lg bg-card"
-              accessibilityLabel="书源类型"
+      title="源管理"
+      largeTitle={false}
+      testID="source-manage-page"
+      iosHeaderItems={iosHeaderItems()}
+      actions={headerActions}
+      desktopBack={{ label: "返回发现", testID: "source-manage-back", onPress: props.onBack }}
+      style={{ flex: 1 }}
+    >
+      <View class="flex-1 bg-background">
+        <View testID="source-manage-body" class="flex-1 gap-2 p-4">
+          <Tabs
+            orientation="horizontal"
+            class="flex-row rounded-xl border border-border bg-muted p-1"
+            indicatorClass="inset-y-1 rounded-lg bg-card"
+            accessibilityLabel="源类型"
+          >
+            <Tab
+              testID="source-tab-book"
+              selected={tab() === "book"}
+              onPress={() => tab.set("book")}
+              class="flex-1 items-center justify-center rounded-lg py-1.5"
             >
-              <Tab
-                testID="source-tab-book"
-                selected={tab() === "book"}
-                onPress={() => tab.set("book")}
-                class="flex-1 items-center justify-center rounded-lg py-1.5"
-              >
-                <Text class="text-sm font-medium text-foreground">书源</Text>
-              </Tab>
-              <Tab
-                testID="source-tab-rss"
-                selected={tab() === "rss"}
-                onPress={() => tab.set("rss")}
-                class="flex-1 items-center justify-center rounded-lg py-1.5"
-              >
-                <Text class="text-sm font-medium text-foreground">订阅源</Text>
-              </Tab>
-            </Tabs>
+              <Text class="text-sm font-medium text-foreground">书源</Text>
+            </Tab>
+            <Tab
+              testID="source-tab-rss"
+              selected={tab() === "rss"}
+              onPress={() => tab.set("rss")}
+              class="flex-1 items-center justify-center rounded-lg py-1.5"
+            >
+              <Text class="text-sm font-medium text-foreground">订阅源</Text>
+            </Tab>
+            <Tab
+              testID="source-tab-replace"
+              selected={tab() === "replace"}
+              onPress={() => tab.set("replace")}
+              class="flex-1 items-center justify-center rounded-lg py-1.5"
+            >
+              <Text class="text-sm font-medium text-foreground">规则净化</Text>
+            </Tab>
+          </Tabs>
 
-            <View class="flex-1">
-              <If when={tab() === "book"}>
-                <SourcePanel manager={book} />
-              </If>
-              <If when={tab() === "rss"}>
-                <SourcePanel manager={rss} />
-              </If>
-            </View>
+          <View class="flex-row items-center gap-2 rounded-xl bg-muted px-3 py-1.5">
+            <Input
+              testID="source-manage-search"
+              accessibilityLabel="搜索名称、地址或规则"
+              value={query()}
+              placeholder="搜索名称、地址或规则"
+              autoCapitalize="none"
+              onChange={(event: { value: string }) => query.set(event.value)}
+              class="flex-1 bg-transparent text-sm text-foreground"
+            />
+            <If when={query().length > 0}>
+              <IconButton
+                testID="source-manage-search-clear"
+                icon={closeIcon}
+                label="清除搜索"
+                size={26}
+                iconSize={12}
+                tone="muted"
+                surface={{ backgroundColor: "transparent" }}
+                onPress={() => query.set("")}
+              />
+            </If>
           </View>
-          <SourceSessionDialog
-            open={editOpen}
-            source={editSource}
-            onOpenChange={(open) => editOpen.set(open)}
-            onSaved={(list) => sources.set(list)}
-          />
+
+          <Scroll horizontal scrollbar={false} class="w-full">
+            <View class="flex-row items-center gap-2">
+              <Each of={["all", "enabled", "disabled"] as const} key={(item) => item}>
+                {(item) => (
+                  <View
+                    testID={`source-filter-${item()}`}
+                    role="button"
+                    accessibilityLabel={
+                      item() === "all" ? "全部" : item() === "enabled" ? "已启用" : "已停用"
+                    }
+                    accessibilityState={{ selected: statusFilter() === item() }}
+                    onPress={() => statusFilter.set(item())}
+                    class="rounded-full px-3 py-1 active:opacity-70"
+                    style={{
+                      backgroundColor:
+                        statusFilter() === item() ? token("primary") : token("muted"),
+                    }}
+                  >
+                    <Text
+                      class="text-xs font-medium"
+                      style={{
+                        color:
+                          statusFilter() === item()
+                            ? token("primary-foreground")
+                            : token("foreground"),
+                      }}
+                    >
+                      {item() === "all" ? "全部" : item() === "enabled" ? "已启用" : "已停用"}
+                    </Text>
+                  </View>
+                )}
+              </Each>
+            </View>
+          </Scroll>
+
+          <View class="flex-1">
+            <If when={tab() === "book"}>
+              <SourcePanel manager={book} />
+            </If>
+            <If when={tab() === "rss"}>
+              <SourcePanel manager={rss} />
+            </If>
+            <If when={tab() === "replace"}>
+              <ReplaceRulesPanel rules={visibleRules} onEdit={openEditRule} />
+            </If>
+          </View>
         </View>
+        <SourceSessionDialog
+          open={editOpen}
+          source={editSource}
+          onOpenChange={(open) => editOpen.set(open)}
+          onSaved={(list) => sources.set(list)}
+        />
+        <SourceImportDialog
+          open={importOpen}
+          onOpenChange={(open) => importOpen.set(open)}
+          onImported={() => void reloadAll()}
+        />
+        <ReplaceRuleSheet
+          open={ruleSheetOpen}
+          rule={editingRule}
+          onOpenChange={(open) => ruleSheetOpen.set(open)}
+          onSave={(rule) => void saveRule(rule)}
+        />
+      </View>
     </Page>
   );
 }

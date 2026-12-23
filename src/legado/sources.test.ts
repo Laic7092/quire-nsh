@@ -3,6 +3,8 @@ import {
   groupSources,
   parseDownloadOptions,
   sourceExploreCategories,
+  sourceKindOf,
+  sourceKindLabel,
   sourceLoginUrl,
   sourceNeedsSession,
   sourceSessionSupport,
@@ -105,6 +107,11 @@ test("parses downloadUrls and identifies file sources", () => {
   expect(sourceTypeOf(source({ bookSourceType: 3 }))).toBe(3);
   expect(sourceTypeOf(source({ bookSourceType: 0 }))).toBe(0);
   expect(sourceTypeOf(source({}))).toBe(0);
+  expect(sourceKindOf(source({ bookSourceType: 1 }))).toBe("audio");
+  expect(sourceKindOf(source({ bookSourceType: 4 }))).toBe("video");
+  expect(sourceKindOf(source({ bookSourceType: 2 }))).toBe("unsupported");
+  expect(sourceKindOf(source({ bookSourceType: 3 }))).toBe("text");
+  expect(sourceKindLabel("audio")).toBe("音频");
 });
 
 test("resolves the source login browser URL", () => {

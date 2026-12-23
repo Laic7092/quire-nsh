@@ -33,14 +33,13 @@ jobs:
           RUSTC=$(rustc -vV | shasum -a 256 | cut -d' ' -f1)
           echo "rustc=$RUSTC" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Cargo registry and Legado engine
+      - name: Cache Cargo registry and rule-rt
         uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            ~/.cache/quire-legado
-          key: ios26-cargo-v1-${{ runner.os }}-${{ env.NSH_VERSION }}-${{ hashFiles('nsh.lock', 'ext/quire-legado/Cargo.lock', 'ext/quire-legado/build.rs') }}
+          key: ios26-cargo-v1-${{ runner.os }}-${{ env.NSH_VERSION }}-${{ hashFiles('nsh.lock', 'ext/quire-legado/Cargo.lock', 'ext/quire-legado/Cargo.toml') }}
           restore-keys: |
             ios26-cargo-v1-${{ runner.os }}-${{ env.NSH_VERSION }}-
 

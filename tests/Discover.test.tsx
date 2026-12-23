@@ -270,6 +270,20 @@ test("imports a source and refreshes discover without reopening the page", async
           return JSON.stringify({
             bookSources: Array.isArray(parsed) ? parsed : [parsed],
             rssSources: [],
+            replaceRules: [
+              {
+                id: 7,
+                name: "导入净化",
+                pattern: "广告",
+                replacement: "",
+                scopeTitle: false,
+                scopeContent: true,
+                isEnabled: true,
+                isRegex: false,
+                timeoutMillisecond: 3000,
+                order: 2,
+              },
+            ],
             unknown: 0,
           });
         },
@@ -301,5 +315,164 @@ test("imports a source and refreshes discover without reopening the page", async
   await app.waitUntil(() => app.texts().join("\n").includes("导入书"));
   const stored = JSON.parse(app.storage()["quire.sources"] ?? "[]") as { id: string }[];
   expect(stored.some((item) => item.id === "https://new.test")).toBe(true);
+  const rules = JSON.parse(app.storage()["quire.replaceRules"] ?? "[]") as {
+    id: number;
+    name: string;
+  }[];
+  expect(rules.some((rule) => rule.id === 7 && rule.name === "导入净化")).toBe(true);
   expect(app.accessibility("id:explore-source-menu")?.label).toBe("选择书源：新书源");
+});
+
+test("searches by content scope and opens the visible subscription entry", async () => {
+  const makeSource = (id: string, name: string, type: number) => ({
+    id,
+    name,
+    url: `https://${id}.test`,
+    group: "",
+    enabled: true,
+    json: JSON.stringify({
+      bookSourceName: name,
+      bookSourceUrl: `https://${id}.test`,
+      bookSourceType: type,
+      exploreUrl: JSON.stringify([{ title: "全部", url: "/all" }]),
+    }),
+    addedAt: 10,
+  });
+  const storage = {
+    "quire.sources": JSON.stringify([
+      makeSource("s1", "文本源", 0),
+      makeSource("s2", "音频源", 1),
+      makeSource("s3", "视频源", 4),
+    ]),
+    "quire.rssSources": JSON.stringify([
+      {
+        id: "r1",
+        name: "订阅一",
+        url: "https://r1.test",
+        group: "",
+        enabled: true,
+        json: JSON.stringify({
+          sourceName: "订阅一",
+          sourceUrl: "https://r1.test",
+          sortUrl: JSON.stringify([{ title: "全部", url: "/all" }]),
+        }),
+        addedAt: 10,
+      },
+    ]),
+  };
+  const searched: string[] = [];
+  const app = await open("../App.tsx", {
+    platform: "linux",
+    storage,
+    modules: {
+      "quire-legado": {
+        "Legado.available": () => true,
+        "Legado.open": () => null,
+        "Legado.explorePage": () => JSON.stringify([]),
+        "Legado.search": (sourceJson: string) => {
+          const parsed = JSON.parse(sourceJson) as { bookSourceName?: string; bookSourceUrl?: string };
+          searched.push(parsed.bookSourceName ?? "");
+          return JSON.stringify([
+            {
+              name: `${parsed.bookSourceName ?? "源"}结果`,
+              author: "作者",
+              bookUrl: `${parsed.bookSourceUrl ?? "https://x.test"}/book/1`,
+              coverUrl: "",
+            },
+          ]);
+        },
+        "Legado.rssArticles": () =>
+          JSON.stringify({
+            articles: [
+              {
+                title: "订阅文章 书",
+                link: "https://r1.test/a1",
+                description: "摘要",
+              },
+            ],
+            nextUrl: "",
+          }),
+        "Legado.rssContent": () => "<p>文章正文</p>",
+      },
+    },
+  });
+  await app.waitFor("id:library");
+  await app.press("id:tab-discover");
+  await app.waitFor("id:discover-page");
+  await app.press("id:discover-rss-open");
+  await app.waitFor("id:discover-rss-page");
+  await app.press("id:discover-rss-back");
+  await app.waitFor("id:discover-page");
+
+  await app.press("id:discover-search-open");
+  await app.waitFor("id:discover-search-page");
+  await app.type("id:discover-search-input", "书");
+  await app.press("id:discover-search-submit");
+  await app.waitFor("id:discover-result-0");
+  expect(app.texts().join("\n")).toContain("文本源结果");
+  expect(app.texts().join("\n")).not.toContain("音频源结果");
+  expect(searched).toEqual(["文本源"]);
+
+  await app.press("id:discover-search-scope-audio");
+  await app.waitUntil(() => app.texts().join("\n").includes("音频源结果"));
+  expect(app.texts().join("\n")).not.toContain("文本源结果");
+  expect(searched).toEqual(["文本源", "音频源"]);
+
+  await app.press("id:discover-search-scope-rss");
+  await app.waitFor("id:discover-search-rss-result-0");
+  await app.press("id:discover-search-rss-result-0");
+  await app.waitFor("id:rss-article-sheet");
+  await app.waitFor("id:rss-article-content");
+  await app.press("id:rss-article-close");
+});
+
+test("manages purification rules in the source manager", async () => {
+  const app = await open("../App.tsx", { platform: "linux", storage: sourceStorage() });
+  await openManage(app);
+  await app.press("id:source-tab-replace");
+  await app.waitFor("id:replace-rules-empty");
+
+  await app.press("id:replace-add");
+  await app.waitFor("id:replace-rule-sheet");
+  await app.type("id:replace-rule-name", "去广告");
+  await app.type("id:replace-rule-pattern", "广告");
+  await app.press("id:replace-sheet-save");
+  await app.waitUntil(() => app.texts().join("\n").includes("去广告"));
+  const stored = JSON.parse(app.storage()["quire.replaceRules"] ?? "[]") as {
+    name: string;
+    pattern: string;
+    isEnabled: boolean;
+  }[];
+  expect(stored.length).toBe(1);
+  expect(stored[0]?.name).toBe("去广告");
+  expect(stored[0]?.pattern).toBe("广告");
+  expect(stored[0]?.isEnabled).toBe(true);
+
+  await app.press("id:replace-toggle-0");
+  await app.waitUntil(() => {
+    const list = JSON.parse(app.storage()["quire.replaceRules"] ?? "[]") as {
+      isEnabled: boolean;
+    }[];
+    return list[0]?.isEnabled === false;
+  });
+
+  await app.type("id:source-manage-search", "去广告");
+  await app.waitUntil(() => app.shows("id:replace-row-0"));
+  await app.clear("id:source-manage-search");
+  await app.type("id:source-manage-search", "不存在");
+  await app.waitUntil(() => !app.shows("id:replace-row-0"));
+  await app.clear("id:source-manage-search");
+
+  await app.press("id:replace-row-info-0");
+  await app.waitFor("id:replace-rule-sheet");
+  await app.clear("id:replace-rule-name");
+  await app.type("id:replace-rule-name", "过滤广告");
+  await app.press("id:replace-sheet-save");
+  await app.waitUntil(() => {
+    const list = JSON.parse(app.storage()["quire.replaceRules"] ?? "[]") as { name: string }[];
+    return list[0]?.name === "过滤广告";
+  });
+
+  await app.press("id:replace-delete-0");
+  await app.waitFor("id:replace-rules-empty");
 });

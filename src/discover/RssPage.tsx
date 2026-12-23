@@ -11,27 +11,20 @@ import {
   View,
   type HeaderItem,
 } from "nsh";
-import { MenuButton, TextView, type MenuButtonItem } from "nsh/base";
+import { MenuButton, type MenuButtonItem } from "nsh/base";
 import filterIcon from "../icons/filter.svg";
-import globeIcon from "../icons/globe.svg";
-import {
-  loadRssArticleContent,
-  loadRssArticles,
-  rssCategoriesFor,
-  rssContentHtml,
-} from "../legado/rss";
+import { loadRssArticles, rssCategoriesFor } from "../legado/rss";
 import { loadRssSources, sourcesRevision } from "../legado/sources";
 import type { RssArticle, RssSourceEntry } from "../legado/types";
 import { messageOf } from "../theme";
 import { EmptyState } from "../ui/EmptyState";
 import { hapticImpact, hapticSelection } from "../ui/haptics";
-import { IconButton } from "../ui/IconButton";
 import { LoadingBar } from "../ui/Loading";
 import { Page } from "../ui/Page";
 import { ICON_SIZE, touchTargetSize } from "../ui/tokens";
-import { Sheet } from "../ui/Sheet";
 import { RssArticleCard } from "./cards";
 import { ListNote, LoadMoreFooter } from "./ListStatus";
+import { RssArticleSheet } from "./RssArticleSheet";
 import { SourceWebView, type WebPage } from "./SourceWebView";
 
 export interface RssPageProps {
@@ -51,9 +44,6 @@ export function RssPage(props: RssPageProps) {
   const articleOpen = signal(false);
   const articleTarget = signal<RssArticle | null>(null);
   const articleSource = signal<RssSourceEntry | null>(null);
-  const articleContent = signal("");
-  const articleBusy = signal(false);
-  const articleError = signal("");
   const web = signal<WebPage | null>(null);
   let rssSeq = 0;
   let cancelled = false;
@@ -204,20 +194,10 @@ export function RssPage(props: RssPageProps) {
     }
   }
 
-  async function openArticle(source: RssSourceEntry, article: RssArticle) {
+  function openArticle(source: RssSourceEntry, article: RssArticle) {
     articleSource.set(source);
     articleTarget.set(article);
-    articleContent.set("");
-    articleError.set("");
     articleOpen.set(true);
-    articleBusy.set(true);
-    try {
-      const content = await loadRssArticleContent(source, article);
-      if (articleTarget()?.link === article.link) articleContent.set(content);
-    } catch (error) {
-      articleError.set(messageOf(error));
-    }
-    articleBusy.set(false);
   }
 
   function handleRssAction(id: string, article: RssArticle) {
@@ -225,7 +205,7 @@ export function RssPage(props: RssPageProps) {
     if (id === "open") {
       if (!source) return;
       hapticImpact();
-      void openArticle(source, article);
+      openArticle(source, article);
     } else if (id === "openWeb") {
       if (!article.link) return;
       hapticImpact();
@@ -347,76 +327,12 @@ export function RssPage(props: RssPageProps) {
           )}
         </List>
 
-        <Sheet
-          open={articleOpen()}
+        <RssArticleSheet
+          open={articleOpen}
+          source={articleSource}
+          article={articleTarget}
           onOpenChange={(open) => articleOpen.set(open)}
-          title={articleTarget()?.title || "文章"}
-          closeLabel="关闭"
-          closeTestID="rss-article-close"
-          onClose={() => articleOpen.set(false)}
-          height="tall"
-        >
-          <View testID="rss-article-sheet" class="flex-1">
-            <If when={articleBusy()}>
-              <Text class="p-4 text-sm text-muted-foreground">正在读取正文…</Text>
-            </If>
-            <If when={articleError().length > 0}>
-              <Text testID="rss-article-error" class="p-4 text-sm text-destructive">
-                {articleError()}
-              </Text>
-            </If>
-            <Scroll class="flex-1" keyboardDismissMode="interactive">
-              <View class="gap-3 p-4">
-                <Text class="text-xs text-muted-foreground">
-                  {articleTarget()?.pubDate || articleTarget()?.sort || ""}
-                </Text>
-                <If when={articleContent().length > 0}>
-                  <TextView
-                    testID="rss-article-content"
-                    class="w-full"
-                    html={rssContentHtml(articleContent())}
-                    selectable
-                    links="open"
-                    styles={{
-                      root: {
-                        fontSize: 15,
-                        lineHeight: 25,
-                        color: token("foreground"),
-                      },
-                    }}
-                  />
-                </If>
-                <If when={articleContent().length === 0 && !articleBusy() && articleError().length === 0}>
-                  <Text class="text-sm text-muted-foreground">
-                    {articleTarget()?.description || "这篇订阅文章没有正文"}
-                  </Text>
-                </If>
-              </View>
-            </Scroll>
-            <If
-              when={
-                !articleBusy() &&
-                articleContent().length === 0 &&
-                (articleTarget()?.link ?? "").length > 0
-              }
-            >
-              <View class="flex-row justify-end border-t border-border p-4">
-                <IconButton
-                  testID="rss-article-web"
-                  icon={globeIcon}
-                  label="在网页中打开"
-                  tone="muted"
-                  onPress={() => {
-                    const article = articleTarget();
-                    if (!article?.link) return;
-                    articleOpen.set(false);
-                    web.set({ url: article.link, title: article.title || "文章", note: "订阅文章" });
-                  }}
-                />
-              </View>
-            </If>
-          </View>
-        </Sheet>
+        />
 
         <SourceWebView page={web} onClose={() => web.set(null)} />
       </View>

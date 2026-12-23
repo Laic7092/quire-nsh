@@ -1,5 +1,5 @@
 use crate::chapter::{
-    apply_chapter_json, ensure_chapter_loaded, now_ms, typography_key,
+    apply_chapter_json, chapter_has_text, ensure_chapter_loaded, now_ms, typography_key,
     ChapterStore, EnsureOutcome,
 };
 use crate::host::{
@@ -201,6 +201,8 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
         st.fraction = jump.fraction;
         st.last_jump = jump.seq;
     }
+    let initial_chapter = state.borrow().chapter;
+    let loading = signal::<bool>(!chapter_has_text(&store, initial_chapter));
 
     let rebuild: Rc<dyn Fn()> = Rc::new({
         let st = state.clone();
@@ -211,6 +213,7 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
         let width = width;
         let height = height;
         let building = building;
+        let loading = loading;
         let image_rev = image_rev;
         let measure = measure.clone();
         let cx = cx;
@@ -269,6 +272,10 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
             measure.poll();
             let mut s = st.borrow_mut();
             let chapter = s.chapter.min(chapter_count - 1);
+            let waiting_text = !chapter_has_text(&store, chapter);
+            if loading.get_untracked() != waiting_text {
+                loading.set(waiting_text);
+            }
             let loaded = store.borrow().layouts.get(&chapter).cloned();
             let Some(loaded) = loaded else {
                 return;
@@ -747,6 +754,7 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                     let entries = entries;
                     let index = index;
                     let building = building;
+                    let loading = loading;
                     let palette = palette.clone();
                     let props = props.clone();
                     let state = state.clone();
@@ -761,13 +769,15 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                         let list = entries.get();
                         let i = index.get().min(list.len().saturating_sub(1));
                         let building_now = building.get();
+                        let loading_now = loading.get();
                         let entry = if building_now { None } else { list.get(i).cloned() };
                         let Some(entry) = entry else {
+                            let label = if loading_now { "正在加载…" } else { "正在排版…" };
                             return view()
                                 .flex_1()
                                 .items_center()
                                 .justify_center()
-                                .child(text("正在排版…").text_color(palette.muted))
+                                .child(text(label).text_color(palette.muted))
                                 .into_element();
                         };
                         let turning_on = turning.get();

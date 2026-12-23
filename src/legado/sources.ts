@@ -2,11 +2,20 @@ import { signal, Storage } from "nsh";
 import { fromBase64 } from "../text";
 import { loginUrlOf, parseSourceJson } from "./sourceJson";
 import {
+  clearSourceCookies,
   engineAvailable,
-  evalSource,
+  getSourceVariable,
   importSourceText,
   setCookieHeader,
+  setSourceVariable,
 } from "./engine";
+import {
+  loadReplaceRules,
+  nextReplaceRuleId,
+  normalizeReplaceRule,
+  saveReplaceRules,
+  type ReplaceRule,
+} from "./replace";
 import type {
   BookSourceEntry,
   ExploreCategory,
@@ -317,6 +326,7 @@ function rssSourceObjects(value: unknown): Record<string, unknown>[] {
 async function parseImport(raw: string): Promise<{
   objects: Record<string, unknown>[];
   rssObjects: Record<string, unknown>[];
+  replaceObjects: Record<string, unknown>[];
   unknown: number;
 }> {
   if (engineAvailable()) {
@@ -324,6 +334,7 @@ async function parseImport(raw: string): Promise<{
     return {
       objects: result.bookSources,
       rssObjects: result.rssSources,
+      replaceObjects: result.replaceRules,
       unknown: result.unknown,
     };
   }
@@ -335,11 +346,39 @@ async function parseImport(raw: string): Promise<{
   }
   const objects = sourceObjects(parsed);
   const rssObjects = rssSourceObjects(parsed);
+  const replaceObjects = replaceRuleObjects(parsed);
   return {
     objects,
     rssObjects,
-    unknown: objects.length === 0 && rssObjects.length === 0 ? 1 : 0,
+    replaceObjects,
+    unknown:
+      objects.length === 0 && rssObjects.length === 0 && replaceObjects.length === 0 ? 1 : 0,
   };
+}
+
+function isReplaceRuleObject(item: Record<string, unknown>): boolean {
+  return (
+    typeof item.pattern === "string" &&
+    (typeof item.replacement === "string" || typeof item.isRegex === "boolean")
+  );
+}
+
+function replaceRuleObjects(value: unknown): Record<string, unknown>[] {
+  if (Array.isArray(value)) {
+    return value.filter(
+      (item): item is Record<string, unknown> =>
+        !!item && typeof item === "object" && isReplaceRuleObject(item as Record<string, unknown>),
+    );
+  }
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    if (isReplaceRuleObject(record)) return [record];
+    for (const key of ["replaceRules", "replaceRule", "purificationRules"]) {
+      const nested = replaceRuleObjects(record[key]);
+      if (nested.length > 0) return nested;
+    }
+  }
+  return [];
 }
 
 export async function importBookSources(
@@ -349,9 +388,11 @@ export async function importBookSources(
   skipped: number;
   rssAdded: number;
   rssSkipped: number;
+  replaceAdded: number;
+  replaceSkipped: number;
   unknown: number;
 }> {
-  const { objects, rssObjects, unknown } = await parseImport(text);
+  const { objects, rssObjects, replaceObjects, unknown } = await parseImport(text);
   const existing = await loadSources();
   const ids = new Set(existing.map((source) => source.id));
   const entries: BookSourceEntry[] = [];
@@ -402,11 +443,64 @@ export async function importBookSources(
     });
   }
   if (rssEntries.length > 0) await saveRssSources([...existingRss, ...rssEntries]);
+
+  const existingRules = await loadReplaceRules();
+  const usedIds = new Set(existingRules.map((rule) => rule.id));
+  const existingKeys = new Set(
+    existingRules.map((rule) =>
+      JSON.stringify([
+        rule.pattern,
+        rule.replacement,
+        rule.scope ?? "",
+        rule.excludeScope ?? "",
+        rule.scopeTitle,
+        rule.scopeContent,
+        rule.isRegex,
+      ]),
+    ),
+  );
+  let nextId = nextReplaceRuleId(existingRules);
+  const newRules: ReplaceRule[] = [];
+  let replaceSkipped = 0;
+  for (const raw of replaceObjects) {
+    const row = { ...raw };
+    const rawId = Number(row.id);
+    const candidateId =
+      Number.isFinite(rawId) && rawId > 0 && !usedIds.has(Math.floor(rawId))
+        ? Math.floor(rawId)
+        : nextId;
+    if (candidateId === nextId) {
+      delete row.id;
+      nextId += 1;
+    }
+    const rule = normalizeReplaceRule(row, candidateId);
+    if (!rule) continue;
+    const key = JSON.stringify([
+      rule.pattern,
+      rule.replacement,
+      rule.scope ?? "",
+      rule.excludeScope ?? "",
+      rule.scopeTitle,
+      rule.scopeContent,
+      rule.isRegex,
+    ]);
+    if (existingKeys.has(key) || usedIds.has(rule.id)) {
+      replaceSkipped += 1;
+      continue;
+    }
+    existingKeys.add(key);
+    usedIds.add(rule.id);
+    if (rule.id >= nextId) nextId = rule.id + 1;
+    newRules.push(rule);
+  }
+  if (newRules.length > 0) await saveReplaceRules([...existingRules, ...newRules]);
   return {
     added: entries.length,
     skipped,
     rssAdded: rssEntries.length,
     rssSkipped,
+    replaceAdded: newRules.length,
+    replaceSkipped,
     unknown,
   };
 }
@@ -518,14 +612,9 @@ export async function seedSourceVariable(source: BookSourceEntry): Promise<void>
   const value = sourceVariableOf(source);
   if (!engineAvailable() || value === "") return;
   try {
-    const current = await evalSource(source.json, "source.getVariable()", "", source.url);
+    const current = await getSourceVariable(source.json);
     if (current !== "") return;
-    await evalSource(
-      source.json,
-      `source.setVariable(${JSON.stringify(value)})`,
-      "",
-      source.url,
-    );
+    await setSourceVariable(source.json, value);
   } catch {
   }
 }
@@ -549,24 +638,14 @@ export async function saveSourceSession(
   if (engineAvailable()) {
     if (variable !== null) {
       try {
-        await evalSource(
-          updatedJson,
-          `source.setVariable(${JSON.stringify(variable.trim())})`,
-          "",
-          updated.url,
-        );
+        await setSourceVariable(updatedJson, variable.trim());
       } catch {
       }
     }
     if (cookie !== null) {
       const value = cookie.trim();
       if (value === "") {
-        await evalSource(
-          updatedJson,
-          `java.clearCookie(${JSON.stringify(updated.url)})`,
-          "",
-          updated.url,
-        );
+        await clearSourceCookies(updatedJson);
       } else {
         await setCookieHeader(updatedJson, updated.url, value);
       }
@@ -580,6 +659,30 @@ export async function saveSourceSession(
 export function sourceTypeOf(source: BookSourceEntry): number {
   const value = Number(parseSourceJson(source.json).bookSourceType);
   return Number.isFinite(value) ? value : 0;
+}
+
+export type SourceKind = "text" | "audio" | "video" | "unsupported";
+
+export function sourceKindOfType(type: number): SourceKind {
+  if (type === 1) return "audio";
+  if (type === 4) return "video";
+  if (type === 2) return "unsupported";
+  return "text";
+}
+
+export function sourceKindOf(source: BookSourceEntry): SourceKind {
+  return sourceKindOfType(sourceTypeOf(source));
+}
+
+export function sourceKindLabel(kind: SourceKind): string {
+  if (kind === "audio") return "音频";
+  if (kind === "video") return "视频";
+  if (kind === "unsupported") return "暂不支持";
+  return "书籍";
+}
+
+export function sourceTypeLabel(type: number | undefined): string {
+  return sourceKindLabel(sourceKindOfType(typeof type === "number" ? type : 0));
 }
 
 export function sourceLoginUrl(source: BookSourceEntry): string | null {

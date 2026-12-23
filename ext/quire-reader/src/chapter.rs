@@ -304,6 +304,15 @@ pub(super) enum EnsureOutcome {
     Ready,
 }
 
+pub(super) fn chapter_has_text(store: &Rc<RefCell<ChapterStore>>, chapter: u32) -> bool {
+    store
+        .borrow()
+        .texts
+        .get(&chapter)
+        .map(|text| !text.html.is_empty())
+        .unwrap_or(false)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ensure_chapter_loaded(
     store: &Rc<RefCell<ChapterStore>>,
