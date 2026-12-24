@@ -13,7 +13,6 @@ export function LargeTitleHeader(props: {
   actions?: JSX.Element;
   testID?: string;
   titleTestID?: string;
-  onHeightChange?: (height: number) => void;
 }) {
   const opacity = props.scroll.interpolate({
     inputRange: [0, HIDE_DISTANCE],
@@ -29,7 +28,6 @@ export function LargeTitleHeader(props: {
         paddingRight: 16,
         pointerEvents: "box-none",
       }}
-      onLayout={(event) => props.onHeightChange?.(event.bounds.size.height)}
     >
       {props.leading}
       <View class="flex-1" style={{ pointerEvents: "none" }}>

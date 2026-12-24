@@ -750,8 +750,6 @@ pub fn read_font(book_dir: String, key: String) -> Result<Vec<u8>, String> {
     archive.read(&path).ok_or_else(|| "字体条目读不出来".to_string())
 }
 
-pub fn normalize_search_html(html: String, chapter_src: String, meta_json: String) -> Result<String, String> {
-    let meta: Meta = serde_json::from_str(&meta_json).map_err(|error| error.to_string())?;
-    let _ = (chapter_src, meta);
+pub fn normalize_search_html(html: String, _chapter_src: String, _meta_json: String) -> Result<String, String> {
     Ok(crate::epub::normalize_chapter_html(&html))
 }

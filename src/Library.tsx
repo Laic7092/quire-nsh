@@ -7,7 +7,7 @@ import cloudOffIcon from "./icons/cloud-off.svg";
 import moreIcon from "./icons/more.svg";
 import plusIcon from "./icons/plus.svg";
 import { sortShelfBooks } from "./shelf";
-import { loadCover } from "./store";
+import { consumePrefetchedCovers, loadCover } from "./store";
 import { hasCloudCopy } from "./sync";
 import { formatPercent } from "./theme";
 import type { BookMeta, ShelfView } from "./types";
@@ -551,12 +551,17 @@ function BookRow(props: BookCellProps) {
 }
 
 export function Library(props: LibraryProps) {
-  const covers = signal<Record<string, string>>({});
-  const loadedKeys = new Map<string, string>();
+  const prefetched = consumePrefetchedCovers();
+  const covers = signal<Record<string, string>>(
+    Object.fromEntries(Object.entries(prefetched).map(([id, cover]) => [id, cover.url])),
+  );
+  const loadedKeys = new Map<string, string>(
+    Object.entries(prefetched).map(([id, cover]) => [id, cover.key]),
+  );
   const selecting = signal(false);
   const selectedIds = signal<Set<string>>(new Set());
   const scroll = createAnimatedValue(0);
-  const headerHeight = signal(largeTitleHeaderHeight());
+  const headerHeight = computed(() => largeTitleHeaderHeight() + safeArea().top);
   let displayButton: ViewRef | undefined;
   let wasSelecting = false;
 
@@ -604,8 +609,11 @@ export function Library(props: LibraryProps) {
     });
   });
 
+  const contentWidth = computed(() =>
+    Math.max(0, windowSize().width - safeArea().left - safeArea().right),
+  );
   const columns = computed(() => {
-    const width = windowSize().width;
+    const width = contentWidth();
     if (width >= 1100) return 6;
     if (width >= 860) return 5;
     if (width >= 620) return 4;
@@ -613,8 +621,6 @@ export function Library(props: LibraryProps) {
     if (width >= 300) return 2;
     return 1;
   });
-
-  const contentWidth = signal(windowSize().width);
   const gridPad = Math.max(0, 20 - GRID_TILE_PAD_X);
   const tileCoverWidth = computed(() => {
     const cell = Math.max(
@@ -646,10 +652,6 @@ export function Library(props: LibraryProps) {
   );
   const selectedCount = computed(() => selectedBooks().length);
   const allSelected = computed(() => count() > 0 && selectedCount() === count());
-
-  function updateHeaderHeight(height: number) {
-    if (Math.abs(headerHeight() - height) > 0.5) headerHeight.set(height);
-  }
 
   effect(() => {
     const current = selecting();
@@ -771,11 +773,6 @@ export function Library(props: LibraryProps) {
       <View
         class="flex-1"
         testID="library"
-        onLayout={(event) => {
-          if (Math.abs(contentWidth() - event.bounds.size.width) > 0.5) {
-            contentWidth.set(event.bounds.size.width);
-          }
-        }}
         onFileDrop={(event) => {
           const items = [
             ...event.files
@@ -792,7 +789,6 @@ export function Library(props: LibraryProps) {
           actions={headerActions}
           testID="library-header"
           titleTestID="library-title"
-          onHeightChange={updateHeaderHeight}
         />
         <List
           keyboardDismissMode="interactive"
@@ -806,8 +802,8 @@ export function Library(props: LibraryProps) {
           }
           scrollValue={scroll}
           scrollbarInset={{
-            top: headerHeight(),
-            bottom: TAB_BAR_INSET + safeArea().bottom,
+            top: Math.max(0, headerHeight() - safeArea().top),
+            bottom: TAB_BAR_INSET,
           }}
           contentStyle={
             props.view().layout === "list"

@@ -17,6 +17,7 @@ import {
   type MenuButtonItem,
 } from "nsh/base";
 import filterIcon from "./icons/filter.svg";
+import mediaIcon from "./icons/media.svg";
 import rssIcon from "./icons/rss.svg";
 import searchIcon from "./icons/search.svg";
 import { SearchHitCard } from "./discover/cards";
@@ -46,6 +47,7 @@ export interface DiscoverPageProps {
   onOpenDetail: (hit: SourceSearchHit) => void;
   onOpenSearch: () => void;
   onOpenRss: () => void;
+  onOpenMedia: () => void;
 }
 
 export function DiscoverPage(props: DiscoverPageProps) {
@@ -217,6 +219,15 @@ export function DiscoverPage(props: DiscoverPageProps) {
           props.onOpenRss();
         }}
       />
+      <IconButton
+        testID="discover-media-open"
+        icon={mediaIcon}
+        label="媒体"
+        onPress={() => {
+          hapticSelection();
+          props.onOpenMedia();
+        }}
+      />
     </View>
   );
 
@@ -234,6 +245,15 @@ export function DiscoverPage(props: DiscoverPageProps) {
       onPress: () => {
         hapticSelection();
         props.onOpenRss();
+      },
+    },
+    {
+      key: "discover-media-open",
+      symbol: "play.rectangle",
+      label: "媒体",
+      onPress: () => {
+        hapticSelection();
+        props.onOpenMedia();
       },
     },
   ];

@@ -996,11 +996,12 @@ fn rewrite_images(
 
 fn add_attr(tag: &str, addition: &str) -> String {
     if let Some(pos) = tag.rfind('>') {
-        let (before, rest) = tag.split_at(pos);
+        let before = &tag[..pos];
+        let after = &tag[pos + 1..];
         if let Some(stripped) = before.strip_suffix('/') {
-            format!("{stripped} {addition}/>{rest}")
+            format!("{stripped} {addition}/>{after}")
         } else {
-            format!("{before} {addition}>{rest}")
+            format!("{before} {addition}>{after}")
         }
     } else {
         tag.to_string()

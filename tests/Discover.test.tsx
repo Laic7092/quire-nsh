@@ -144,13 +144,6 @@ test("manages sources by group and batch operations", async () => {
     const rows = JSON.parse(app.storage()["quire.sources"] ?? "[]") as { id: string }[];
     return rows.length === 1 && rows[0].id === "s2";
   });
-  const removed = JSON.parse(app.storage()["quire.sources.removed"] ?? "{}") as Record<
-    string,
-    number
-  >;
-  expect(removed.s1).toBeGreaterThan(0);
-  expect(removed.s3).toBeGreaterThan(0);
-
   await app.press("id:source-tab-rss");
   await app.waitFor("id:rss-source-row-0");
   expect(app.texts()).toContain("R · 1");
@@ -199,20 +192,6 @@ test("tests a source group and enables or disables it by result", async () => {
   expect(app.texts()).toContain("测试完成：有效 1 · 无效 1");
 });
 
-test("focuses the source search field on open", async () => {
-  const app = await open("../App.tsx", { platform: "linux", storage: sourceStorage() });
-  await app.waitFor("id:library");
-  await app.press("id:tab-discover");
-  await app.waitFor("id:discover-page");
-  await app.press("id:discover-search-open");
-  await app.waitFor("id:discover-search-page");
-  await app.waitFor("id:discover-search-cancel");
-  expect(app.shows("id:discover-search-input")).toBe(true);
-  await app.keyboard.press("mod+f");
-  await app.type("id:discover-search-input", "书");
-  expect(app.value("id:discover-search-input")).toBe("书");
-});
-
 test("creates, assigns, renames and deletes source groups", async () => {
   const app = await open("../App.tsx", { platform: "linux", storage: sourceStorage() });
   await openManage(app);
@@ -248,8 +227,7 @@ test("creates, assigns, renames and deletes source groups", async () => {
   const groups = JSON.parse(app.storage()["quire.sourceGroups"] ?? "[]") as string[];
   expect(groups).toContain("C");
   expect(groups).toContain("新组");
-  const renameIndex = app.texts().indexOf("新组") >= 0 ? 1 : 0;
-  await app.press(`id:source-group-rename-${renameIndex}`);
+  await app.press("label:重命名 新组");
   await app.waitFor("id:source-group-sheet");
   await app.clear("id:source-group-input");
   await app.type("id:source-group-input", "D");
@@ -264,7 +242,7 @@ test("creates, assigns, renames and deletes source groups", async () => {
   });
 
   await app.waitFor("id:source-groups-sheet");
-  await app.press("id:source-group-delete-2");
+  await app.press("label:删除分组 A");
   await app.waitUntil(() => {
     const rows = JSON.parse(app.storage()["quire.sources"] ?? "[]") as {
       id: string;

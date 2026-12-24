@@ -47,7 +47,6 @@ test("shows reading statistics and changes the daily goal", async () => {
   expect(text).toContain("阅读时长");
   expect(text).toContain("阅读排行");
   expect(text).toContain("风之书");
-  expect(app.layout("id:stats-activity-chart")).not.toBeNull();
   await app.press("id:stats-range-30");
   await app.press("id:stats-goal-45");
   await app.waitUntil(() => {

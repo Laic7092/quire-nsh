@@ -35,6 +35,17 @@ const open = new Map<string, BookText>();
 const onlineChapters = new Map<string, string>();
 const ONLINE_CACHE_LIMIT = 6;
 
+interface PrefetchedCover {
+  key: string;
+  url: string;
+}
+
+const prefetchedCovers = new Map<string, PrefetchedCover>();
+
+function coverKeyOf(book: BookMeta): string {
+  return book.online?.coverUrl || book.cover?.key || "";
+}
+
 function rememberOnline(key: string, html: string): void {
   if (onlineChapters.has(key)) onlineChapters.delete(key);
   onlineChapters.set(key, html);
@@ -90,6 +101,22 @@ export async function loadBook(id: string): Promise<BookText | null> {
   if (!book) return null;
   open.set(id, book);
   return book;
+}
+
+export async function prefetchCover(book: BookMeta): Promise<string | null> {
+  const key = coverKeyOf(book);
+  if (!key) return null;
+  const url = await loadCover(book.id).catch(() => null);
+  if (!url) return null;
+  prefetchedCovers.set(book.id, { key, url });
+  return url;
+}
+
+export function consumePrefetchedCovers(): Record<string, PrefetchedCover> {
+  const result: Record<string, PrefetchedCover> = {};
+  for (const [id, cover] of prefetchedCovers) result[id] = cover;
+  prefetchedCovers.clear();
+  return result;
 }
 
 export async function loadCover(id: string): Promise<string | null> {

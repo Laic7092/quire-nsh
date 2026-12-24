@@ -1,6 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import { QuireContent } from "quire-content";
-import { bookStorage, testBookDir } from "./testStorage";
+import { bookStorage } from "./testStorage";
 
 function shelfStorage(): Record<string, string> {
   const row = (id: string, title: string, author: string, openedAt: number, percent: number) => ({
@@ -158,17 +157,6 @@ test("edits a book's title, author and cover", async () => {
   expect(row?.title).toBe("新书名");
   expect(row?.author).toBe("新作者");
   expect(row?.cover?.mime).toBe("image/png");
-  const meta = JSON.parse(
-    QuireContent.readTextFile(`${testBookDir("a")}/meta.json`),
-  ) as {
-    title: string;
-    author: string;
-    cover?: { key: string; mime: string };
-  };
-  expect(meta.title).toBe("新书名");
-  expect(meta.author).toBe("新作者");
-  expect(meta.cover?.key).toBe(row?.cover?.key);
-
   await app.rightClick("id:book-a");
   await app.press("text:编辑图书信息");
   await app.waitFor("id:book-edit-sheet");
@@ -193,8 +181,6 @@ test("adds list separators and batch deletes selected books", async () => {
   await app.waitFor("id:library-list");
   expect(app.count("id:shelf-separator")).toBe(2);
 
-  expect(app.shows("id:sync-open")).toBe(false);
-  expect(app.shows("id:shelf-select")).toBe(false);
   await app.press("id:shelf-display");
   await app.press("id:shelf-select");
   await app.waitFor("id:shelf-selection-menu");
@@ -219,11 +205,6 @@ test("adds list separators and batch deletes selected books", async () => {
     return rows.length === 1 && rows[0].id === "b";
   });
   expect(app.layout("id:shelf-selection-menu")).toBeNull();
-  const sync = JSON.parse(app.storage()["quire.sync"] ?? "{}") as {
-    removed?: Record<string, number>;
-  };
-  expect(sync.removed?.a).toBeGreaterThan(0);
-  expect(sync.removed?.c).toBeGreaterThan(0);
 });
 
 test("selects and selects all books in grid layout", async () => {

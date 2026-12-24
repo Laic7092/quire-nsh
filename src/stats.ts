@@ -279,7 +279,22 @@ async function getDeviceId(): Promise<string> {
   return id;
 }
 
+let cachedStats: ReadingStats | null = null;
+
+export function peekStats(): ReadingStats | null {
+  return cachedStats;
+}
+
+function rememberStats(stats: ReadingStats): ReadingStats {
+  cachedStats = stats;
+  return stats;
+}
+
 export async function loadStats(): Promise<ReadingStats> {
+  return rememberStats(await loadStatsStorage());
+}
+
+async function loadStatsStorage(): Promise<ReadingStats> {
   const raw = await Storage.getItem(STATS_KEY);
   if (!raw) return emptyStats();
   try {
@@ -306,6 +321,7 @@ export async function loadStats(): Promise<ReadingStats> {
 async function writeStats(stats: ReadingStats): Promise<void> {
   stats.updatedAt = Date.now();
   await Storage.setItem(STATS_KEY, JSON.stringify(stats));
+  rememberStats(stats);
 }
 
 let chain: Promise<unknown> = Promise.resolve();
@@ -412,7 +428,7 @@ export function recordReading(
     const next = withDevices(stats, devices);
     next.goalUpdatedAt = stats.goalUpdatedAt ?? stats.updatedAt;
     await writeStats(next);
-    return next;
+    return rememberStats(next);
   });
 }
 
@@ -426,7 +442,7 @@ export function setGoalMinutes(minutes: number): Promise<ReadingStats> {
       goalUpdatedAt: Date.now(),
     };
     await writeStats(next);
-    return next;
+    return rememberStats(next);
   });
 }
 
@@ -439,7 +455,7 @@ export function resetStats(): Promise<ReadingStats> {
     stats.resetAt = now;
     stats.updatedAt = now;
     await Storage.setItem(STATS_KEY, JSON.stringify(stats));
-    return stats;
+    return rememberStats(stats);
   });
 }
 
@@ -447,7 +463,7 @@ export function saveSyncedStats(stats: ReadingStats): Promise<ReadingStats> {
   return enqueue(async () => {
     const next = stats.devices ? withDevices(stats, stats.devices) : parseReadingStats(stats);
     await Storage.setItem(STATS_KEY, JSON.stringify(next));
-    return next;
+    return rememberStats(next);
   });
 }
 

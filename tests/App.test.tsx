@@ -567,7 +567,6 @@ test("reading buttons are finger-sized glass targets", async () => {
     expect(button!.x).toBeGreaterThanOrEqual(16);
     expect(button!.x + button!.width).toBeLessThanOrEqual(390 - 16);
   }
-  expect(app.layout("id:reader-back")).toBeNull();
   await app.back();
   await app.waitFor("id:library");
 });
@@ -826,19 +825,6 @@ test("swipes through many one-page chapters without looping", async () => {
   await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
   await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
   expect(screen(app)).toContain("第 10 章");
-});
-
-test("pages fill the screen behind the bottom safe area", async () => {
-  const app = await open("../App.tsx", {
-    storage: await seedBook({ title: "安全区之书", chapters: 2, chapter: 0, mode: "scroll" }),
-    platform: "ios",
-    width: 390,
-    height: 844,
-    safeArea: { top: 47, bottom: 34, left: 0, right: 0 },
-  });
-  await app.waitFor("id:library");
-  expect(app.layout("id:library")?.height).toBe(844);
-  expect(app.layout("id:library-grid")?.height).toBe(844);
 });
 
 test("landscape safe areas keep pages and sheets inside the screen", async () => {

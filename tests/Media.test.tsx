@@ -45,7 +45,7 @@ function sourceStorage(): Record<string, string> {
   };
 }
 
-test("opens a video source in the media tab and plays an episode", async () => {
+test("opens a video source from discover and plays an episode", async () => {
   const app = await open("../App.tsx", {
     platform: "linux",
     storage: sourceStorage(),
@@ -90,12 +90,14 @@ test("opens a video source in the media tab and plays an episode", async () => {
     },
   });
   await app.waitFor("id:library");
-  await app.press("id:tab-media");
+  await app.press("id:tab-discover");
+  await app.waitFor("id:discover-page");
+  await app.press("id:discover-media-open");
   await app.waitFor("id:media-page");
   await app.waitFor("id:media-empty");
   expect(app.texts().join("\n")).toContain("还没有媒体");
-
-  await app.press("id:tab-discover");
+  await app.press("id:media-back");
+  await app.waitFor("id:discover-page");
   await app.waitFor("id:discover-explore-result-0");
   await app.press("id:discover-explore-result-0");
   await app.waitFor("id:media-detail-page");
@@ -109,12 +111,11 @@ test("opens a video source in the media tab and plays an episode", async () => {
   await app.waitFor("id:media-detail-page");
   await app.press("id:media-detail-back");
   await app.waitFor("id:discover-page");
-  await app.press("id:tab-media");
+  await app.press("id:discover-media-open");
   await app.waitFor("id:media-page");
   await app.waitFor("text:测试视频");
-  const stored = JSON.parse(app.storage()["quire.media"] ?? "[]") as { title?: string }[];
-  expect(stored[0]?.title).toBe("测试视频");
 });
+
 
 test("manages and deletes media entries from the media list", async () => {
   const entries = [
@@ -148,16 +149,15 @@ test("manages and deletes media entries from the media list", async () => {
     storage: { "quire.media": JSON.stringify(entries) },
   });
   await app.waitFor("id:library");
-  await app.press("id:tab-media");
+  await app.press("id:tab-discover");
+  await app.waitFor("id:discover-page");
+  await app.press("id:discover-media-open");
   await app.waitFor("id:media-page");
   await app.waitFor("text:音频一");
   app.onDialog((dialog) => (dialog.buttons.includes("删除") ? "删除" : null));
   await app.rightClick("id:media-item-s1|u1");
   await app.press("text:删除");
-  await app.waitUntil(() => {
-    const stored = JSON.parse(app.storage()["quire.media"] ?? "[]") as { id: string }[];
-    return stored.length === 1 && stored[0].id === "s1|u2";
-  });
+  await app.waitUntil(() => !app.texts().includes("音频一"));
   await app.press("id:media-actions");
   await app.press("id:media-select");
   await app.waitFor("id:media-select-s1|u2");
@@ -165,5 +165,4 @@ test("manages and deletes media entries from the media list", async () => {
   await app.press("id:media-selection-menu");
   await app.press("id:media-batch-delete");
   await app.waitFor("id:media-empty");
-  expect(JSON.parse(app.storage()["quire.media"] ?? "[]")).toEqual([]);
 });

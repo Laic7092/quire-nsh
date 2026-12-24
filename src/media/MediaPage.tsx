@@ -1,4 +1,4 @@
-import { computed, effect, Image, List, platform, safeArea, signal, Text, token, View, type Accessor } from "nsh";
+import { computed, effect, Image, List, platform, safeArea, signal, Text, token, View, type Accessor, type HeaderItem } from "nsh";
 import { AlertDialog, ContextMenu, Menu, MenuButton, MenuItem, MenuSeparator, type MenuButtonItem } from "nsh/base";
 import { Icon as TabBarIcon, TabBar, type TabBarItem } from "nsh/mobile";
 import moreIcon from "../icons/more.svg";
@@ -8,7 +8,7 @@ import { EmptyState } from "../ui/EmptyState";
 import { IconButton } from "../ui/IconButton";
 import { Page } from "../ui/Page";
 import { TextButton } from "../ui/TextButton";
-import { glassSurface, isIOS, isMobile } from "../ui/surface";
+import { isIOS, isMobile } from "../ui/surface";
 import { ICON_SIZE, TAB_BAR_INSET, TAB_PAGE_BOTTOM, touchRowClass, touchTargetSize } from "../ui/tokens";
 import {
   loadMedia,
@@ -135,6 +135,7 @@ function MediaRow(props: {
 export function MediaPage(props: {
   onOpen: (entry: MediaEntry) => void;
   onOpenDiscover: () => void;
+  onBack?: () => void;
   onSelectingChange?: (selecting: boolean) => void;
 }) {
   const entries = signal<MediaEntry[]>([]);
@@ -213,6 +214,30 @@ export function MediaPage(props: {
     else if (event.index === 2) toggleSelecting();
   }
 
+  const iosHeaderItems = (): HeaderItem[] =>
+    selecting()
+      ? [
+          {
+            key: "media-selection-menu",
+            systemItem: "done",
+            label: "完成选择",
+            onPress: toggleSelecting,
+          },
+        ]
+      : [
+          {
+            key: "media-actions",
+            symbol: "ellipsis.circle",
+            label: "媒体操作",
+            menu: [
+              {
+                label: "选择",
+                onSelect: toggleSelecting,
+              },
+            ],
+          },
+        ];
+
   const selectionTabItems = (): TabBarItem[] =>
     isIOS()
       ? [
@@ -242,6 +267,12 @@ export function MediaPage(props: {
       largeTitle={false}
       animation="none"
       testID="media-nav"
+      desktopBack={
+        props.onBack
+          ? { label: "返回发现", testID: "media-back", onPress: props.onBack }
+          : undefined
+      }
+      iosHeaderItems={iosHeaderItems()}
       actions={
         <If
           when={selecting()}
@@ -260,7 +291,6 @@ export function MediaPage(props: {
                 style={{
                   width: touchTargetSize(),
                   height: touchTargetSize(),
-                  ...glassSurface(true),
                 }}
               >
                 <Image

@@ -19,6 +19,7 @@ import { loadCover } from "./store";
 import {
   emptyStats,
   loadStats,
+  peekStats,
   resetStats,
   setGoalMinutes,
   summarize,
@@ -63,10 +64,10 @@ export interface StatsPageProps {
 export function StatsPage(props: StatsPageProps) {
   const mobile = isMobile();
   const scroll = createAnimatedValue(0);
-  const headerHeight = signal(largeTitleHeaderHeight());
+  const headerHeight = computed(() => largeTitleHeaderHeight() + safeArea().top);
   const wide = computed(() => windowSize().width >= 720);
 
-  const stats = signal<ReadingStats>(emptyStats());
+  const stats = signal<ReadingStats>(peekStats() ?? emptyStats());
   const range = signal<7 | 30>(7);
   const hoverDay = signal<number | null>(null);
   const hoverTrend = signal<number | null>(null);
@@ -132,10 +133,6 @@ export function StatsPage(props: StatsPageProps) {
     hoverDay.set(null);
   }
 
-  function updateHeaderHeight(height: number) {
-    if (Math.abs(headerHeight() - height) > 0.5) headerHeight.set(height);
-  }
-
   async function changeGoal(minutes: number) {
     if (stats().goalMinutes === minutes) return;
     if (mobile) Haptics.selection();
@@ -196,7 +193,6 @@ export function StatsPage(props: StatsPageProps) {
           actions={headerActions}
           testID="stats-header"
           titleTestID="stats-title"
-          onHeightChange={updateHeaderHeight}
         />
         <Scroll
           class="flex-1"
@@ -204,8 +200,8 @@ export function StatsPage(props: StatsPageProps) {
           testID="stats-scroll"
           scrollValue={scroll}
           scrollbarInset={{
-            top: headerHeight(),
-            bottom: TAB_BAR_INSET + safeArea().bottom,
+            top: Math.max(0, headerHeight() - safeArea().top),
+            bottom: TAB_BAR_INSET,
           }}
         >
           <View

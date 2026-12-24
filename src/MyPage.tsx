@@ -21,7 +21,7 @@ import statsIcon from "./icons/stats.svg";
 import syncIcon from "./icons/sync.svg";
 import { ReaderSettingsPanel } from "./reader/ReaderSettings";
 import { patchSettings } from "./settings";
-import { emptyStats, formatCompact, loadStats, summarize } from "./stats";
+import { emptyStats, formatCompact, loadStats, peekStats, summarize } from "./stats";
 import { PALETTES, resolveReaderTheme } from "./theme";
 import type { BookMeta, ReaderSettings } from "./types";
 import { Card } from "./ui/Card";
@@ -56,9 +56,9 @@ function durationLabel(seconds: number): string {
 
 export function MyPage(props: MyPageProps) {
   const scroll = createAnimatedValue(0);
-  const headerHeight = signal(largeTitleHeaderHeight());
+  const headerHeight = computed(() => largeTitleHeaderHeight() + safeArea().top);
   const settingsOpen = signal(false);
-  const stats = signal(emptyStats());
+  const stats = signal(peekStats() ?? emptyStats());
   const palette = computed(() =>
     PALETTES[resolveReaderTheme(props.settings().theme, colorScheme())],
   );
@@ -79,10 +79,6 @@ export function MyPage(props: MyPageProps) {
       clearInterval(timer);
     };
   });
-
-  function updateHeaderHeight(height: number) {
-    if (Math.abs(headerHeight() - height) > 0.5) headerHeight.set(height);
-  }
 
   function changeSettings(patch: Partial<ReaderSettings>) {
     props.onSettings(patchSettings(props.settings(), patch));
@@ -206,14 +202,13 @@ export function MyPage(props: MyPageProps) {
           scroll={scroll}
           testID="my-header"
           titleTestID="my-title"
-          onHeightChange={updateHeaderHeight}
         />
         <Scroll
           class="flex-1"
           keyboardDismissMode="interactive"
           testID="my-scroll"
           scrollValue={scroll}
-          scrollbarInset={{ top: headerHeight(), bottom: TAB_BAR_INSET + safeArea().bottom }}
+          scrollbarInset={{ top: Math.max(0, headerHeight() - safeArea().top), bottom: TAB_BAR_INSET }}
         >
           <View
             class="w-full self-center gap-5"
