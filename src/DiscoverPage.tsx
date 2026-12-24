@@ -12,20 +12,15 @@ import {
   type HeaderItem,
 } from "nsh";
 import {
-  Menu,
   MenuButton,
-  MenuItem,
   type MenuButtonItem,
 } from "nsh/base";
-import type { MenuItem as SystemMenuItem } from "nsh/desktop";
 import filterIcon from "./icons/filter.svg";
-import moreIcon from "./icons/more.svg";
 import rssIcon from "./icons/rss.svg";
 import searchIcon from "./icons/search.svg";
-import { MENU_POPUP, SearchHitCard } from "./discover/cards";
+import { SearchHitCard } from "./discover/cards";
 import { ListNote, LoadMoreFooter } from "./discover/ListStatus";
 import { hapticImpact, hapticSelection } from "./ui/haptics";
-import { SourceImportDialog } from "./discover/SourceImportDialog";
 import { categoriesFor, loadExplorePage } from "./legado/explore";
 import {
   loadRssSources,
@@ -45,86 +40,11 @@ import { IconButton } from "./ui/IconButton";
 import { LoadingBar } from "./ui/Loading";
 import { Page } from "./ui/Page";
 import { ICON_SIZE, TAB_PAGE_BOTTOM, touchTargetSize } from "./ui/tokens";
-import { isMobile } from "./ui/surface";
 
 export interface DiscoverPageProps {
   onOpenDetail: (hit: SourceSearchHit) => void;
   onOpenSearch: () => void;
   onOpenRss: () => void;
-  onOpenManage: () => void;
-}
-
-const MORE_ITEMS = [
-  { id: "manage", label: "管理书源", icon: "list.bullet.rectangle" },
-  { id: "import", label: "导入书源", icon: "plus" },
-] as const;
-
-function moreMenuItems(): MenuButtonItem[] {
-  return MORE_ITEMS.map((item) => ({ ...item }));
-}
-
-function nativeMoreMenuItems(
-  onManage: () => void,
-  onImport: () => void,
-): SystemMenuItem[] {
-  const actions = { manage: onManage, import: onImport };
-  return MORE_ITEMS.map((item) => ({
-    label: item.label,
-    symbol: item.icon,
-    onSelect: actions[item.id],
-  }));
-}
-
-function MoreMenu(props: {
-  onManage: () => void;
-  onImport: () => void;
-}) {
-  const actions: Record<string, () => void> = {
-    manage: props.onManage,
-    import: props.onImport,
-  };
-  const choose = (id: string) => actions[id]?.();
-
-  const trigger = (
-    <View
-      testID="discover-more"
-      class="items-center justify-center rounded-full active:opacity-70"
-      style={{ width: touchTargetSize(), height: touchTargetSize() }}
-    >
-      <Image
-        src={moreIcon}
-        accessibilityElementsHidden
-        style={{ width: ICON_SIZE.lg, height: ICON_SIZE.lg, tintColor: token("foreground") }}
-        fadeDuration={0}
-      />
-    </View>
-  );
-
-  if (isMobile()) {
-    return (
-      <MenuButton
-        testID="discover-more"
-        items={moreMenuItems()}
-        title="发现"
-        accessibilityLabel="更多"
-        onSelect={(event) => choose(event.id)}
-      >
-        {trigger}
-      </MenuButton>
-    );
-  }
-
-  return (
-    <Menu trigger={trigger} popupClass={MENU_POPUP}>
-      <Each of={MORE_ITEMS} key={(item) => item.id}>
-        {(item) => (
-          <MenuItem onSelect={actions[item().id]} class="rounded-lg px-3 py-2 active:bg-muted">
-            <Text class="text-sm text-foreground">{item().label}</Text>
-          </MenuItem>
-        )}
-      </Each>
-    </Menu>
-  );
 }
 
 export function DiscoverPage(props: DiscoverPageProps) {
@@ -138,7 +58,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
   const exploreNote = signal("");
   const exploreHasMore = signal(true);
   const refreshing = signal(false);
-  const importOpen = signal(false);
   let exploreSeq = 0;
   let cancelled = false;
 
@@ -297,10 +216,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
           props.onOpenRss();
         }}
       />
-      <MoreMenu
-        onManage={() => props.onOpenManage()}
-        onImport={() => importOpen.set(true)}
-      />
     </View>
   );
 
@@ -319,15 +234,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
         hapticSelection();
         props.onOpenRss();
       },
-    },
-    {
-      key: "discover-more",
-      symbol: "ellipsis.circle",
-      label: "更多",
-      menu: nativeMoreMenuItems(
-        () => props.onOpenManage(),
-        () => importOpen.set(true),
-      ),
     },
   ];
 
@@ -490,13 +396,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
             />
           )}
         </List>
-
-        <SourceImportDialog
-          open={importOpen}
-          onOpenChange={(open) => importOpen.set(open)}
-          onImported={() => void reloadSources()}
-        />
-
       </View>
     </Page>
   );

@@ -9,6 +9,7 @@ export function largeTitleHeaderHeight(): number {
 export function LargeTitleHeader(props: {
   title: string;
   scroll: AnimatedValue;
+  leading?: JSX.Element;
   actions?: JSX.Element;
   testID?: string;
   titleTestID?: string;
@@ -30,6 +31,7 @@ export function LargeTitleHeader(props: {
       }}
       onLayout={(event) => props.onHeightChange?.(event.bounds.size.height)}
     >
+      {props.leading}
       <View class="flex-1" style={{ pointerEvents: "none" }}>
         <Text
           testID={props.titleTestID}

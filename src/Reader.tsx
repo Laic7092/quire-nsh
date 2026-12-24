@@ -967,6 +967,7 @@ export function Reader(props: ReaderProps) {
         closeLabel="关闭设置"
         closeTestID="settings-close"
         onClose={() => settingsOpen.set(false)}
+        height="tall"
         detents={["medium"]}
           background={palette().bar}
         foreground={palette().foreground}

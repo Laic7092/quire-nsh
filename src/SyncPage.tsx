@@ -78,7 +78,7 @@ export function SyncPage(props: SyncPageProps) {
     <Page
       title="同步"
       largeTitle
-      desktopBack={{ label: "返回书架", testID: "sync-back", onPress: props.onBack }}
+      desktopBack={{ label: "返回我的", testID: "sync-back", onPress: props.onBack }}
       style={{ flex: 1 }}
     >
       <View class="flex-1 bg-background" testID="sync-page">

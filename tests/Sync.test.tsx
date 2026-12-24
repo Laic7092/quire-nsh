@@ -5,8 +5,10 @@ import { DEFAULT_SETTINGS } from "../src/types";
 const PREFIX = "/dav/quire-nsh/";
 
 async function openSync(app: Awaited<ReturnType<typeof open>>) {
-  await app.press("id:shelf-display");
-  await app.press("id:sync-open");
+  await app.press("id:tab-my");
+  await app.waitFor("id:my-page");
+  await app.waitUntil(() => !app.shows("id:sync-test-note"));
+  await app.press("id:my-sync");
   await app.waitFor("id:sync-page");
 }
 
@@ -124,6 +126,8 @@ test("syncs a local shelf to WebDAV and is a no-op on the second pass", async ()
   expect(storedSync.lastSync).toBeGreaterThan(0);
 
   await app.press("id:sync-back");
+  await app.waitFor("id:my-page");
+  await app.press("id:tab-library");
   await app.waitFor("id:library");
   expect(app.accessibility("id:book-state-seed1")?.label).toBe("仅本机");
   await app.rightClick("id:book-seed1");
@@ -148,6 +152,8 @@ test("syncs a local shelf to WebDAV and is a no-op on the second pass", async ()
   expect(synced.shelf[0].cloud).toBe(true);
 
   await app.press("id:sync-back");
+  await app.waitFor("id:my-page");
+  await app.press("id:tab-library");
   await app.waitFor("id:library");
   await app.rightClick("id:book-seed1");
   await app.press("text:释放本机内容");
@@ -240,6 +246,8 @@ test("adds a cloud book and downloads it when opened", async () => {
   await app.press("id:sync-now");
   await app.waitFor("text:已同步 · 新增 1 本");
   await app.press("id:sync-back");
+  await app.waitFor("id:my-page");
+  await app.press("id:tab-library");
   await app.waitFor("id:library");
   await app.waitFor("text:云端书");
   const cloudRow = JSON.parse(app.storage()["quire.index"] ?? "[]") as {

@@ -47,10 +47,9 @@ function sourceStorage(): Record<string, string> {
 
 async function openManage(app: Awaited<ReturnType<typeof open>>) {
   await app.waitFor("id:library");
-  await app.press("id:tab-discover");
-  await app.waitFor("id:discover-page");
-  await app.press("id:discover-more");
-  await app.press("text:管理书源");
+  await app.press("id:tab-my");
+  await app.waitFor("id:my-page");
+  await app.press("id:my-sources");
   await app.waitFor("id:source-manage-page");
   await app.waitFor("id:source-row-0");
 }
@@ -300,10 +299,11 @@ test("imports a source and refreshes discover without reopening the page", async
     },
   });
   await app.waitFor("id:library");
-  await app.press("id:tab-discover");
-  await app.waitFor("id:discover-page");
-  await app.press("id:discover-more");
-  await app.press("text:导入书源");
+  await app.press("id:tab-my");
+  await app.waitFor("id:my-page");
+  await app.press("id:my-sources");
+  await app.waitFor("id:source-manage-page");
+  await app.press("id:source-import-open");
   await app.waitFor("id:source-import-sheet");
   const source = JSON.stringify({
     bookSourceName: "新书源",
@@ -312,6 +312,14 @@ test("imports a source and refreshes discover without reopening the page", async
   });
   await app.type("id:source-import-input", source);
   await app.press("id:source-import-save");
+  await app.waitUntil(() => {
+    const stored = JSON.parse(app.storage()["quire.sources"] ?? "[]") as { id: string }[];
+    return stored.some((item) => item.id === "https://new.test");
+  });
+  await app.press("id:source-manage-back");
+  await app.waitFor("id:my-page");
+  await app.press("id:tab-discover");
+  await app.waitFor("id:discover-page");
   await app.waitUntil(() => app.texts().join("\n").includes("导入书"));
   const stored = JSON.parse(app.storage()["quire.sources"] ?? "[]") as { id: string }[];
   expect(stored.some((item) => item.id === "https://new.test")).toBe(true);

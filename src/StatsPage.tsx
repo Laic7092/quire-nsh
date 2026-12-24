@@ -12,6 +12,7 @@ import {
 } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { Haptics } from "nsh/mobile";
+import backIcon from "./icons/back.svg";
 import refreshIcon from "./icons/refresh.svg";
 import { loadCover } from "./store";
 import {
@@ -55,6 +56,7 @@ import { STATS, TAB_BAR_INSET, TAB_PAGE_BOTTOM } from "./ui/tokens";
 export interface StatsPageProps {
   books: Accessor<BookMeta[]>;
   onOpen: (book: BookMeta) => void;
+  onBack: () => void;
 }
 
 export function StatsPage(props: StatsPageProps) {
@@ -182,6 +184,14 @@ export function StatsPage(props: StatsPageProps) {
         <LargeTitleHeader
           title="阅读统计"
           scroll={scroll}
+          leading={
+            <IconButton
+              testID="stats-back"
+              icon={backIcon}
+              label="返回我的"
+              onPress={props.onBack}
+            />
+          }
           actions={headerActions}
           testID="stats-header"
           titleTestID="stats-title"

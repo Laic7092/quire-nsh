@@ -29,11 +29,17 @@ function seedStats(): Record<string, string> {
   };
 }
 
+async function openStats(app: Awaited<ReturnType<typeof open>>) {
+  await app.waitFor("id:library");
+  await app.press("id:tab-my");
+  await app.waitFor("id:my-page");
+  await app.press("id:my-stats");
+  await app.waitFor("id:stats-page");
+}
+
 test("shows reading statistics and changes the daily goal", async () => {
   const app = await open("../App.tsx", { platform: "linux", storage: seedStats() });
-  await app.waitFor("id:library");
-  await app.press("id:tab-stats");
-  await app.waitFor("id:stats-page");
+  await openStats(app);
   await app.wait(100);
   const text = app.texts().join("\n");
   expect(text).toContain("累计阅读");
@@ -56,8 +62,7 @@ test("stats title hides on scroll while the action stays", async () => {
     height: 420,
     storage: seedStats(),
   });
-  await app.waitFor("id:library");
-  await app.press("id:tab-stats");
+  await openStats(app);
   await app.waitFor("id:stats-title");
   await app.wait(100);
   const title = app.layout("id:stats-title");
@@ -79,4 +84,36 @@ test("stats title hides on scroll while the action stays", async () => {
   expect(kept!.clipped).toBe(false);
   await app.scroll("id:stats-scroll", -240);
   await app.wait(100);
+});
+
+test("my tab gathers reading entries and edits reading settings", async () => {
+  const app = await open("../App.tsx", { platform: "linux", storage: seedStats() });
+  await app.waitFor("id:library");
+  await app.press("id:tab-my");
+  await app.waitFor("id:my-page");
+  await app.waitFor("text:阅读概览");
+  const text = app.texts().join("\n");
+  expect(text).toContain("阅读统计");
+  expect(text).toContain("阅读设置");
+  expect(text).toContain("同步与备份");
+  expect(text).toContain("书源与订阅");
+  expect(text).toContain("15分");
+  await app.press("id:my-settings");
+  await app.waitFor("id:settings-sheet");
+  await app.press("id:font-larger");
+  await app.press("id:my-settings-close");
+  await app.waitUntil(() => {
+    const settings = JSON.parse(app.storage()["quire.settings"] ?? "{}") as {
+      fontSize?: number;
+    };
+    return settings.fontSize === 18;
+  });
+  await app.press("id:my-sync");
+  await app.waitFor("id:sync-page");
+  await app.press("id:sync-back");
+  await app.waitFor("id:my-page");
+  await app.press("id:my-sources");
+  await app.waitFor("id:source-manage-page");
+  await app.press("id:source-manage-back");
+  await app.waitFor("id:my-page");
 });

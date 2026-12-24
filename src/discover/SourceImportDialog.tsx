@@ -61,6 +61,7 @@ export function SourceImportDialog(props: {
       confirmLabel={busy() ? "正在导入" : "导入"}
       confirmTestID="source-import-save"
       confirmDisabled={busy()}
+      height="tall"
       detents={["medium"]}
     >
       <Scroll class="flex-1" keyboardDismissMode="interactive" contentStyle={{ paddingBottom: KEYBOARD_INSET }}>

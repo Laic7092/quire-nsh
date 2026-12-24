@@ -186,6 +186,7 @@ function GroupNameSheet(props: {
       }}
       confirmLabel="保存"
       confirmTestID={`${props.prefix}-group-save`}
+      height="tall"
       detents={["medium"]}
     >
       <Scroll class="flex-1" keyboardDismissMode="interactive">
@@ -1193,7 +1194,7 @@ export function SourceManagePage(props: { onBack: () => void }) {
       testID="source-manage-page"
       iosHeaderItems={iosHeaderItems()}
       actions={headerActions}
-      desktopBack={{ label: "返回发现", testID: "source-manage-back", onPress: props.onBack }}
+      desktopBack={{ label: "返回我的", testID: "source-manage-back", onPress: props.onBack }}
       style={{ flex: 1 }}
     >
       <View class="flex-1 bg-background">

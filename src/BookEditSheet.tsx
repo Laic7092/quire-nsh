@@ -121,6 +121,7 @@ export function BookEditSheet(props: {
       confirmLabel={busy() ? "正在保存" : "保存"}
       confirmTestID="book-edit-save"
       confirmDisabled={busy()}
+      height="tall"
       detents={["medium"]}
     >
       <Scroll class="flex-1" keyboardDismissMode="interactive">

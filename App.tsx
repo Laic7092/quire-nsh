@@ -21,12 +21,13 @@ import { Library } from "./src/Library";
 import { BookEditSheet } from "./src/BookEditSheet";
 import { Reader } from "./src/Reader";
 import { StatsPage } from "./src/StatsPage";
+import { MyPage } from "./src/MyPage";
 import { SyncPage } from "./src/SyncPage";
 import { messageOf } from "./src/theme";
 import globeIcon from "./src/icons/globe.svg";
 import mediaIcon from "./src/icons/media.svg";
 import shelfIcon from "./src/icons/shelf.svg";
-import statsIcon from "./src/icons/stats.svg";
+import userIcon from "./src/icons/user.svg";
 import {
   backupBookContent,
   defaultSyncStore,
@@ -108,12 +109,13 @@ type Route =
       chapters: EngineChapter[];
       index: number;
     }
+  | { name: "my" }
   | { name: "stats" };
 
 const SHELF_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5v-15"/><path d="M9 7h7"/><path d="M9 11h5"/></svg>`;
 const DISCOVER_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c3 3.2 3 14.8 0 18"/><path d="M12 3c-3 3.2-3 14.8 0 18"/></svg>`;
 const MEDIA_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 9l5 3l-5 3z"/></svg>`;
-const STATS_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16"/><path d="M7 16V10M12 16V5M17 16v-7"/></svg>`;
+const MY_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20c0-3.6 3.4-6 7.5-6s7.5 2.4 7.5 6"/></svg>`;
 function tabItemsIos(): TabBarItem[] {
   return [
     {
@@ -132,9 +134,9 @@ function tabItemsIos(): TabBarItem[] {
       selectedIcon: <TabBarIcon symbol="play.rectangle.fill" />,
     },
     {
-      title: "统计",
-      icon: <TabBarIcon symbol="chart.bar.doc.horizontal" />,
-      selectedIcon: <TabBarIcon symbol="chart.bar.doc.horizontal" />,
+      title: "我的",
+      icon: <TabBarIcon symbol="person.crop.circle" />,
+      selectedIcon: <TabBarIcon symbol="person.crop.circle.fill" />,
     },
   ];
 }
@@ -156,9 +158,9 @@ function tabItemsSvg(): TabBarItem[] {
       selectedIcon: <TabBarIcon svg={MEDIA_TAB_SVG} />,
     },
     {
-      title: "统计",
-      icon: <TabBarIcon svg={STATS_TAB_SVG} />,
-      selectedIcon: <TabBarIcon svg={STATS_TAB_SVG} />,
+      title: "我的",
+      icon: <TabBarIcon svg={MY_TAB_SVG} />,
+      selectedIcon: <TabBarIcon svg={MY_TAB_SVG} />,
     },
   ];
 }
@@ -170,7 +172,7 @@ const DESKTOP_TABS = [
   { index: 0, testID: "tab-library", label: "书架", accessibilityLabel: "书架", icon: shelfIcon },
   { index: 1, testID: "tab-discover", label: "发现", accessibilityLabel: "发现", icon: globeIcon },
   { index: 2, testID: "tab-media", label: "媒体", accessibilityLabel: "媒体", icon: mediaIcon },
-  { index: 3, testID: "tab-stats", label: "统计", accessibilityLabel: "阅读统计", icon: statsIcon },
+  { index: 3, testID: "tab-my", label: "我的", accessibilityLabel: "我的", icon: userIcon },
 ];
 
 function reportError(message: string) {
@@ -185,17 +187,17 @@ function App() {
   const libraryNav = createNavStack<Route>([{ name: "library" }]);
   const discoverNav = createNavStack<Route>([{ name: "discover" }]);
   const mediaNav = createNavStack<Route>([{ name: "media" }]);
-  const statsNav = createNavStack<Route>([{ name: "stats" }]);
+  const myNav = createNavStack<Route>([{ name: "my" }]);
   const activeTab = signal(0);
   const shelfSelecting = signal(false);
-  const mountedTabs = signal({ library: true, discover: false, media: false, stats: false });
+  const mountedTabs = signal({ library: true, discover: false, media: false, my: false });
   const activeNav = () =>
     activeTab() === 1
       ? discoverNav
       : activeTab() === 2
         ? mediaNav
         : activeTab() === 3
-          ? statsNav
+          ? myNav
           : libraryNav;
   const books = signal<BookMeta[]>([]);
   const settings = signal<ReaderSettings>({ ...DEFAULT_SETTINGS });
@@ -221,13 +223,13 @@ function App() {
       top?.name === "library" ||
       top?.name === "discover" ||
       top?.name === "media" ||
-      top?.name === "stats"
+      top?.name === "my"
     );
   });
 
   function selectTab(index: number) {
     const tab =
-      index === 1 ? "discover" : index === 2 ? "media" : index === 3 ? "stats" : "library";
+      index === 1 ? "discover" : index === 2 ? "media" : index === 3 ? "my" : "library";
     if (!mountedTabs()[tab]) mountedTabs.set({ ...mountedTabs(), [tab]: true });
     if (activeTab() !== index) activeTab.set(index);
   }
@@ -417,7 +419,7 @@ function App() {
       libraryNav.routes(),
       discoverNav.routes(),
       mediaNav.routes(),
-      statsNav.routes(),
+      myNav.routes(),
     ];
     if (
       !openingReader &&
@@ -732,7 +734,6 @@ function App() {
                         onChangeView={handleShelfView}
                         onOpen={handleOpen}
                         onImport={handleImport}
-                        onSync={() => libraryNav.push({ name: "sync" })}
                         onDelete={requestDelete}
                         onDeleteMany={requestDeleteMany}
                         onEdit={(book) => editingBook.set(book)}
@@ -740,26 +741,6 @@ function App() {
                         onRelease={(book) => void handleRelease(book)}
                         onDrop={handleDrop}
                         onSelectingChange={(value) => shelfSelecting.set(value)}
-                      />
-                    );
-                  }
-                  if (route.name === "sync") {
-                    return (
-                      <SyncPage
-                        store={sync}
-                        supported={syncSupported}
-                        busy={syncBusy}
-                        stopping={syncStopping}
-                        done={syncDone}
-                        total={syncTotal}
-                        message={syncMessage}
-                        problems={syncProblems}
-                        onConfig={handleSyncConfig}
-                        onAuto={handleSyncAuto}
-                        onSync={() => void handleSync()}
-                        onStop={handleStopSync}
-                        onTest={handleTestConnection}
-                        onBack={() => libraryNav.pop()}
                       />
                     );
                   }
@@ -782,7 +763,6 @@ function App() {
                         onOpenDetail={openDiscoverHit}
                         onOpenSearch={() => discoverNav.push({ name: "discover-search" })}
                         onOpenRss={() => discoverNav.push({ name: "discover-rss" })}
-                        onOpenManage={() => discoverNav.push({ name: "source-manage" })}
                       />
                     );
                   }
@@ -821,9 +801,6 @@ function App() {
                         onBack={() => discoverNav.pop()}
                       />
                     );
-                  }
-                  if (route.name === "source-manage") {
-                    return <SourceManagePage onBack={() => discoverNav.pop()} />;
                   }
                   if (route.name === "media-detail") {
                     return (
@@ -918,15 +895,57 @@ function App() {
               </NavStack>
             </View>
           </If>
-          <If when={mountedTabs().stats}>
+          <If when={mountedTabs().my}>
             <View
               class="flex-1"
               style={{ display: activeTab() === 3 ? "flex" : "none" }}
             >
-              <NavStack state={statsNav} style={{ flex: 1 }} testID="nav-stats">
+              <NavStack state={myNav} style={{ flex: 1 }} testID="nav-my">
                 {(route) => {
+                  if (route.name === "my") {
+                    return (
+                      <MyPage
+                        books={books}
+                        settings={settings}
+                        syncSupported={syncSupported}
+                        onSettings={handleSettings}
+                        onOpenStats={() => myNav.push({ name: "stats" })}
+                        onOpenSync={() => myNav.push({ name: "sync" })}
+                        onOpenSources={() => myNav.push({ name: "source-manage" })}
+                      />
+                    );
+                  }
                   if (route.name === "stats") {
-                    return <StatsPage books={books} onOpen={(book) => void handleOpen(book)} />;
+                    return (
+                      <StatsPage
+                        books={books}
+                        onOpen={(book) => void handleOpen(book)}
+                        onBack={() => myNav.pop()}
+                      />
+                    );
+                  }
+                  if (route.name === "sync") {
+                    return (
+                      <SyncPage
+                        store={sync}
+                        supported={syncSupported}
+                        busy={syncBusy}
+                        stopping={syncStopping}
+                        done={syncDone}
+                        total={syncTotal}
+                        message={syncMessage}
+                        problems={syncProblems}
+                        onConfig={handleSyncConfig}
+                        onAuto={handleSyncAuto}
+                        onSync={() => void handleSync()}
+                        onStop={handleStopSync}
+                        onTest={handleTestConnection}
+                        onBack={() => myNav.pop()}
+                      />
+                    );
+                  }
+                  if (route.name === "source-manage") {
+                    return <SourceManagePage onBack={() => myNav.pop()} />;
                   }
                   if (route.name === "reader") return renderReader();
                   return <View class="flex-1" />;

@@ -30,7 +30,6 @@ export interface LibraryProps {
   onChangeView: (view: ShelfView) => void;
   onOpen: (book: BookMeta) => void;
   onImport: () => void;
-  onSync: () => void;
   onDelete: (book: BookMeta) => void;
   onDeleteMany?: (books: BookMeta[]) => Promise<boolean> | boolean;
   onEdit: (book: BookMeta) => void;
@@ -172,14 +171,6 @@ function displayMenuItems(view: ShelfView, selecting: boolean): MenuButtonItem[]
         checked: choiceSelected(view, choice.patch),
       })),
     })),
-    {
-      id: "actions",
-      label: "",
-      inline: true,
-      items: [
-        { id: "sync", label: "同步与备份", icon: "icloud.and.arrow.up" },
-      ],
-    },
   ];
 }
 
@@ -216,17 +207,12 @@ function DisplayMenu(props: {
   onChange: (view: ShelfView) => void;
   selecting: Accessor<boolean>;
   onToggleSelect: () => void;
-  onSync: () => void;
   triggerRef?: (ref: ViewRef) => void;
 }) {
   const choose = (patch: Partial<ShelfView>) => props.onChange({ ...props.view(), ...patch });
   const select = (id: string) => {
     if (id === "select") {
       props.onToggleSelect();
-      return;
-    }
-    if (id === "sync") {
-      props.onSync();
       return;
     }
     const patch = choicePatch(id);
@@ -297,14 +283,6 @@ function DisplayMenu(props: {
           </>
         )}
       </Each>
-      <MenuSeparator class="mx-2 my-1 h-px bg-border" />
-      <MenuItem
-        testID="sync-open"
-        onSelect={props.onSync}
-        class="rounded-lg px-3 py-2 active:bg-muted"
-      >
-        <Text class="text-sm text-foreground">同步与备份</Text>
-      </MenuItem>
     </Menu>
   );
 }
@@ -762,7 +740,6 @@ export function Library(props: LibraryProps) {
             onChange={props.onChangeView}
             selecting={selecting}
             onToggleSelect={toggleSelecting}
-            onSync={props.onSync}
             triggerRef={(ref) => {
               displayButton = ref;
             }}
