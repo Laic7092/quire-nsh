@@ -1,13 +1,12 @@
 import { Legado } from "quire-legado";
 import { requestSourceBrowser } from "./browser";
-import { loginUrlOf, parseSourceJson } from "./sourceJson";
+import { parseSourceJson } from "./sourceJson";
 import type {
   EngineBook,
   EngineChapter,
   RssArticle,
   RssPage,
   SourceBook,
-  SourceBrowserRequest,
   MediaContent,
   SourceCookie,
   SourceDownloadResult,
@@ -17,52 +16,20 @@ import type {
 let opened = false;
 
 const CALL_TIMEOUT_MS = 20000;
-const ERROR_MARKER = "LEGADO_JSON_ERROR:";
 
 export class LegadoCallError extends Error {
   code: string;
-  browserRequests: SourceBrowserRequest[];
 
-  constructor(code: string, message: string, browserRequests: SourceBrowserRequest[] = []) {
+  constructor(code: string, message: string) {
     super(message);
     this.name = "LegadoCallError";
     this.code = code;
-    this.browserRequests = browserRequests;
   }
 }
 
 function decodeLegadoError(error: unknown): LegadoCallError {
   if (error instanceof LegadoCallError) return error;
   const raw = error instanceof Error ? error.message : String(error);
-  const marker = raw.indexOf(ERROR_MARKER);
-  if (marker >= 0) {
-    let body = raw.slice(marker + ERROR_MARKER.length).trim();
-    const first = body.indexOf("{");
-    const last = body.lastIndexOf("}");
-    if (first >= 0 && last >= first) body = body.slice(first, last + 1);
-    try {
-      const parsed = JSON.parse(body) as {
-        code?: unknown;
-        message?: unknown;
-        browserRequests?: unknown;
-      };
-      const code = typeof parsed.code === "string" ? parsed.code : "";
-      const message =
-        typeof parsed.message === "string" && parsed.message.length > 0
-          ? parsed.message
-          : raw;
-      const requests = Array.isArray(parsed.browserRequests)
-        ? (parsed.browserRequests.filter(
-            (item): item is SourceBrowserRequest =>
-              !!item &&
-              typeof item === "object" &&
-              typeof (item as SourceBrowserRequest).url === "string",
-          ) as SourceBrowserRequest[])
-        : [];
-      return new LegadoCallError(code, message, requests);
-    } catch {
-    }
-  }
   return new LegadoCallError("", raw);
 }
 
@@ -90,15 +57,36 @@ async function invoke<T>(task: Promise<T>): Promise<T> {
   }
 }
 
-function sourceJsonInfo(sourceJson: string): { name: string; loginUrl: string | null } {
+interface TaskBrowserRequest {
+  url: string;
+  method?: string | null;
+  headers?: Record<string, string>;
+  body?: string | null;
+  script?: string | null;
+  title?: string | null;
+  html?: string | null;
+  waitForUser?: boolean;
+}
+
+interface TaskRequestPayload {
+  type: string;
+  requestId: string;
+  taskId?: string;
+  request?: TaskBrowserRequest;
+  imageUrl?: string;
+}
+
+interface TaskReply {
+  status: string;
+  request?: TaskRequestPayload;
+  value?: string;
+  error?: { code?: string; message?: string };
+}
+
+function sourceNameOf(sourceJson: string): string {
   const parsed = parseSourceJson(sourceJson);
   const named = typeof parsed.bookSourceName === "string" ? parsed.bookSourceName.trim() : "";
-  const sourceUrl =
-    typeof parsed.bookSourceUrl === "string" ? parsed.bookSourceUrl.trim() : "";
-  return {
-    name: named || "书源",
-    loginUrl: loginUrlOf(parsed, sourceUrl),
-  };
+  return named || "书源";
 }
 
 export function parseDocumentCookies(url: string, cookieText: string): SourceCookie[] {
@@ -131,62 +119,102 @@ export function parseDocumentCookies(url: string, cookieText: string): SourceCoo
   return cookies;
 }
 
-async function retryWithBrowser<T>(
-  sourceJson: string,
-  action: () => Promise<T>,
-): Promise<T> {
-  const info = sourceJsonInfo(sourceJson);
-  let last: LegadoCallError | null = null;
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    try {
-      return await action();
-    } catch (raw) {
-      const error = decodeLegadoError(raw);
-      last = error;
-      if (error.code !== "browser_required" && error.code !== "login") throw error;
-      let requests = error.browserRequests.filter(
-        (request) => typeof request.url === "string" && request.url.trim().length > 0,
-      );
-      if (requests.length === 0) {
-        if (!info.loginUrl) throw error;
-        requests = [
-          {
-            url: info.loginUrl,
-            method: "GET",
-            title: `登录 ${info.name}`,
-            reason: "login",
-            awaitResult: true,
-          },
-        ];
-      }
-      for (const request of requests) {
-        const capture = await requestSourceBrowser({
-          ...request,
-          sourceJson,
-          sourceName: info.name,
-        });
-        if (!capture || (!capture.html && !capture.cookie)) {
-          throw new Error("网页没有加载完成，已取消");
-        }
-        const cookies = parseDocumentCookies(capture.url || request.url, capture.cookie);
-        const body =
-          request.reason === "login" && error.code === "login" ? "" : capture.html;
-        await invoke(
-          Legado.webviewResult(
-            sourceJson,
-            JSON.stringify({
-              requestUrl: request.url,
-              finalUrl: capture.url || request.url,
-              body,
-              status: 200,
-              cookies,
-            }),
-          ),
-        );
-      }
+async function completeTask(
+  requestId: string,
+  payload: Record<string, unknown>,
+): Promise<void> {
+  await invoke(
+    Promise.resolve().then(() => Legado.completeTask(requestId, JSON.stringify(payload))),
+  );
+}
+
+async function answerTaskRequest(sourceJson: string, request: TaskRequestPayload): Promise<void> {
+  if (request.type === "browser" && request.request) {
+    const browser = request.request;
+    const marker =
+      browser.title === "login" || browser.title === "challenge" ? browser.title : null;
+    const reason = marker ?? (browser.waitForUser ? "browser" : "webView");
+    const url = browser.url || "";
+    const capture = await requestSourceBrowser({
+      url,
+      method: browser.method ?? undefined,
+      headers: browser.headers,
+      body: browser.body ?? undefined,
+      title: marker ? undefined : browser.title ?? undefined,
+      html: browser.html ?? undefined,
+      webJs: browser.script ?? undefined,
+      awaitResult: true,
+      reason,
+      sourceJson,
+      sourceName: sourceNameOf(sourceJson),
+    });
+    const captureUrl = capture?.url || url;
+    if (!capture || (!capture.html && !capture.cookie)) {
+      await completeTask(request.requestId, {
+        type: "browser_error",
+        message: "网页没有加载完成，已取消",
+      });
+      return;
     }
+    const cookies = parseDocumentCookies(captureUrl, capture.cookie).map(
+      (cookie) => `${cookie.name}=${cookie.value}`,
+    );
+    await completeTask(request.requestId, {
+      type: "browser",
+      response: {
+        finalUrl: captureUrl,
+        html: reason === "login" ? "" : capture.html,
+        status: 200,
+        headers: {},
+        cookies,
+      },
+    });
+    return;
   }
-  throw last ?? new Error("书源请求失败");
+  if (request.type === "verification_code") {
+    await completeTask(request.requestId, {
+      type: "verification_error",
+      message: "当前平台不支持验证码识别",
+    });
+  }
+}
+
+async function runTask<T>(
+  sourceJson: string,
+  action: string,
+  args: Record<string, unknown>,
+  timeoutMessage: string,
+  parse: (text: string) => T,
+): Promise<T> {
+  const taskId = await invoke(
+    Promise.resolve().then(() => Legado.startTask(sourceJson, action, JSON.stringify(args))),
+  );
+  const deadline = Date.now() + CALL_TIMEOUT_MS;
+  try {
+    while (true) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error(timeoutMessage);
+      const raw = await invoke(
+        withTimeout(Legado.nextTask(taskId), timeoutMessage, remaining),
+      );
+      const reply = JSON.parse(raw) as TaskReply;
+      if (reply.status === "request" && reply.request) {
+        await answerTaskRequest(sourceJson, reply.request);
+        continue;
+      }
+      if (reply.status === "done") return parse(reply.value ?? "");
+      throw new LegadoCallError(
+        reply.error?.code ?? "",
+        reply.error?.message ?? "书源请求失败",
+      );
+    }
+  } catch (error) {
+    try {
+      Legado.cancelTask(taskId);
+    } catch {
+    }
+    throw decodeLegadoError(error);
+  }
 }
 
 export function engineAvailable(): boolean {
@@ -260,20 +288,37 @@ export function applyReplaceRules(
   }
 }
 
+function parseBookList(text: string): Record<string, unknown>[] {
+  const parsed = JSON.parse(text) as unknown;
+  return Array.isArray(parsed) ? (parsed as Record<string, unknown>[]) : [];
+}
+
+function parseSourceBooks(text: string): SourceBook[] {
+  const parsed = JSON.parse(text) as unknown;
+  return Array.isArray(parsed) ? (parsed as SourceBook[]) : [];
+}
+
+function parseRssPage(text: string): RssPage {
+  const parsed = JSON.parse(text) as Partial<RssPage>;
+  return {
+    articles: Array.isArray(parsed.articles) ? (parsed.articles as RssArticle[]) : [],
+    nextUrl: typeof parsed.nextUrl === "string" ? parsed.nextUrl : "",
+  };
+}
+
 export async function searchSource(
   sourceJson: string,
   key: string,
   page: number,
 ): Promise<Record<string, unknown>[]> {
   await openEngine();
-  return retryWithBrowser(sourceJson, async () => {
-    const parsed = JSON.parse(
-      await invoke(
-        withTimeout(Legado.search(sourceJson, key, page), "搜索超时，已跳过这个书源"),
-      ),
-    ) as unknown;
-    return Array.isArray(parsed) ? (parsed as Record<string, unknown>[]) : [];
-  });
+  return runTask(
+    sourceJson,
+    "search",
+    { key, page },
+    "搜索超时，已跳过这个书源",
+    parseBookList,
+  );
 }
 
 export async function exploreSourcePage(
@@ -283,17 +328,13 @@ export async function exploreSourcePage(
   page: number,
 ): Promise<SourceBook[]> {
   await openEngine();
-  return retryWithBrowser(sourceJson, async () => {
-    const parsed = JSON.parse(
-      await invoke(
-        withTimeout(
-          Legado.explorePage(sourceJson, url, key, page),
-          "书源页面加载超时，请换一个书源或稍后重试",
-        ),
-      ),
-    ) as unknown;
-    return Array.isArray(parsed) ? (parsed as SourceBook[]) : [];
-  });
+  return runTask(
+    sourceJson,
+    "explorePage",
+    { url, key, page },
+    "书源页面加载超时，请换一个书源或稍后重试",
+    parseSourceBooks,
+  );
 }
 
 export async function fetchRssArticles(
@@ -301,20 +342,13 @@ export async function fetchRssArticles(
   sortUrl: string,
 ): Promise<RssPage> {
   await openEngine();
-  return retryWithBrowser(sourceJson, async () => {
-    const parsed = JSON.parse(
-      await invoke(
-        withTimeout(
-          Legado.rssArticles(sourceJson, sortUrl),
-          "订阅加载超时，请稍后重试",
-        ),
-      ),
-    ) as Partial<RssPage>;
-    return {
-      articles: Array.isArray(parsed.articles) ? (parsed.articles as RssArticle[]) : [],
-      nextUrl: typeof parsed.nextUrl === "string" ? parsed.nextUrl : "",
-    };
-  });
+  return runTask(
+    sourceJson,
+    "rssArticles",
+    { sortUrl },
+    "订阅加载超时，请稍后重试",
+    parseRssPage,
+  );
 }
 
 export async function fetchRssContent(
@@ -322,13 +356,12 @@ export async function fetchRssContent(
   article: RssArticle,
 ): Promise<string> {
   await openEngine();
-  return retryWithBrowser(sourceJson, () =>
-    invoke(
-      withTimeout(
-        Legado.rssContent(sourceJson, JSON.stringify(article)),
-        "文章正文加载超时，请稍后重试",
-      ),
-    ),
+  return runTask(
+    sourceJson,
+    "rssContent",
+    { article },
+    "文章正文加载超时，请稍后重试",
+    (text) => text,
   );
 }
 
@@ -367,19 +400,27 @@ export async function setSourceVariable(sourceJson: string, value: string): Prom
 
 export async function fetchInfo(sourceJson: string, bookUrl: string): Promise<EngineBook> {
   await openEngine();
-  return retryWithBrowser(sourceJson, async () => {
-    return JSON.parse(await invoke(Legado.info(sourceJson, bookUrl))) as EngineBook;
-  });
+  return runTask(
+    sourceJson,
+    "info",
+    { bookUrl },
+    "书源请求失败",
+    (text) => JSON.parse(text) as EngineBook,
+  );
 }
 
 export async function fetchToc(sourceJson: string, book: EngineBook): Promise<EngineChapter[]> {
   await openEngine();
-  return retryWithBrowser(sourceJson, async () => {
-    const parsed = JSON.parse(
-      await invoke(Legado.toc(sourceJson, JSON.stringify(book))),
-    ) as unknown;
-    return Array.isArray(parsed) ? (parsed as EngineChapter[]) : [];
-  });
+  return runTask(
+    sourceJson,
+    "toc",
+    { book },
+    "目录加载超时",
+    (text) => {
+      const parsed = JSON.parse(text) as unknown;
+      return Array.isArray(parsed) ? (parsed as EngineChapter[]) : [];
+    },
+  );
 }
 
 export async function fetchChapterText(
@@ -388,8 +429,12 @@ export async function fetchChapterText(
   chapter: EngineChapter,
 ): Promise<string> {
   await openEngine();
-  return retryWithBrowser(sourceJson, () =>
-    invoke(Legado.content(sourceJson, JSON.stringify(book), JSON.stringify(chapter))),
+  return runTask(
+    sourceJson,
+    "content",
+    { book, chapter },
+    "正文加载超时",
+    (text) => text,
   );
 }
 
@@ -399,12 +444,13 @@ export async function fetchMediaContent(
   chapter: EngineChapter,
 ): Promise<MediaContent> {
   await openEngine();
-  return retryWithBrowser(sourceJson, async () => {
-    const parsed = JSON.parse(
-      await invoke(Legado.mediaContent(sourceJson, JSON.stringify(book), JSON.stringify(chapter))),
-    ) as MediaContent;
-    return parsed;
-  });
+  return runTask(
+    sourceJson,
+    "mediaContent",
+    { book, chapter },
+    "媒体加载超时",
+    (text) => JSON.parse(text) as MediaContent,
+  );
 }
 
 export async function downloadSourceFile(
@@ -431,22 +477,14 @@ export async function importWebViewCapture(
   sourceJson: string,
   requestUrl: string,
   capture: WebViewCapture,
-  cacheBody = false,
+  _cacheBody = false,
 ): Promise<void> {
   await openEngine();
-  const cookies = parseDocumentCookies(capture.url || requestUrl, capture.cookie);
-  await invoke(
-    Legado.webviewResult(
-      sourceJson,
-      JSON.stringify({
-        requestUrl,
-        finalUrl: capture.url || requestUrl,
-        body: cacheBody ? capture.html : "",
-        status: 200,
-        cookies,
-      }),
-    ),
-  );
+  const url = capture.url || requestUrl;
+  const cookies = parseDocumentCookies(url, capture.cookie)
+    .map((cookie) => `${cookie.name}=${cookie.value}`)
+    .join("\n");
+  if (cookies) await invoke(Legado.setCookie(sourceJson, url, cookies));
 }
 
 export async function probeSearchSource(
@@ -454,10 +492,13 @@ export async function probeSearchSource(
   key: string,
 ): Promise<Record<string, unknown>[]> {
   await openEngine();
-  const parsed = JSON.parse(
-    await invoke(withTimeout(Legado.search(sourceJson, key, 1), "测试超时，已跳过")),
-  ) as unknown;
-  return Array.isArray(parsed) ? (parsed as Record<string, unknown>[]) : [];
+  return runTask(
+    sourceJson,
+    "search",
+    { key, page: 1 },
+    "测试超时，已跳过",
+    parseBookList,
+  );
 }
 
 export async function probeExploreSource(
@@ -466,10 +507,13 @@ export async function probeExploreSource(
   key: string,
 ): Promise<SourceBook[]> {
   await openEngine();
-  const parsed = JSON.parse(
-    await invoke(withTimeout(Legado.explorePage(sourceJson, url, key, 1), "测试超时，已跳过")),
-  ) as unknown;
-  return Array.isArray(parsed) ? (parsed as SourceBook[]) : [];
+  return runTask(
+    sourceJson,
+    "explorePage",
+    { url, key, page: 1 },
+    "测试超时，已跳过",
+    parseSourceBooks,
+  );
 }
 
 export async function probeRssSource(
@@ -477,11 +521,11 @@ export async function probeRssSource(
   sortUrl: string,
 ): Promise<RssPage> {
   await openEngine();
-  const parsed = JSON.parse(
-    await invoke(withTimeout(Legado.rssArticles(sourceJson, sortUrl), "测试超时，已跳过")),
-  ) as Partial<RssPage>;
-  return {
-    articles: Array.isArray(parsed.articles) ? (parsed.articles as RssArticle[]) : [],
-    nextUrl: typeof parsed.nextUrl === "string" ? parsed.nextUrl : "",
-  };
+  return runTask(
+    sourceJson,
+    "rssArticles",
+    { sortUrl },
+    "测试超时，已跳过",
+    parseRssPage,
+  );
 }

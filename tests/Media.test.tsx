@@ -1,5 +1,27 @@
 import { expect, open, test } from "nsh/test";
 
+function taskModules(handler: (sourceJson: string, action: string, args: Record<string, unknown>) => string) {
+  let next = 1;
+  const values = new Map<string, string>();
+  return {
+    "Legado.available": () => true,
+    "Legado.open": () => null,
+    "Legado.startTask": (sourceJson: string, action: string, argsJson: string) => {
+      const id = String(next++);
+      values.set(id, handler(sourceJson, action, JSON.parse(argsJson) as Record<string, unknown>));
+      return id;
+    },
+    "Legado.nextTask": (id: string) => {
+      const value = values.get(id) ?? "";
+      values.delete(id);
+      return JSON.stringify({ status: "done", value });
+    },
+    "Legado.completeTask": () => true,
+    "Legado.cancelTask": () => true,
+  };
+}
+
+
 function sourceStorage(): Record<string, string> {
   const json = JSON.stringify({
     bookSourceName: "视频测试源",
@@ -28,11 +50,9 @@ test("opens a video source in the media tab and plays an episode", async () => {
     platform: "linux",
     storage: sourceStorage(),
     modules: {
-      "quire-legado": {
-        "Legado.available": () => true,
-        "Legado.open": () => null,
-        "Legado.explorePage": () =>
-          JSON.stringify([
+      "quire-legado": taskModules((_sourceJson, action) => {
+        if (action === "explorePage") {
+          return JSON.stringify([
             {
               name: "测试视频",
               author: "导演",
@@ -40,30 +60,33 @@ test("opens a video source in the media tab and plays an episode", async () => {
               coverUrl: "",
               intro: "简介",
             },
-          ]),
-        "Legado.info": () =>
-          JSON.stringify({
+          ]);
+        }
+        if (action === "info") {
+          return JSON.stringify({
             name: "测试视频",
             author: "导演",
             bookUrl: "https://video.test/book/1",
             coverUrl: "",
             intro: "简介",
             sourceType: 4,
-          }),
-        "Legado.toc": () =>
-          JSON.stringify([
+          });
+        }
+        if (action === "toc") {
+          return JSON.stringify([
             { title: "第一集", url: "https://video.test/book/1/1" },
             { title: "第二集", url: "https://video.test/book/1/2" },
-          ]),
-        "Legado.mediaContent": () =>
-          Promise.resolve(
-            JSON.stringify({
-              text: "",
-              media: [{ url: "https://cdn.test/video.mp4", kind: "video" }],
-              nextUrl: "",
-            }),
-          ),
-      },
+          ]);
+        }
+        if (action === "mediaContent") {
+          return JSON.stringify({
+            text: "",
+            media: [{ url: "https://cdn.test/video.mp4", kind: "video" }],
+            nextUrl: "",
+          });
+        }
+        return "[]";
+      }),
     },
   });
   await app.waitFor("id:library");

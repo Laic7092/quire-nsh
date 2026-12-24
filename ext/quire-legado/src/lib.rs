@@ -43,29 +43,24 @@ impl Legado {
         imp::apply_replace(text, rules_json, context_json, target)
     }
 
-    pub async fn search(source_json: String, key: String, page: i32) -> Result<String, String> {
-        imp::search(source_json, key, page).await
-    }
-
-    pub async fn explore(source_json: String, url: String) -> Result<String, String> {
-        imp::explore(source_json, url).await
-    }
-
-    pub async fn explore_page(
+    pub fn start_task(
         source_json: String,
-        url: String,
-        key: String,
-        page: i32,
+        action: String,
+        args_json: String,
     ) -> Result<String, String> {
-        imp::explore_page(source_json, url, key, page).await
+        imp::start_task(source_json, action, args_json)
     }
 
-    pub async fn rss_articles(source_json: String, sort_url: String) -> Result<String, String> {
-        imp::rss_articles(source_json, sort_url).await
+    pub async fn next_task(task_id: String) -> Result<String, String> {
+        imp::next_task(task_id).await
     }
 
-    pub async fn rss_content(source_json: String, article_json: String) -> Result<String, String> {
-        imp::rss_content(source_json, article_json).await
+    pub fn complete_task(request_id: String, response_json: String) -> Result<bool, String> {
+        imp::complete_task(request_id, response_json)
+    }
+
+    pub fn cancel_task(task_id: String) -> Result<bool, String> {
+        imp::cancel_task(task_id)
     }
 
     pub async fn cookie_header(source_json: String, url: String) -> Result<String, String> {
@@ -91,43 +86,12 @@ impl Legado {
         imp::set_source_variable(source_json, value).await
     }
 
-    pub async fn info(source_json: String, book_url: String) -> Result<String, String> {
-        imp::info(source_json, book_url).await
-    }
-
-    pub async fn toc(source_json: String, book_json: String) -> Result<String, String> {
-        imp::toc(source_json, book_json).await
-    }
-
-    pub async fn content(
-        source_json: String,
-        book_json: String,
-        chapter_json: String,
-    ) -> Result<String, String> {
-        imp::content(source_json, book_json, chapter_json).await
-    }
-
-    pub async fn media_content(
-        source_json: String,
-        book_json: String,
-        chapter_json: String,
-    ) -> Result<String, String> {
-        imp::media_content(source_json, book_json, chapter_json).await
-    }
-
     pub async fn download(
         source_json: String,
         url: String,
         dest_path: String,
     ) -> Result<String, String> {
         imp::download(source_json, url, dest_path).await
-    }
-
-    pub async fn webview_result(
-        source_json: String,
-        result_json: String,
-    ) -> Result<String, String> {
-        imp::webview_result(source_json, result_json).await
     }
 
     pub async fn cookies(source_json: String) -> Result<String, String> {
@@ -143,34 +107,26 @@ mod stores;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::HashMap;
     use std::fs;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use nsh_core::prelude::blocking;
     use reqwest::blocking::Client;
     use reqwest::header::{HeaderName, HeaderValue};
     use reqwest::redirect::Policy;
     use rule_rt::{
-        BookSource, BrowserCapability, BrowserRequest, BrowserResponse, CancelToken, CompiledRssSource,
-        CompiledSource, Config, Engine, Error, HostBridge, HttpRequest, HttpResponse, HttpTransport,
-        MemoryCacheStore, RssArticle, RssSource, VariableStore,
+        BookSource, BrowserBroker, BrowserHandshakeRequest, BrowserRequest, BrowserResponse,
+        CancelToken, CompiledRssSource, CompiledSource, Config, Engine, Error, HostBridge,
+        HttpRequest, HttpResponse, HttpTransport, MemoryCacheStore, Result as EngineResult,
+        RssArticle, RssSource, TaskBroker, TaskHandle, TaskResponse, VariableStore,
     };
-    use serde::Deserialize;
-    use serde::Serialize;
     use serde_json::{json, Value};
 
     use crate::stores::{CookieBank, PersistentVariables, ScopedCookies};
-
-    #[derive(Clone)]
-    struct StagedResponse {
-        final_url: String,
-        html: String,
-        status: u16,
-        headers: HashMap<String, String>,
-    }
 
     struct Clients {
         follow: Client,
@@ -182,11 +138,13 @@ mod imp {
         cookies: Arc<CookieBank>,
         cache: Arc<MemoryCacheStore>,
         cancel: Mutex<CancelToken>,
-        staged: Arc<Mutex<HashMap<String, StagedResponse>>>,
+        broker: Arc<TaskBroker>,
+        tasks: Mutex<HashMap<String, TaskHandle<EngineResult<String>>>>,
         clients: Arc<Clients>,
     }
 
     static STATE: OnceLock<Mutex<Option<Arc<State>>>> = OnceLock::new();
+    static NEXT_BROWSER_REQUEST: AtomicU64 = AtomicU64::new(1);
 
     fn state_slot() -> &'static Mutex<Option<Arc<State>>> {
         STATE.get_or_init(|| Mutex::new(None))
@@ -226,7 +184,8 @@ mod imp {
             cookies: Arc::new(CookieBank::new(dir.as_deref())),
             cache: Arc::new(MemoryCacheStore::new(1024)),
             cancel: Mutex::new(CancelToken::new()),
-            staged: Arc::new(Mutex::new(HashMap::new())),
+            broker: Arc::new(TaskBroker::new()),
+            tasks: Mutex::new(HashMap::new()),
             clients: Arc::new(build_clients()?),
         });
         *guard = Some(state.clone());
@@ -250,9 +209,18 @@ mod imp {
         ensure_state(&storage_dir).map(|_| ())
     }
 
+    fn cancel_tasks(state: &Arc<State>) {
+        if let Ok(mut tasks) = state.tasks.lock() {
+            for (_, handle) in tasks.drain() {
+                handle.cancel();
+            }
+        }
+    }
+
     pub fn cancel() {
         if let Ok(guard) = state_slot().lock() {
             if let Some(state) = guard.as_ref() {
+                cancel_tasks(state);
                 if let Ok(mut slot) = state.cancel.lock() {
                     let old = std::mem::replace(&mut *slot, CancelToken::new());
                     old.cancel();
@@ -269,130 +237,12 @@ mod imp {
             .map_err(|error| format!("engine task failed: {error}"))?
     }
 
-    fn staged_key(source_url: &str, request_url: &str) -> String {
-        format!("{}\n{}", source_url.trim(), request_url.trim())
-    }
-
     fn parse_book_source(raw: &str) -> Result<BookSource, String> {
         serde_json::from_str(raw).map_err(|error| format!("source JSON: {error}"))
     }
 
     fn parse_rss_source(raw: &str) -> Result<RssSource, String> {
         serde_json::from_str(raw).map_err(|error| format!("source JSON: {error}"))
-    }
-
-    fn push_pending(pending: &Arc<Mutex<Vec<Value>>>, value: Value) {
-        if let Ok(mut list) = pending.lock() {
-            list.push(value);
-        }
-    }
-
-    fn take_pending(pending: &Arc<Mutex<Vec<Value>>>) -> Vec<Value> {
-        pending
-            .lock()
-            .map(|mut list| std::mem::take(&mut *list))
-            .unwrap_or_default()
-    }
-
-    fn map_error(error: Error, pending: &Arc<Mutex<Vec<Value>>>) -> String {
-        let requests = take_pending(pending);
-        let text = error.to_string();
-        if !requests.is_empty() {
-            let payload = json!({
-                "code": "browser_required",
-                "message": text,
-                "browserRequests": requests,
-            });
-            return format!("LEGADO_JSON_ERROR:{payload}");
-        }
-        if text.to_ascii_lowercase().contains("login required") {
-            let payload = json!({
-                "code": "login",
-                "message": text,
-                "browserRequests": [],
-            });
-            return format!("LEGADO_JSON_ERROR:{payload}");
-        }
-        text
-    }
-
-    fn browser_request_json(source_url: &str, request: &BrowserRequest, reason: &str) -> Value {
-        let mut obj = serde_json::Map::new();
-        obj.insert("url".to_string(), json!(request.url));
-        obj.insert(
-            "method".to_string(),
-            json!(request.method.clone().unwrap_or_else(|| "GET".to_string())),
-        );
-        if !request.headers.is_empty() {
-            obj.insert("headers".to_string(), json!(request.headers));
-        }
-        if let Some(body) = &request.body {
-            obj.insert("body".to_string(), json!(body));
-        }
-        if let Some(title) = &request.title {
-            obj.insert("title".to_string(), json!(title));
-        }
-        if let Some(html) = &request.html {
-            obj.insert("html".to_string(), json!(html));
-        }
-        if let Some(script) = &request.script {
-            obj.insert("webJs".to_string(), json!(script));
-        }
-        obj.insert("awaitResult".to_string(), json!(true));
-        obj.insert("reason".to_string(), json!(reason));
-        if !source_url.trim().is_empty() {
-            obj.insert("bookSourceUrl".to_string(), json!(source_url));
-        }
-        Value::Object(obj)
-    }
-
-    fn transport_request_json(source_url: &str, request: &HttpRequest, reason: &str) -> Value {
-        let mut obj = serde_json::Map::new();
-        obj.insert("url".to_string(), json!(request.url));
-        obj.insert("method".to_string(), json!(request.method));
-        if !request.headers.is_empty() {
-            obj.insert("headers".to_string(), json!(request.headers));
-        }
-        if let Some(body) = &request.body {
-            if let Ok(text) = std::str::from_utf8(body) {
-                obj.insert("body".to_string(), json!(text));
-            }
-        }
-        obj.insert("awaitResult".to_string(), json!(true));
-        obj.insert("reason".to_string(), json!(reason));
-        if !source_url.trim().is_empty() {
-            obj.insert("bookSourceUrl".to_string(), json!(source_url));
-        }
-        Value::Object(obj)
-    }
-
-    struct WrapperBrowser {
-        source_url: String,
-        pending: Arc<Mutex<Vec<Value>>>,
-        staged: Arc<Mutex<HashMap<String, StagedResponse>>>,
-    }
-
-    impl BrowserCapability for WrapperBrowser {
-        fn render(&self, request: BrowserRequest) -> rule_rt::Result<BrowserResponse> {
-            let key = staged_key(&self.source_url, &request.url);
-            let staged = self
-                .staged
-                .lock()
-                .ok()
-                .and_then(|mut map| map.remove(&key));
-            if let Some(staged) = staged {
-                return Ok(BrowserResponse {
-                    final_url: staged.final_url,
-                    html: staged.html,
-                    status: staged.status,
-                    headers: staged.headers,
-                    cookies: Vec::new(),
-                });
-            }
-            let reason = if request.wait_for_user { "browser" } else { "webView" };
-            push_pending(&self.pending, browser_request_json(&self.source_url, &request, reason));
-            Err(Error::Http("browser_required".to_string()))
-        }
     }
 
     fn looks_like_challenge(status: u16, headers: &HashMap<String, String>, body: &[u8]) -> bool {
@@ -464,30 +314,97 @@ mod imp {
         source_url: String,
         login_url: Option<String>,
         has_login_check: bool,
-        pending: Arc<Mutex<Vec<Value>>>,
-        staged: Arc<Mutex<HashMap<String, StagedResponse>>>,
+        broker: Arc<TaskBroker>,
+        cookies: Arc<CookieBank>,
         clients: Arc<Clients>,
     }
 
-    impl HttpTransport for ScopedTransport {
-        fn send(&self, request: HttpRequest) -> rule_rt::Result<HttpResponse> {
-            if let Some(cancel) = &request.cancel {
-                cancel.check()?;
+    impl ScopedTransport {
+        fn open_browser(&self, request: BrowserRequest) -> rule_rt::Result<BrowserResponse> {
+            let request_id = format!(
+                "transport-browser-{}",
+                NEXT_BROWSER_REQUEST.fetch_add(1, Ordering::Relaxed)
+            );
+            let cancel = request.cancel.clone();
+            let broker = self.broker.clone();
+            broker.submit(BrowserHandshakeRequest {
+                request_id: request_id.clone(),
+                request,
+            })?;
+            let started = Instant::now();
+            let result = (|| -> rule_rt::Result<BrowserResponse> {
+                loop {
+                    if let Some(cancel) = &cancel {
+                        cancel.check()?;
+                    }
+                    if let Some(response) = broker.poll(&request_id)? {
+                        for cookie in &response.cookies {
+                            self.cookies
+                                .set(&self.source_url, &response.final_url, cookie);
+                        }
+                        return Ok(response);
+                    }
+                    if started.elapsed() >= Duration::from_secs(120) {
+                        return Err(Error::Timeout {
+                            operation: "browser handshake".to_string(),
+                            after_ms: 120_000,
+                        });
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            })();
+            if result.is_err() {
+                broker.cancel(&request_id);
             }
-            let key = staged_key(&self.source_url, &request.url);
-            let staged = self
-                .staged
-                .lock()
-                .ok()
-                .and_then(|mut map| map.remove(&key));
-            if let Some(staged) = staged {
-                return Ok(HttpResponse {
-                    status: staged.status,
-                    final_url: staged.final_url,
-                    headers: staged.headers,
-                    body: staged.html.into_bytes(),
-                });
+            result
+        }
+
+        fn browser_http_response(response: BrowserResponse) -> HttpResponse {
+            let mut headers = response.headers;
+            if !headers
+                .keys()
+                .any(|key| key.eq_ignore_ascii_case("content-type"))
+            {
+                headers.insert(
+                    "content-type".to_string(),
+                    "text/html; charset=utf-8".to_string(),
+                );
             }
+            HttpResponse {
+                status: if response.status == 0 { 200 } else { response.status },
+                final_url: response.final_url,
+                headers,
+                body: response.html.into_bytes(),
+            }
+        }
+
+        fn browser_request(
+            &self,
+            request: HttpRequest,
+            url: String,
+            method: String,
+            body: Option<String>,
+            reason: &str,
+        ) -> BrowserRequest {
+            BrowserRequest {
+                url,
+                html: None,
+                method: Some(method),
+                headers: request.headers,
+                body,
+                script: None,
+                title: Some(reason.to_string()),
+                wait_for_user: true,
+                timeout_ms: None,
+                cancel: request.cancel,
+            }
+        }
+
+        fn send_once(
+            &self,
+            request: &HttpRequest,
+            allow_login_retry: bool,
+        ) -> rule_rt::Result<HttpResponse> {
             let method = reqwest::Method::from_bytes(request.method.as_bytes())
                 .map_err(|error| Error::Http(format!("invalid method `{}`: {error}", request.method)))?;
             let client = if request.follow_redirects {
@@ -540,38 +457,51 @@ mod imp {
             let body = bytes.to_vec();
             if !self.has_login_check {
                 if looks_like_challenge(status, &headers, &body) {
-                    push_pending(
-                        &self.pending,
-                        transport_request_json(&self.source_url, &request, "challenge"),
+                    let body_text = std::str::from_utf8(&body).ok().map(str::to_string);
+                    let browser = self.browser_request(
+                        request.clone(),
+                        request.url.clone(),
+                        request.method.clone(),
+                        body_text,
+                        "challenge",
                     );
-                    return Err(Error::Http("browser_required".to_string()));
+                    let response = self.open_browser(browser)?;
+                    return Ok(Self::browser_http_response(response));
                 }
-                if looks_like_login_page(status, &body) {
-                    if let Some(login_url) = self
+                if looks_like_login_page(status, &body) || status == 401 {
+                    let login_url = self
                         .login_url
                         .as_deref()
                         .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                    {
+                        .filter(|value| !value.is_empty());
+                    if let Some(login_url) = login_url {
                         let target = resolve_login_url(login_url, &self.source_url, &final_url);
-                        push_pending(
-                            &self.pending,
-                            json!({
-                                "url": target,
-                                "method": "GET",
-                                "headers": request.headers,
-                                "awaitResult": true,
-                                "reason": "login",
-                                "bookSourceUrl": self.source_url,
-                            }),
+                        let browser = self.browser_request(
+                            request.clone(),
+                            target,
+                            "GET".to_string(),
+                            None,
+                            "login",
                         );
-                        return Err(Error::Http("browser_required".to_string()));
+                        let response = self.open_browser(browser)?;
+                        if !response.html.trim().is_empty() {
+                            return Ok(Self::browser_http_response(response));
+                        }
+                        if allow_login_retry {
+                            return self.send_once(request, false);
+                        }
+                        return Ok(HttpResponse {
+                            status,
+                            final_url,
+                            headers,
+                            body,
+                        });
                     }
-                }
-                if status == 401 {
-                    return Err(Error::Http(format!(
-                        "login required: the source answered 401 for {final_url}"
-                    )));
+                    if status == 401 {
+                        return Err(Error::Http(format!(
+                            "login required: the source answered 401 for {final_url}"
+                        )));
+                    }
                 }
             }
             Ok(HttpResponse {
@@ -583,33 +513,33 @@ mod imp {
         }
     }
 
-    fn build_compiled(
-        state: &Arc<State>,
-        raw: &str,
-        pending: Arc<Mutex<Vec<Value>>>,
-    ) -> Result<CompiledSource, String> {
+    impl HttpTransport for ScopedTransport {
+        fn send(&self, request: HttpRequest) -> rule_rt::Result<HttpResponse> {
+            if let Some(cancel) = &request.cancel {
+                cancel.check()?;
+            }
+            self.send_once(&request, true)
+        }
+    }
+
+    fn build_compiled(state: &Arc<State>, raw: &str) -> Result<CompiledSource, String> {
         let source = parse_book_source(raw)?;
         let source_url = source.book_source_url.trim().to_string();
-        let browser = Arc::new(WrapperBrowser {
-            source_url: source_url.clone(),
-            pending: pending.clone(),
-            staged: state.staged.clone(),
-        });
         let transport = Arc::new(ScopedTransport {
-            source_url,
+            source_url: source_url.clone(),
             login_url: source.login_url.clone(),
             has_login_check: source
                 .login_check_js
                 .as_deref()
                 .map(str::trim)
                 .is_some_and(|value| !value.is_empty()),
-            pending,
-            staged: state.staged.clone(),
+            broker: state.broker.clone(),
+            cookies: state.cookies.clone(),
             clients: state.clients.clone(),
         });
         let host = HostBridge::new()
             .with_transport(transport)
-            .with_browser(browser)
+            .with_browser_broker(state.broker.clone())
             .with_variable_store(state.variables.clone() as Arc<dyn VariableStore>)
             .with_cache_store(state.cache.clone() as Arc<dyn rule_rt::CacheStore>)
             .with_cookie_store(Arc::new(ScopedCookies {
@@ -625,33 +555,24 @@ mod imp {
         engine.compile(source).map_err(|error| error.to_string())
     }
 
-    fn build_rss_compiled(
-        state: &Arc<State>,
-        raw: &str,
-        pending: Arc<Mutex<Vec<Value>>>,
-    ) -> Result<CompiledRssSource, String> {
+    fn build_rss_compiled(state: &Arc<State>, raw: &str) -> Result<CompiledRssSource, String> {
         let source = parse_rss_source(raw)?;
         let source_url = source.source_url.trim().to_string();
-        let browser = Arc::new(WrapperBrowser {
-            source_url: source_url.clone(),
-            pending: pending.clone(),
-            staged: state.staged.clone(),
-        });
         let transport = Arc::new(ScopedTransport {
-            source_url,
+            source_url: source_url.clone(),
             login_url: source.login_url.clone(),
             has_login_check: source
                 .login_check_js
                 .as_deref()
                 .map(str::trim)
                 .is_some_and(|value| !value.is_empty()),
-            pending,
-            staged: state.staged.clone(),
+            broker: state.broker.clone(),
+            cookies: state.cookies.clone(),
             clients: state.clients.clone(),
         });
         let host = HostBridge::new()
             .with_transport(transport)
-            .with_browser(browser)
+            .with_browser_broker(state.broker.clone())
             .with_variable_store(state.variables.clone() as Arc<dyn VariableStore>)
             .with_cache_store(state.cache.clone() as Arc<dyn rule_rt::CacheStore>)
             .with_cookie_store(Arc::new(ScopedCookies {
@@ -675,61 +596,91 @@ mod imp {
             .map_err(|_| "engine lock poisoned".to_string())
     }
 
-    fn execute_source_json<T, F>(state: &Arc<State>, raw: &str, action: F) -> Result<String, String>
-    where
-        T: Serialize,
-        F: FnOnce(&CompiledSource) -> rule_rt::Result<T>,
-    {
-        let pending = Arc::new(Mutex::new(Vec::new()));
-        let compiled = build_compiled(state, raw, pending.clone())?;
-        let cancel = cancel_token(state)?;
-        let result = compiled.with_cancel(&cancel, |source| action(source));
-        match result {
-            Ok(value) => serde_json::to_string(&value).map_err(|error| error.to_string()),
-            Err(error) => Err(map_error(error, &pending)),
+    pub fn start_task(
+        source_json: String,
+        action: String,
+        args_json: String,
+    ) -> Result<String, String> {
+        let state = current_state()?;
+        let args: Value = serde_json::from_str(&args_json)
+            .map_err(|error| format!("task args JSON: {error}"))?;
+        let broker = state.broker.clone();
+        let handle = if matches!(action.as_str(), "rssArticles" | "rssContent") {
+            let compiled = build_rss_compiled(&state, &source_json)?;
+            TaskHandle::spawn(broker, move || -> EngineResult<EngineResult<String>> {
+                Ok(rss_task_result(&compiled, &action, &args))
+            })
+        } else {
+            let compiled = build_compiled(&state, &source_json)?;
+            TaskHandle::spawn(broker, move || -> EngineResult<EngineResult<String>> {
+                Ok(task_result(&compiled, &action, &args))
+            })
+        }
+        .map_err(|error| error.to_string())?;
+        let task_id = handle.task_id().to_string();
+        state
+            .tasks
+            .lock()
+            .map_err(|_| "task lock poisoned".to_string())?
+            .insert(task_id.clone(), handle);
+        Ok(task_id)
+    }
+
+    fn next_task_sync(state: &Arc<State>, task_id: &str) -> Result<String, String> {
+        loop {
+            let mut tasks = state
+                .tasks
+                .lock()
+                .map_err(|_| "task lock poisoned".to_string())?;
+            let Some(handle) = tasks.get(task_id) else {
+                return Err("task not found".to_string());
+            };
+            if let Some(request) = handle.next_request_timeout(Duration::from_millis(50)) {
+                return serde_json::to_string(&json!({
+                    "status": "request",
+                    "request": request,
+                }))
+                .map_err(|error| error.to_string());
+            }
+            if handle.is_finished() {
+                let handle = tasks.remove(task_id).ok_or_else(|| "task not found".to_string())?;
+                drop(tasks);
+                return Ok(match handle.wait() {
+                    Ok(Ok(value)) => json!({"status": "done", "value": value}).to_string(),
+                    Ok(Err(error)) => json!({"status": "error", "error": error.info()}).to_string(),
+                    Err(error) => json!({"status": "error", "error": error.info()}).to_string(),
+                });
+            }
         }
     }
 
-    fn execute_source_text<F>(state: &Arc<State>, raw: &str, action: F) -> Result<String, String>
-    where
-        F: FnOnce(&CompiledSource) -> rule_rt::Result<String>,
-    {
-        let pending = Arc::new(Mutex::new(Vec::new()));
-        let compiled = build_compiled(state, raw, pending.clone())?;
-        let cancel = cancel_token(state)?;
-        let result = compiled.with_cancel(&cancel, |source| action(source));
-        match result {
-            Ok(value) => Ok(value),
-            Err(error) => Err(map_error(error, &pending)),
-        }
+    pub async fn next_task(task_id: String) -> Result<String, String> {
+        run(move || {
+            let state = current_state()?;
+            next_task_sync(&state, &task_id)
+        })
+        .await
     }
 
-    fn execute_rss_json<T, F>(state: &Arc<State>, raw: &str, action: F) -> Result<String, String>
-    where
-        T: Serialize,
-        F: FnOnce(&CompiledRssSource) -> rule_rt::Result<T>,
-    {
-        let pending = Arc::new(Mutex::new(Vec::new()));
-        let compiled = build_rss_compiled(state, raw, pending.clone())?;
-        let cancel = cancel_token(state)?;
-        let result = compiled.with_cancel(&cancel, |source| action(source));
-        match result {
-            Ok(value) => serde_json::to_string(&value).map_err(|error| error.to_string()),
-            Err(error) => Err(map_error(error, &pending)),
-        }
+    pub fn complete_task(request_id: String, response_json: String) -> Result<bool, String> {
+        let state = current_state()?;
+        let response: TaskResponse = serde_json::from_str(&response_json)
+            .map_err(|error| format!("task response JSON: {error}"))?;
+        Ok(state.broker.complete(&request_id, response))
     }
 
-    fn execute_rss_text<F>(state: &Arc<State>, raw: &str, action: F) -> Result<String, String>
-    where
-        F: FnOnce(&CompiledRssSource) -> rule_rt::Result<String>,
-    {
-        let pending = Arc::new(Mutex::new(Vec::new()));
-        let compiled = build_rss_compiled(state, raw, pending.clone())?;
-        let cancel = cancel_token(state)?;
-        let result = compiled.with_cancel(&cancel, |source| action(source));
-        match result {
-            Ok(value) => Ok(value),
-            Err(error) => Err(map_error(error, &pending)),
+    pub fn cancel_task(task_id: String) -> Result<bool, String> {
+        let state = current_state()?;
+        let handle = state
+            .tasks
+            .lock()
+            .map_err(|_| "task lock poisoned".to_string())?
+            .remove(&task_id);
+        if let Some(handle) = handle {
+            handle.cancel();
+            Ok(true)
+        } else {
+            Ok(false)
         }
     }
 
@@ -868,143 +819,130 @@ mod imp {
         Ok(outcome.text)
     }
 
-    fn explore_sync(
-        state: &Arc<State>,
-        source_json: String,
-        url: String,
-        key: String,
-        page: i32,
-    ) -> Result<String, String> {
+    fn explore_result(source: &CompiledSource, url: &str, key: &str, page: i32) -> EngineResult<String> {
         let encoded_key = if key.is_empty() {
             String::new()
         } else {
             url::form_urlencoded::byte_serialize(key.as_bytes()).collect::<String>()
         };
         let url = if encoded_key.is_empty() {
-            url
+            url.to_string()
         } else {
             url.replace("{{key}}", &encoded_key)
                 .replace("{{searchKey}}", &encoded_key)
         };
-        execute_source_json(state, &source_json, move |source| {
-            let entry = rule_rt::ExploreEntry {
-                title: key,
-                url: Some(url),
-                ..Default::default()
-            };
-            source.explore(&entry, page.max(1))
-        })
+        let entry = rule_rt::ExploreEntry {
+            title: key.to_string(),
+            url: Some(url),
+            ..Default::default()
+        };
+        Ok(serde_json::to_string(&source.explore(&entry, page.max(1))?)?)
     }
 
-    fn info_sync(state: &Arc<State>, source_json: String, book_url: String) -> Result<String, String> {
-        execute_source_json(state, &source_json, move |source| {
-            let book = source.info(&book_url)?;
-            let mut value = serde_json::to_value(book)?;
-            if let Some(obj) = value.as_object_mut() {
-                let spec = source.source();
+    fn info_result(source: &CompiledSource, book_url: &str) -> EngineResult<String> {
+        let book = source.info(book_url)?;
+        let mut value = serde_json::to_value(book)?;
+        if let Some(obj) = value.as_object_mut() {
+            let spec = source.source();
+            obj.insert(
+                "sourceType".to_string(),
+                json!(spec.book_source_type.unwrap_or(0)),
+            );
+            obj.insert("origin".to_string(), json!(spec.book_source_url.trim()));
+            if !spec.book_source_name.trim().is_empty() {
                 obj.insert(
-                    "sourceType".to_string(),
-                    json!(spec.book_source_type.unwrap_or(0)),
+                    "originName".to_string(),
+                    json!(spec.book_source_name.trim()),
                 );
-                obj.insert(
-                    "origin".to_string(),
-                    json!(spec.book_source_url.trim()),
-                );
-                if !spec.book_source_name.trim().is_empty() {
-                    obj.insert(
-                        "originName".to_string(),
-                        json!(spec.book_source_name.trim()),
-                    );
+            }
+        }
+        Ok(value.to_string())
+    }
+
+    fn toc_result(source: &CompiledSource, args: &Value) -> EngineResult<String> {
+        let book: rule_rt::Book = serde_json::from_value(args["book"].clone())?;
+        let chapters = source.toc(&book)?;
+        let mut value = serde_json::to_value(chapters)?;
+        if let Some(items) = value.as_array_mut() {
+            for (index, item) in items.iter_mut().enumerate() {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("index".to_string(), json!(index as i32));
                 }
             }
-            Ok(value)
-        })
+        }
+        Ok(value.to_string())
     }
 
-    fn toc_sync(state: &Arc<State>, source_json: String, book_json: String) -> Result<String, String> {
-        execute_source_json(state, &source_json, move |source| {
-            let book: rule_rt::Book = serde_json::from_str(&book_json)?;
-            let chapters = source.toc(&book)?;
-            let mut value = serde_json::to_value(chapters)?;
-            if let Some(items) = value.as_array_mut() {
-                for (index, item) in items.iter_mut().enumerate() {
-                    if let Some(obj) = item.as_object_mut() {
-                        obj.insert("index".to_string(), json!(index as i32));
+    fn content_result(source: &CompiledSource, args: &Value) -> EngineResult<String> {
+        let book: rule_rt::Book = serde_json::from_value(args["book"].clone())?;
+        let chapter: rule_rt::Chapter = serde_json::from_value(args["chapter"].clone())?;
+        let outcome = source.content_outcome(&book, &chapter)?;
+        let mut text = outcome.text;
+        if text.trim().is_empty() && !outcome.media.is_empty() && source.source().source_type() != 0 {
+            text = outcome
+                .media
+                .into_iter()
+                .map(|item| item.url)
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        Ok(text)
+    }
+
+    fn task_result(source: &CompiledSource, action: &str, args: &Value) -> EngineResult<String> {
+        match action {
+            "search" => {
+                let key = args["key"].as_str().unwrap_or_default();
+                let page = args["page"].as_i64().unwrap_or(1) as i32;
+                Ok(serde_json::to_string(&source.search(key, page.max(1))?)?)
+            }
+            "explore" | "explorePage" => {
+                let url = args["url"].as_str().unwrap_or_default();
+                let key = args["key"].as_str().unwrap_or_default();
+                let page = args["page"].as_i64().unwrap_or(1) as i32;
+                explore_result(source, url, key, page)
+            }
+            "info" => info_result(source, args["bookUrl"].as_str().unwrap_or_default()),
+            "toc" => toc_result(source, args),
+            "content" => content_result(source, args),
+            "mediaContent" => {
+                let book: rule_rt::Book = serde_json::from_value(args["book"].clone())?;
+                let chapter: rule_rt::Chapter = serde_json::from_value(args["chapter"].clone())?;
+                Ok(serde_json::to_string(&source.content_outcome(&book, &chapter)?)?)
+            }
+            other => Err(Error::Host(format!("unknown source action `{other}`"))),
+        }
+    }
+
+    fn rss_task_result(
+        source: &CompiledRssSource,
+        action: &str,
+        args: &Value,
+    ) -> EngineResult<String> {
+        match action {
+            "rssArticles" => {
+                let sort_url = args["sortUrl"].as_str().unwrap_or_default();
+                let trimmed = sort_url.trim().to_string();
+                let target = if trimmed.is_empty() {
+                    source.source().source_url.trim().to_string()
+                } else {
+                    trimmed.clone()
+                };
+                let feed = source.articles(&trimmed, &target, 1, None)?;
+                let mut value = serde_json::to_value(feed)?;
+                if let Some(obj) = value.as_object_mut() {
+                    if obj.get("nextUrl").is_none_or(Value::is_null) {
+                        obj.insert("nextUrl".to_string(), json!(""));
                     }
                 }
+                Ok(value.to_string())
             }
-            Ok(value)
-        })
-    }
-
-    fn content_sync(
-        state: &Arc<State>,
-        source_json: String,
-        book_json: String,
-        chapter_json: String,
-    ) -> Result<String, String> {
-        execute_source_text(state, &source_json, move |source| {
-            let book: rule_rt::Book = serde_json::from_str(&book_json)?;
-            let chapter: rule_rt::Chapter = serde_json::from_str(&chapter_json)?;
-            let outcome = source.content_outcome(&book, &chapter)?;
-            let mut text = outcome.text;
-            if text.trim().is_empty() && !outcome.media.is_empty() && source.source().source_type() != 0 {
-                text = outcome
-                    .media
-                    .into_iter()
-                    .map(|item| item.url)
-                    .collect::<Vec<_>>()
-                    .join("\n");
+            "rssContent" => {
+                let article: RssArticle = serde_json::from_value(args["article"].clone())?;
+                source.content(&article)
             }
-            Ok(text)
-        })
-    }
-
-    fn media_content_sync(
-        state: &Arc<State>,
-        source_json: String,
-        book_json: String,
-        chapter_json: String,
-    ) -> Result<String, String> {
-        execute_source_json(state, &source_json, move |source| {
-            let book: rule_rt::Book = serde_json::from_str(&book_json)?;
-            let chapter: rule_rt::Chapter = serde_json::from_str(&chapter_json)?;
-            source.content_outcome(&book, &chapter)
-        })
-    }
-
-    fn rss_articles_sync(
-        state: &Arc<State>,
-        source_json: String,
-        sort_url: String,
-    ) -> Result<String, String> {
-        execute_rss_json(state, &source_json, move |source| {
-            let trimmed = sort_url.trim().to_string();
-            let target = if trimmed.is_empty() {
-                source.source().source_url.trim().to_string()
-            } else {
-                trimmed.clone()
-            };
-            let feed = source.articles(&sort_url.trim(), &target, 1, None)?;
-            let mut value = serde_json::to_value(feed)?;
-            if let Some(obj) = value.as_object_mut() {
-                if obj.get("nextUrl").is_none_or(Value::is_null) {
-                    obj.insert("nextUrl".to_string(), json!(""));
-                }
-            }
-            Ok(value)
-        })
-    }
-
-    fn rss_content_sync(
-        state: &Arc<State>,
-        source_json: String,
-        article_json: String,
-    ) -> Result<String, String> {
-        execute_rss_text(state, &source_json, move |source| {
-            let article: RssArticle = serde_json::from_str(&article_json)?;
-            source.content(&article)
-        })
+            other => Err(Error::Host(format!("unknown RSS action `{other}`"))),
+        }
     }
 
     fn cookie_header_sync(
@@ -1068,89 +1006,6 @@ mod imp {
         }
     }
 
-    #[derive(Deserialize, Default)]
-    #[serde(default, rename_all = "camelCase")]
-    struct WebviewCookieInput {
-        name: String,
-        value: String,
-        domain: Option<String>,
-    }
-
-    #[derive(Deserialize, Default)]
-    #[serde(default, rename_all = "camelCase")]
-    struct WebviewResultInput {
-        request_url: String,
-        final_url: Option<String>,
-        body: String,
-        status: Option<u16>,
-        headers: BTreeMap<String, String>,
-        cookies: Vec<WebviewCookieInput>,
-    }
-
-    fn webview_result_sync(
-        state: &Arc<State>,
-        source_json: String,
-        result_json: String,
-    ) -> Result<String, String> {
-        let source = parse_book_source(&source_json)?;
-        let result: WebviewResultInput =
-            serde_json::from_str(&result_json).map_err(|error| format!("webView result JSON: {error}"))?;
-        let request_url = result.request_url.trim().to_string();
-        if request_url.is_empty() {
-            return Err("webView result has no requestUrl".to_string());
-        }
-        let final_url = result
-            .final_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or(&request_url)
-            .to_string();
-        let source_url = source.book_source_url.trim();
-        for cookie in &result.cookies {
-            let name = cookie.name.trim();
-            if name.is_empty() {
-                continue;
-            }
-            let domain = cookie
-                .domain
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty());
-            let cookie_url = domain
-                .map(|value| format!("https://{}/", value.trim_start_matches('.')))
-                .unwrap_or_else(|| final_url.clone());
-            state
-                .cookies
-                .set(source_url, &cookie_url, &format!("{name}={}", cookie.value.trim()));
-        }
-        if !result.body.trim().is_empty() {
-            let mut headers: HashMap<String, String> = result.headers.into_iter().collect();
-            if !headers
-                .keys()
-                .any(|key| key.eq_ignore_ascii_case("content-type"))
-            {
-                headers.insert(
-                    "content-type".to_string(),
-                    "text/html; charset=utf-8".to_string(),
-                );
-            }
-            let staged = StagedResponse {
-                final_url: final_url.clone(),
-                html: result.body,
-                status: result.status.unwrap_or(200),
-                headers,
-            };
-            if let Ok(mut map) = state.staged.lock() {
-                map.insert(staged_key(source_url, &request_url), staged.clone());
-                if final_url != request_url {
-                    map.insert(staged_key(source_url, &final_url), staged);
-                }
-            }
-        }
-        Ok(String::new())
-    }
-
     fn detect_charset(bytes: &[u8], content_type: Option<&str>) -> String {
         if let Some(label) = content_type.and_then(|value| {
             value.split(';').find_map(|part| {
@@ -1189,7 +1044,9 @@ mod imp {
         if dest_path.trim().is_empty() {
             return Err("dest_path is empty".to_string());
         }
-        execute_source_json(state, &source_json, move |source| {
+        let compiled = build_compiled(state, &source_json)?;
+        let cancel = cancel_token(state)?;
+        let result = compiled.with_cancel(&cancel, move |source| {
             let fetched = source.fetch_bytes(&url)?;
             if fetched.body.is_empty() {
                 return Err(Error::Http(format!("the source sent an empty file for {url}")));
@@ -1218,7 +1075,11 @@ mod imp {
                 "charset": charset,
                 "url": fetched.final_url,
             }))
-        })
+        });
+        match result {
+            Ok(value) => serde_json::to_string(&value).map_err(|error| error.to_string()),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     pub async fn import(text: String) -> Result<String, String> {
@@ -1244,51 +1105,6 @@ mod imp {
         target: String,
     ) -> Result<String, String> {
         apply_replace_sync(text, rules_json, context_json, target)
-    }
-
-    pub async fn search(source_json: String, key: String, page: i32) -> Result<String, String> {
-        run(move || {
-            let state = current_state()?;
-            execute_source_json(&state, &source_json, move |source| source.search(&key, page.max(1)))
-        })
-        .await
-    }
-
-    pub async fn explore(source_json: String, url: String) -> Result<String, String> {
-        run(move || {
-            let state = current_state()?;
-            explore_sync(&state, source_json, url, String::new(), 1)
-        })
-        .await
-    }
-
-    pub async fn explore_page(
-        source_json: String,
-        url: String,
-        key: String,
-        page: i32,
-    ) -> Result<String, String> {
-        run(move || {
-            let state = current_state()?;
-            explore_sync(&state, source_json, url, key, page)
-        })
-        .await
-    }
-
-    pub async fn rss_articles(source_json: String, sort_url: String) -> Result<String, String> {
-        run(move || {
-            let state = current_state()?;
-            rss_articles_sync(&state, source_json, sort_url)
-        })
-        .await
-    }
-
-    pub async fn rss_content(source_json: String, article_json: String) -> Result<String, String> {
-        run(move || {
-            let state = current_state()?;
-            rss_content_sync(&state, source_json, article_json)
-        })
-        .await
     }
 
     pub async fn cookie_header(source_json: String, url: String) -> Result<String, String> {
@@ -1327,46 +1143,6 @@ mod imp {
         .await
     }
 
-    pub async fn info(source_json: String, book_url: String) -> Result<String, String> {
-        run(move || {
-            let state = current_state()?;
-            info_sync(&state, source_json, book_url)
-        })
-        .await
-    }
-
-    pub async fn toc(source_json: String, book_json: String) -> Result<String, String> {
-        run(move || {
-            let state = current_state()?;
-            toc_sync(&state, source_json, book_json)
-        })
-        .await
-    }
-
-    pub async fn content(
-        source_json: String,
-        book_json: String,
-        chapter_json: String,
-    ) -> Result<String, String> {
-        run(move || {
-            let state = current_state()?;
-            content_sync(&state, source_json, book_json, chapter_json)
-        })
-        .await
-    }
-
-    pub async fn media_content(
-        source_json: String,
-        book_json: String,
-        chapter_json: String,
-    ) -> Result<String, String> {
-        run(move || {
-            let state = current_state()?;
-            media_content_sync(&state, source_json, book_json, chapter_json)
-        })
-        .await
-    }
-
     pub async fn download(
         source_json: String,
         url: String,
@@ -1375,14 +1151,6 @@ mod imp {
         run(move || {
             let state = current_state()?;
             download_sync(&state, source_json, url, dest_path)
-        })
-        .await
-    }
-
-    pub async fn webview_result(source_json: String, result_json: String) -> Result<String, String> {
-        run(move || {
-            let state = current_state()?;
-            webview_result_sync(&state, source_json, result_json)
         })
         .await
     }
@@ -1437,28 +1205,23 @@ mod imp {
         err()
     }
 
-    pub async fn search(_source_json: String, _key: String, _page: i32) -> Result<String, String> {
-        err()
-    }
-
-    pub async fn explore(_source_json: String, _url: String) -> Result<String, String> {
-        err()
-    }
-
-    pub async fn explore_page(
+    pub fn start_task(
         _source_json: String,
-        _url: String,
-        _key: String,
-        _page: i32,
+        _action: String,
+        _args_json: String,
     ) -> Result<String, String> {
         err()
     }
 
-    pub async fn rss_articles(_source_json: String, _sort_url: String) -> Result<String, String> {
+    pub async fn next_task(_task_id: String) -> Result<String, String> {
         err()
     }
 
-    pub async fn rss_content(_source_json: String, _article_json: String) -> Result<String, String> {
+    pub fn complete_task(_request_id: String, _response_json: String) -> Result<bool, String> {
+        err()
+    }
+
+    pub fn cancel_task(_task_id: String) -> Result<bool, String> {
         err()
     }
 
@@ -1482,41 +1245,10 @@ mod imp {
         err()
     }
 
-    pub async fn info(_source_json: String, _book_url: String) -> Result<String, String> {
-        err()
-    }
-
-    pub async fn toc(_source_json: String, _book_json: String) -> Result<String, String> {
-        err()
-    }
-
-    pub async fn content(
-        _source_json: String,
-        _book_json: String,
-        _chapter_json: String,
-    ) -> Result<String, String> {
-        err()
-    }
-
-    pub async fn media_content(
-        _source_json: String,
-        _book_json: String,
-        _chapter_json: String,
-    ) -> Result<String, String> {
-        err()
-    }
-
     pub async fn download(
         _source_json: String,
         _url: String,
         _dest_path: String,
-    ) -> Result<String, String> {
-        err()
-    }
-
-    pub async fn webview_result(
-        _source_json: String,
-        _result_json: String,
     ) -> Result<String, String> {
         err()
     }

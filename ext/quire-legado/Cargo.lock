@@ -1970,7 +1970,7 @@ dependencies = [
 [[package]]
 name = "rule-rt"
 version = "0.1.0"
-source = "git+https://github.com/Laic7092/rule-rt.git?rev=ac2623c0ba65e5ee272f54cb942e0aa3b540a4f0#ac2623c0ba65e5ee272f54cb942e0aa3b540a4f0"
+source = "git+https://github.com/Laic7092/rule-rt.git?rev=32dc46fc3292b20c6c745d6d8a1af1b8b7b6988e#32dc46fc3292b20c6c745d6d8a1af1b8b7b6988e"
 dependencies = [
  "aes",
  "base64 0.22.1",

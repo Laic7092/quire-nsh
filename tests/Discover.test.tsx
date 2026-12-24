@@ -1,5 +1,26 @@
 import { expect, open, test } from "nsh/test";
 
+function taskModules(handler: (sourceJson: string, action: string, args: Record<string, unknown>) => string) {
+  let next = 1;
+  const values = new Map<string, string>();
+  return {
+    "Legado.available": () => true,
+    "Legado.open": () => null,
+    "Legado.startTask": (sourceJson: string, action: string, argsJson: string) => {
+      const id = String(next++);
+      values.set(id, handler(sourceJson, action, JSON.parse(argsJson) as Record<string, unknown>));
+      return id;
+    },
+    "Legado.nextTask": (id: string) => {
+      const value = values.get(id) ?? "";
+      values.delete(id);
+      return JSON.stringify({ status: "done", value });
+    },
+    "Legado.completeTask": () => true,
+    "Legado.cancelTask": () => true,
+  };
+}
+
 function sourceStorage(): Record<string, string> {
   const source = (
     id: string,
@@ -153,14 +174,10 @@ test("tests a source group and enables or disables it by result", async () => {
     platform: "linux",
     storage,
     modules: {
-      "quire-legado": {
-        "Legado.available": () => true,
-        "Legado.open": () => null,
-        "Legado.explorePage": (sourceJson: string) => {
-          const parsed = JSON.parse(sourceJson) as { bookSourceUrl?: string };
-          return responses.get(parsed.bookSourceUrl ?? "") ?? JSON.stringify([]);
-        },
-      },
+      "quire-legado": taskModules((sourceJson) => {
+        const parsed = JSON.parse(sourceJson) as { bookSourceUrl?: string };
+        return responses.get(parsed.bookSourceUrl ?? "") ?? JSON.stringify([]);
+      }),
     },
   });
   await openManage(app);
@@ -262,8 +279,18 @@ test("imports a source and refreshes discover without reopening the page", async
     platform: "linux",
     modules: {
       "quire-legado": {
-        "Legado.available": () => true,
-        "Legado.open": () => null,
+        ...taskModules((_sourceJson, action) =>
+          action === "explorePage"
+            ? JSON.stringify([
+                {
+                  name: "导入书",
+                  author: "作者",
+                  bookUrl: "https://new.test/book/1",
+                  coverUrl: "",
+                },
+              ])
+            : "[]",
+        ),
         "Legado.import": (text: string) => {
           const parsed = JSON.parse(text) as Record<string, unknown>;
           return JSON.stringify({
@@ -286,15 +313,6 @@ test("imports a source and refreshes discover without reopening the page", async
             unknown: 0,
           });
         },
-        "Legado.explorePage": () =>
-          JSON.stringify([
-            {
-              name: "导入书",
-              author: "作者",
-              bookUrl: "https://new.test/book/1",
-              coverUrl: "",
-            },
-          ]),
       },
     },
   });
@@ -373,11 +391,8 @@ test("searches by content scope and opens the visible subscription entry", async
     platform: "linux",
     storage,
     modules: {
-      "quire-legado": {
-        "Legado.available": () => true,
-        "Legado.open": () => null,
-        "Legado.explorePage": () => JSON.stringify([]),
-        "Legado.search": (sourceJson: string) => {
+      "quire-legado": taskModules((sourceJson, action) => {
+        if (action === "search") {
           const parsed = JSON.parse(sourceJson) as { bookSourceName?: string; bookSourceUrl?: string };
           searched.push(parsed.bookSourceName ?? "");
           return JSON.stringify([
@@ -388,9 +403,9 @@ test("searches by content scope and opens the visible subscription entry", async
               coverUrl: "",
             },
           ]);
-        },
-        "Legado.rssArticles": () =>
-          JSON.stringify({
+        }
+        if (action === "rssArticles") {
+          return JSON.stringify({
             articles: [
               {
                 title: "订阅文章 书",
@@ -399,9 +414,11 @@ test("searches by content scope and opens the visible subscription entry", async
               },
             ],
             nextUrl: "",
-          }),
-        "Legado.rssContent": () => "<p>文章正文</p>",
-      },
+          });
+        }
+        if (action === "rssContent") return "<p>文章正文</p>";
+        return "[]";
+      }),
     },
   });
   await app.waitFor("id:library");
