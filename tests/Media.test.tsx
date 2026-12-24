@@ -81,6 +81,7 @@ test("opens a video source from discover and plays an episode", async () => {
         if (action === "mediaContent") {
           return JSON.stringify({
             text: "",
+            subContent: "<p>这是一条弹幕</p>",
             media: [{ url: "https://cdn.test/video.mp4", kind: "video" }],
             nextUrl: "",
           });
@@ -105,6 +106,8 @@ test("opens a video source from discover and plays an episode", async () => {
   await app.press("id:media-episode-0");
   await app.waitFor("id:media-player-page");
   await app.waitFor("id:media-video");
+  await app.waitFor("id:media-subcontent");
+  expect(app.texts().join("\n")).toContain("这是一条弹幕");
   expect(app.texts().join("\n")).toContain("第一集");
 
   await app.press("id:media-player-back");

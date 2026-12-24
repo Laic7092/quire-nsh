@@ -1,6 +1,7 @@
 import {
   cleanup,
   effect,
+  Scroll,
   signal,
   Text,
   Video,
@@ -10,6 +11,7 @@ import arrowBackIcon from "../icons/arrow-back.svg";
 import arrowForwardIcon from "../icons/arrow-forward.svg";
 import { fetchOnlineMedia, mediaUrlsOf } from "../legado/search";
 import type { EngineBook, EngineChapter } from "../legado/types";
+import { htmlToText } from "../text";
 import { messageOf, PALETTES } from "../theme";
 import { IconButton } from "../ui/IconButton";
 import { LoadingBar } from "../ui/Loading";
@@ -31,6 +33,7 @@ export function MediaPlayerPage(props: {
   const busy = signal(true);
   const error = signal("");
   const urls = signal<string[]>([]);
+  const subContent = signal("");
   const urlIndex = signal(0);
   const attempt = signal(0);
   const progress = { chapter: props.index, seconds: 0, duration: 0, savedAt: 0 };
@@ -55,6 +58,7 @@ export function MediaPlayerPage(props: {
     busy.set(true);
     error.set("");
     urls.set([]);
+    subContent.set("");
     urlIndex.set(0);
     progress.chapter = idx;
     progress.seconds = 0;
@@ -82,6 +86,7 @@ export function MediaPlayerPage(props: {
         if (!active) return;
         const list = mediaUrlsOf(content);
         if (list.length === 0) throw new Error("没有解析到可播放的媒体地址");
+        subContent.set(htmlToText(content.subContent ?? ""));
         urls.set(list);
       })
       .catch((reason) => {
@@ -317,6 +322,33 @@ export function MediaPlayerPage(props: {
               />
             </View>
           </If>
+        </If>
+
+        <If when={subContent().length > 0}>
+          <View
+            testID="media-subcontent"
+            style={{
+              maxHeight: 168,
+              borderTopWidth: 1,
+              borderColor: "rgba(255, 255, 255, 0.08)",
+            }}
+          >
+            <Text
+              class="px-4 pb-1 pt-3 text-xs"
+              style={{ color: "#8e8e93" }}
+            >
+              {props.sourceType === 1 ? "歌词" : "弹幕"}
+            </Text>
+            <Scroll style={{ maxHeight: 128 }} contentStyle={{ paddingHorizontal: 16, paddingBottom: 12 }}>
+              <Text
+                testID="media-subcontent-text"
+                class="text-xs leading-5"
+                style={{ color: "#d1d1d6" }}
+              >
+                {subContent()}
+              </Text>
+            </Scroll>
+          </View>
         </If>
 
         <If

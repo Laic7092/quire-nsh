@@ -78,6 +78,7 @@ export interface MediaResource {
 
 export interface MediaContent {
   text?: string;
+  subContent?: string | null;
   title?: string | null;
   nextUrl?: string;
   truncated?: boolean;

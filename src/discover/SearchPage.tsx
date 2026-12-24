@@ -3,11 +3,9 @@ import {
   computed,
   effect,
   Image,
-  Keyboard,
   keymap,
   List,
   safeArea,
-  Scroll,
   signal,
   Text,
   token,
@@ -16,7 +14,7 @@ import {
   type HeaderItem,
   type InputRef,
 } from "nsh";
-import { Input, MenuButton, type MenuButtonItem } from "nsh/base";
+import { Input, MenuButton, Tab, Tabs, type MenuButtonItem } from "nsh/base";
 import type { MenuItem as SystemMenuItem } from "nsh/desktop";
 import closeIcon from "../icons/close.svg";
 import filterIcon from "../icons/filter.svg";
@@ -93,7 +91,6 @@ export function SearchPage(props: SearchPageProps) {
   const available = engineAvailable();
   const sources = signal<BookSourceEntry[]>([]);
   const query = signal("");
-  const searchFocused = signal(false);
   const searchedQuery = signal("");
   const exactOnly = signal(false);
   const matchScope = signal<"all" | "title" | "author">("all");
@@ -170,12 +167,6 @@ export function SearchPage(props: SearchPageProps) {
       cancelSearch();
     };
   });
-
-  function clearSearchInput() {
-    query.set("");
-    searchFocused.set(false);
-    Keyboard.dismiss();
-  }
 
   async function searchBooks(key: string) {
     const current = kindScope();
@@ -479,24 +470,45 @@ export function SearchPage(props: SearchPageProps) {
     </MenuButton>
   );
 
-  const iosHeaderItems = (): HeaderItem[] =>
-    kindScope() === "rss"
-      ? []
-      : [
-          {
-            key: "discover-exact",
-            symbol: filtersActive()
-              ? "line.3.horizontal.decrease.circle.fill"
-              : "line.3.horizontal.decrease.circle",
-            label: filtersActive() ? "筛选：已启用" : "筛选",
-            menu: nativeFilterItems(),
-          },
-        ];
+  const iosHeaderItems = (): HeaderItem[] => {
+    const items: HeaderItem[] = [];
+    if (searching()) {
+      items.push({
+        key: "discover-search-stop",
+        symbol: "stop.circle",
+        label: stopped() ? "正在停止" : "停止搜索",
+        disabled: stopped(),
+        onPress: stopSearch,
+      });
+    }
+    if (kindScope() !== "rss") {
+      items.push({
+        key: "discover-exact",
+        symbol: filtersActive()
+          ? "line.3.horizontal.decrease.circle.fill"
+          : "line.3.horizontal.decrease.circle",
+        label: filtersActive() ? "筛选：已启用" : "筛选",
+        menu: nativeFilterItems(),
+      });
+    }
+    return items;
+  };
 
   const headerActions = (
-    <If when={kindScope() !== "rss"}>
-      {filterButton}
-    </If>
+    <View class="flex-row items-center gap-1">
+      <If when={searching()}>
+        <IconButton
+          testID="discover-search-stop"
+          icon={stopIcon}
+          label={stopped() ? "正在停止" : "停止搜索"}
+          disabled={stopped()}
+          onPress={stopSearch}
+        />
+      </If>
+      <If when={kindScope() !== "rss"}>
+        {filterButton}
+      </If>
+    </View>
   );
 
   const openRssHit = (hit: RssSearchHit) => {
@@ -531,116 +543,85 @@ export function SearchPage(props: SearchPageProps) {
       desktopBack={{ label: "返回发现", testID: "discover-search-back", onPress: props.onBack }}
     >
       <View class="flex-1 bg-background" style={{ paddingBottom: KEYBOARD_INSET }}>
-        <View class="px-4 pb-1.5 pt-1">
-          <View class="flex-row items-center gap-2">
+        <View class="pb-1 pt-2">
+          <View
+            role="search"
+            class={`mx-4 flex-row items-center gap-1 rounded-lg bg-muted pl-2 pr-1 ${touchRowClass()}`}
+          >
             <View
-              role="search"
-              class={`flex-1 flex-row items-center gap-1 rounded-lg bg-muted pl-2 pr-1 ${touchRowClass()}`}
+              testID="discover-search-submit"
+              role="button"
+              accessibilityLabel="搜索"
+              disabled={!available}
+              onPress={() => void search()}
+              hitSlop={touchHitSlop(24, 8)}
+              class="items-center justify-center rounded-full p-1 active:opacity-60 disabled:opacity-40"
             >
-              <View
-                testID="discover-search-submit"
-                role="button"
-                accessibilityLabel="搜索"
-                disabled={!available}
-                onPress={() => void search()}
-                hitSlop={touchHitSlop(24, 8)}
-                class="items-center justify-center rounded-full p-1 active:opacity-60 disabled:opacity-40"
-              >
-                <Image
-                  src={searchIcon}
-                  accessibilityElementsHidden
-                  style={{ width: 16, height: 16, tintColor: token("muted-foreground") }}
-                  fadeDuration={0}
-                />
-              </View>
-              <Input
-                ref={(ref) => {
-                  searchInput = ref;
-                }}
-                autoFocus={!isMobile()}
-                testID="discover-search-input"
-                accessibilityLabel={kindScope() === "rss" ? "搜索订阅文章" : "搜索书名或作者"}
-                value={query()}
-                placeholder={kindScope() === "rss" ? "搜索订阅文章" : "搜索书名或作者"}
-                returnKeyType="search"
-                autoCapitalize="none"
-                onFocus={() => searchFocused.set(true)}
-                onBlur={() => searchFocused.set(false)}
-                onChange={(event) => query.set(event.value)}
-                onSubmit={() => void search()}
-                class="flex-1 bg-transparent py-1.5 text-sm text-foreground"
+              <Image
+                src={searchIcon}
+                accessibilityElementsHidden
+                style={{ width: 16, height: 16, tintColor: token("muted-foreground") }}
+                fadeDuration={0}
               />
-              <If when={query().length > 0}>
-                <IconButton
-                  testID="discover-search-clear"
-                  icon={closeIcon}
-                  label="清除搜索"
-                  size={26}
-                  iconSize={12}
-                  tone="muted"
-                  surface={{ backgroundColor: "transparent" }}
-                  onPress={() => query.set("")}
-                />
-              </If>
-              <If when={searching()}>
-                <IconButton
-                  testID="discover-search-stop"
-                  icon={stopIcon}
-                  label={stopped() ? "正在停止" : "停止搜索"}
-                  size={26}
-                  iconSize={13}
-                  tone="muted"
-                  surface={{ backgroundColor: "transparent" }}
-                  disabled={stopped()}
-                  onPress={stopSearch}
-                />
-              </If>
             </View>
-            <If when={searchFocused() || query().length > 0}>
-              <Text
-                testID="discover-search-cancel"
-                role="button"
-                accessibilityLabel="取消搜索"
-                onPress={clearSearchInput}
-                class={`${touchRowClass()} items-center px-1 text-sm text-primary active:opacity-60`}
-                hitSlop={touchHitSlop(20)}
-              >
-                取消
-              </Text>
+            <Input
+              ref={(ref) => {
+                searchInput = ref;
+              }}
+              autoFocus={!isMobile()}
+              testID="discover-search-input"
+              accessibilityLabel={kindScope() === "rss" ? "搜索订阅文章" : "搜索书名或作者"}
+              value={query()}
+              placeholder={kindScope() === "rss" ? "搜索订阅文章" : "搜索书名或作者"}
+              returnKeyType="search"
+              autoCapitalize="none"
+              onChange={(event) => query.set(event.value)}
+              onSubmit={() => void search()}
+              class="flex-1 bg-transparent py-1.5 text-sm text-foreground"
+            />
+            <If when={query().length > 0}>
+              <IconButton
+                testID="discover-search-clear"
+                icon={closeIcon}
+                label="清除搜索"
+                size={26}
+                iconSize={12}
+                tone="muted"
+                surface={{ backgroundColor: "transparent" }}
+                onPress={() => query.set("")}
+              />
             </If>
           </View>
-          <Scroll horizontal scrollbar={false} class="w-full pt-2">
-            <View class="flex-row items-center gap-2">
-              <Each of={KIND_OPTIONS} key={(item) => item.id}>
-                {(item) => (
-                  <View
-                    testID={`discover-search-scope-${item().id}`}
-                    role="button"
-                    accessibilityLabel={item().label}
-                    accessibilityState={{ selected: kindScope() === item().id }}
-                    onPress={() => selectKind(item().id)}
-                    class="rounded-full px-3 py-1 active:opacity-70"
+          <Tabs
+            orientation="horizontal"
+            class="mt-2 flex-row border-b border-border px-4"
+            indicatorClass="bottom-0 mx-2 h-[2px] rounded-full bg-primary"
+            accessibilityLabel="搜索类型"
+          >
+            <Each of={KIND_OPTIONS} key={(item) => item.id}>
+              {(item) => (
+                <Tab
+                  testID={`discover-search-scope-${item().id}`}
+                  selected={kindScope() === item().id}
+                  accessibilityLabel={item().label}
+                  onPress={() => selectKind(item().id)}
+                  class="items-center justify-center px-3 py-2"
+                >
+                  <Text
+                    class="text-sm font-medium"
                     style={{
-                      backgroundColor:
-                        kindScope() === item().id ? token("primary") : token("muted"),
+                      color:
+                        kindScope() === item().id
+                          ? token("foreground")
+                          : token("muted-foreground"),
                     }}
                   >
-                    <Text
-                      class="text-xs font-medium"
-                      style={{
-                        color:
-                          kindScope() === item().id
-                            ? token("primary-foreground")
-                            : token("foreground"),
-                      }}
-                    >
-                      {item().label}
-                    </Text>
-                  </View>
-                )}
-              </Each>
-            </View>
-          </Scroll>
+                    {item().label}
+                  </Text>
+                </Tab>
+              )}
+            </Each>
+          </Tabs>
         </View>
 
         <If

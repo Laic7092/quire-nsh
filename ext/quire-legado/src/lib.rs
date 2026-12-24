@@ -133,13 +133,15 @@ mod imp {
         no_follow: Client,
     }
 
+    type TaskSlot = Arc<Mutex<Option<TaskHandle<EngineResult<String>>>>>;
+
     struct State {
         variables: Arc<PersistentVariables>,
         cookies: Arc<CookieBank>,
         cache: Arc<MemoryCacheStore>,
         cancel: Mutex<CancelToken>,
         broker: Arc<TaskBroker>,
-        tasks: Mutex<HashMap<String, TaskHandle<EngineResult<String>>>>,
+        tasks: Mutex<HashMap<String, TaskSlot>>,
         clients: Arc<Clients>,
     }
 
@@ -211,8 +213,12 @@ mod imp {
 
     fn cancel_tasks(state: &Arc<State>) {
         if let Ok(mut tasks) = state.tasks.lock() {
-            for (_, handle) in tasks.drain() {
-                handle.cancel();
+            for (_, slot) in tasks.drain() {
+                if let Ok(mut slot) = slot.lock() {
+                    if let Some(handle) = slot.take() {
+                        handle.cancel();
+                    }
+                }
             }
         }
     }
@@ -622,17 +628,23 @@ mod imp {
             .tasks
             .lock()
             .map_err(|_| "task lock poisoned".to_string())?
-            .insert(task_id.clone(), handle);
+            .insert(task_id.clone(), Arc::new(Mutex::new(Some(handle))));
         Ok(task_id)
     }
 
     fn next_task_sync(state: &Arc<State>, task_id: &str) -> Result<String, String> {
         loop {
-            let mut tasks = state
+            let slot = state
                 .tasks
                 .lock()
+                .map_err(|_| "task lock poisoned".to_string())?
+                .get(task_id)
+                .cloned()
+                .ok_or_else(|| "task not found".to_string())?;
+            let mut slot = slot
+                .lock()
                 .map_err(|_| "task lock poisoned".to_string())?;
-            let Some(handle) = tasks.get(task_id) else {
+            let Some(handle) = slot.as_ref() else {
                 return Err("task not found".to_string());
             };
             if let Some(request) = handle.next_request_timeout(Duration::from_millis(50)) {
@@ -643,8 +655,11 @@ mod imp {
                 .map_err(|error| error.to_string());
             }
             if handle.is_finished() {
-                let handle = tasks.remove(task_id).ok_or_else(|| "task not found".to_string())?;
-                drop(tasks);
+                let handle = slot.take().ok_or_else(|| "task not found".to_string())?;
+                drop(slot);
+                if let Ok(mut tasks) = state.tasks.lock() {
+                    tasks.remove(task_id);
+                }
                 return Ok(match handle.wait() {
                     Ok(Ok(value)) => json!({"status": "done", "value": value}).to_string(),
                     Ok(Err(error)) => json!({"status": "error", "error": error.info()}).to_string(),
@@ -671,11 +686,18 @@ mod imp {
 
     pub fn cancel_task(task_id: String) -> Result<bool, String> {
         let state = current_state()?;
-        let handle = state
+        let slot = state
             .tasks
             .lock()
             .map_err(|_| "task lock poisoned".to_string())?
             .remove(&task_id);
+        let Some(slot) = slot else {
+            return Ok(false);
+        };
+        let handle = slot
+            .lock()
+            .map_err(|_| "task lock poisoned".to_string())?
+            .take();
         if let Some(handle) = handle {
             handle.cancel();
             Ok(true)
@@ -1169,6 +1191,54 @@ mod imp {
             clear_cookies_sync(&state, source_json)
         })
         .await
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::time::Instant;
+
+        #[test]
+        fn next_task_waits_independently_per_task() {
+            let state = std::sync::Arc::new(State {
+                variables: std::sync::Arc::new(PersistentVariables::new(None)),
+                cookies: std::sync::Arc::new(CookieBank::new(None)),
+                cache: std::sync::Arc::new(MemoryCacheStore::new(16)),
+                cancel: Mutex::new(CancelToken::new()),
+                broker: std::sync::Arc::new(TaskBroker::new()),
+                tasks: Mutex::new(HashMap::new()),
+                clients: std::sync::Arc::new(build_clients().unwrap()),
+            });
+            let slow = TaskHandle::spawn(state.broker.clone(), || -> EngineResult<EngineResult<String>> {
+                std::thread::sleep(Duration::from_millis(250));
+                Ok(Ok("slow".to_string()))
+            })
+            .unwrap();
+            let fast = TaskHandle::spawn(state.broker.clone(), || -> EngineResult<EngineResult<String>> {
+                Ok(Ok("fast".to_string()))
+            })
+            .unwrap();
+            let slow_id = slow.task_id().to_string();
+            let fast_id = fast.task_id().to_string();
+            state
+                .tasks
+                .lock()
+                .unwrap()
+                .insert(slow_id.clone(), std::sync::Arc::new(Mutex::new(Some(slow))));
+            state
+                .tasks
+                .lock()
+                .unwrap()
+                .insert(fast_id.clone(), std::sync::Arc::new(Mutex::new(Some(fast))));
+            let slow_state = state.clone();
+            let waiter = std::thread::spawn(move || next_task_sync(&slow_state, &slow_id).unwrap());
+            std::thread::sleep(Duration::from_millis(30));
+            let started = Instant::now();
+            let result = next_task_sync(&state, &fast_id).unwrap();
+            assert!(result.contains("fast"));
+            assert!(started.elapsed() < Duration::from_millis(180));
+            assert!(waiter.join().unwrap().contains("slow"));
+        }
     }
 }
 
