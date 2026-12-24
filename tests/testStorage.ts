@@ -186,22 +186,15 @@ function buildEpub(book: SeedBook): Uint8Array {
   return zipStored(entries);
 }
 
-export function bookStorage(id: string, book: SeedBook): Record<string, string> {
+export async function bookStorage(id: string, book: SeedBook): Promise<Record<string, string>> {
   const dir = `${ROOT}/books/${id}`;
   const base = `${ROOT}/covers/${id}`;
   const temp = `${ROOT}/.seed-${id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.epub`;
   try {
     QuireContent.writeBytes(temp, buildEpub(book));
     QuireContent.removeDir(dir);
-    const metaJson = QuireContent.importBook(
-      dir,
-      temp,
-      "epub",
-      book.title,
-      JSON.stringify({ title: book.title, author: book.author ?? "" }),
-      base,
-    );
-    const meta = JSON.parse(metaJson) as Record<string, unknown>;
+    await QuireContent.importBook(dir, temp, "seed.epub", book.title, book.author ?? null, base);
+    const meta = JSON.parse(QuireContent.readTextFile(`${dir}/meta.json`)) as Record<string, unknown>;
     meta.format = book.format === "epub" ? "epub" : "txt";
     QuireContent.writeText(`${dir}/meta.json`, JSON.stringify(meta));
   } finally {

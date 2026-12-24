@@ -3,7 +3,7 @@ import { bookStorage } from "./testStorage";
 
 const TITLE = "性能测试书";
 
-function performanceStorage(mode: "scroll" | "paged"): Record<string, string> {
+async function performanceStorage(mode: "scroll" | "paged"): Promise<Record<string, string>> {
   const paragraphs = Array.from({ length: 240 }, (_, index) =>
     index === 100
       ? "<p>目标段落在这里 海风一直吹着。</p>"
@@ -23,13 +23,13 @@ function performanceStorage(mode: "scroll" | "paged"): Record<string, string> {
         percent: 0,
       },
     ]),
-    ...bookStorage("perf1", {
+    ...(await bookStorage("perf1", {
       title: TITLE,
       author: "测试",
       format: "txt",
       chapters,
       toc: [{ title: "性能章", chapter: 0 }],
-    }),
+    })),
     "quire.settings": JSON.stringify({
       fontSize: 18,
       lineHeight: 1.7,
@@ -47,7 +47,7 @@ async function openPerformanceBook(mode: "scroll" | "paged") {
     platform: "linux",
     width: 390,
     height: 844,
-    storage: performanceStorage(mode),
+    storage: await performanceStorage(mode),
   });
   await app.waitFor("id:library");
   await app.press(`text:${TITLE}`);

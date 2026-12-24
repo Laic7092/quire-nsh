@@ -14,15 +14,26 @@ impl QuireContent {
         imp::available()
     }
 
-    pub fn import_book(
+    pub async fn import_book(
         book_dir: String,
         source_path: String,
-        format: String,
-        fallback_title: String,
-        options_json: String,
+        name: String,
+        title: Option<String>,
+        author: Option<String>,
         thumb_base: String,
     ) -> Result<String, String> {
-        imp::import_book(book_dir, source_path, format, fallback_title, options_json, thumb_base)
+        imp::import_book(book_dir, source_path, name, title, author, thumb_base).await
+    }
+
+    pub async fn import_book_bytes(
+        book_dir: String,
+        data: Vec<u8>,
+        name: String,
+        title: Option<String>,
+        author: Option<String>,
+        thumb_base: String,
+    ) -> Result<String, String> {
+        imp::import_book_bytes(book_dir, data, name, title, author, thumb_base).await
     }
 
     pub fn read_chapter(book_dir: String, index: i32) -> Result<String, String> {
@@ -135,12 +146,22 @@ mod imp {
     pub fn available() -> bool {
         false
     }
-    pub fn import_book(
+    pub async fn import_book(
         _book_dir: String,
         _source_path: String,
-        _format: String,
-        _fallback_title: String,
-        _options_json: String,
+        _name: String,
+        _title: Option<String>,
+        _author: Option<String>,
+        _thumb_base: String,
+    ) -> Result<String, String> {
+        Err("当前平台不支持导入书籍".to_string())
+    }
+    pub async fn import_book_bytes(
+        _book_dir: String,
+        _data: Vec<u8>,
+        _name: String,
+        _title: Option<String>,
+        _author: Option<String>,
         _thumb_base: String,
     ) -> Result<String, String> {
         Err("当前平台不支持导入书籍".to_string())

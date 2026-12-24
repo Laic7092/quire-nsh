@@ -113,7 +113,7 @@ test("imports an EPUB and reads its chapters", async () => {
   await app.waitFor("id:library");
 });
 
-function seededStorage(): Record<string, string> {
+async function seededStorage(): Promise<Record<string, string>> {
   const chapters = Array.from({ length: 5 }, (_, index) => ({
     title: `第 ${index + 1} 章`,
     html: `<p>这是第 ${index + 1} 章的开头。</p>` + "<p>海风一直吹着，船一直往前。</p>".repeat(80),
@@ -138,14 +138,14 @@ function seededStorage(): Record<string, string> {
   const progress = { chapter: 2, fraction: 0.5, percent: 50, updatedAt: 3000 };
   return {
     "quire.index": JSON.stringify([meta]),
-    ...bookStorage("seed1", content),
+    ...(await bookStorage("seed1", content)),
     "quire.progress.seed1": JSON.stringify(progress),
     "quire.settings": JSON.stringify({ fontSize: 19, lineHeight: 1.75, theme: "sepia" }),
   };
 }
 
 test("opens where it was left, saves progress and settings", async () => {
-  const app = await open("../App.tsx", { storage: seededStorage() });
+  const app = await open("../App.tsx", { storage: await seededStorage() });
   await app.waitFor("id:library");
   await app.waitFor("id:book-seed1");
   expect(app.accessibility("id:book-seed1")?.label).toBe("打开《旧书》");
@@ -206,14 +206,14 @@ function longChapters(
   };
 }
 
-function seedBook(options: {
+async function seedBook(options: {
   title: string;
   chapters: number;
   chapter?: number;
   fraction?: number;
   mode?: "scroll" | "paged";
   repeat?: number;
-}): Record<string, string> {
+}): Promise<Record<string, string>> {
   const content = longChapters(options.chapters, options.repeat);
   const chapter = options.chapter ?? 0;
   const fraction = options.fraction ?? 0;
@@ -230,13 +230,13 @@ function seedBook(options: {
         percent: 10,
       },
     ]),
-    ...bookStorage("seed1", {
+    ...(await bookStorage("seed1", {
       title: options.title,
       author: "",
       format: "txt",
       chapters: content.chapters,
       toc: content.toc,
-    }),
+    })),
     "quire.progress.seed1": JSON.stringify({
       chapter,
       fraction,
@@ -272,7 +272,7 @@ async function waitForPage(
 
 test("renders only the chapters around the viewport", async () => {
   const app = await open("../App.tsx", {
-    storage: seedBook({ title: "多章之书", chapters: 60, chapter: 30 }),
+    storage: await seedBook({ title: "多章之书", chapters: 60, chapter: 30 }),
   });
   await app.waitFor("id:library");
   await app.press("text:多章之书");
@@ -286,7 +286,7 @@ test("renders only the chapters around the viewport", async () => {
 
 test("pages through a chapter and keeps the mode", async () => {
   const app = await open("../App.tsx", {
-    storage: seedBook({ title: "分页之书", chapters: 6, chapter: 2, fraction: 0.45, mode: "paged" }),
+    storage: await seedBook({ title: "分页之书", chapters: 6, chapter: 2, fraction: 0.45, mode: "paged" }),
   });
   await app.waitFor("id:library");
   await app.press("text:分页之书");
@@ -322,7 +322,7 @@ test("pages through a chapter and keeps the mode", async () => {
 
 test("crosses chapter edges in paged mode", async () => {
   const app = await open("../App.tsx", {
-    storage: seedBook({ title: "边际之书", chapters: 5, chapter: 2, mode: "paged" }),
+    storage: await seedBook({ title: "边际之书", chapters: 5, chapter: 2, mode: "paged" }),
   });
   await app.waitFor("id:library");
   await app.press("text:边际之书");
@@ -356,7 +356,7 @@ test("crosses chapter edges in paged mode", async () => {
 
 test("pages fit the screen and start at a block", async () => {
   const app = await open("../App.tsx", {
-    storage: seedBook({ title: "对齐之书", chapters: 2, chapter: 0, mode: "paged" }),
+    storage: await seedBook({ title: "对齐之书", chapters: 2, chapter: 0, mode: "paged" }),
   });
   await app.waitFor("id:library");
   await app.press("text:对齐之书");
@@ -372,7 +372,7 @@ test("pages fit the screen and start at a block", async () => {
 
 test("opens the settings sheet", async () => {
   const app = await open("../App.tsx", {
-    storage: seedBook({ title: "居中之书", chapters: 3, chapter: 1 }),
+    storage: await seedBook({ title: "居中之书", chapters: 3, chapter: 1 }),
   });
   await app.waitFor("id:library");
   await app.press("text:居中之书");
@@ -389,7 +389,7 @@ test("opens the settings sheet", async () => {
 
 test("chooses and keeps the page turn animation", async () => {
   const app = await open("../App.tsx", {
-    storage: seedBook({ title: "动画之书", chapters: 4, chapter: 1, mode: "paged" }),
+    storage: await seedBook({ title: "动画之书", chapters: 4, chapter: 1, mode: "paged" }),
   });
   await app.waitFor("id:library");
   await app.press("text:动画之书");
@@ -423,7 +423,7 @@ test("chooses and keeps the page turn animation", async () => {
 
 test("changes the page margin and paragraph spacing", async () => {
   const app = await open("../App.tsx", {
-    storage: seedBook({ title: "边距之书", chapters: 4, chapter: 1, mode: "paged" }),
+    storage: await seedBook({ title: "边距之书", chapters: 4, chapter: 1, mode: "paged" }),
   });
   await app.waitFor("id:library");
   await app.press("text:边距之书");
@@ -452,7 +452,7 @@ test("changes the page margin and paragraph spacing", async () => {
 
 test("taps and swipes turn pages on a phone", async () => {
   const app = await open("../App.tsx", {
-    storage: seedBook({ title: "手势之书", chapters: 6, chapter: 2, mode: "paged" }),
+    storage: await seedBook({ title: "手势之书", chapters: 6, chapter: 2, mode: "paged" }),
   });
   await app.waitFor("id:library");
   await app.press("text:手势之书");
@@ -479,7 +479,7 @@ test("taps and swipes turn pages on a phone", async () => {
 
 test("hiding the chrome does not relayout the page", async () => {
   const app = await open("../App.tsx", {
-    storage: seedBook({ title: "不重排之书", chapters: 4, chapter: 1, mode: "paged" }),
+    storage: await seedBook({ title: "不重排之书", chapters: 4, chapter: 1, mode: "paged" }),
   });
   await app.waitFor("id:library");
   await app.press("text:不重排之书");
@@ -512,7 +512,7 @@ test("hiding the chrome does not relayout the page", async () => {
 
 test("turning pages rapidly advances one page per tap", async () => {
   const app = await open("../App.tsx", {
-    storage: seedBook({
+    storage: await seedBook({
       title: "连点之书",
       chapters: 2,
       chapter: 0,
@@ -548,7 +548,7 @@ test("turning pages rapidly advances one page per tap", async () => {
 
 test("reading buttons are finger-sized glass targets", async () => {
   const app = await open("../App.tsx", {
-    storage: seedBook({ title: "按钮之书", chapters: 3, chapter: 1, mode: "paged" }),
+    storage: await seedBook({ title: "按钮之书", chapters: 3, chapter: 1, mode: "paged" }),
     platform: "ios",
     width: 390,
     height: 844,
@@ -574,7 +574,7 @@ test("reading buttons are finger-sized glass targets", async () => {
 
 test("scroll mode keeps enough chapters loaded to scroll from the first screen", async () => {
   const app = await open("../App.tsx", {
-    storage: seedBook({ title: "短章之书", chapters: 4, repeat: 8 }),
+    storage: await seedBook({ title: "短章之书", chapters: 4, repeat: 8 }),
   });
   await app.waitFor("id:library");
   await app.press("text:短章之书");
@@ -592,7 +592,7 @@ test("scroll mode keeps enough chapters loaded to scroll from the first screen",
 
 test("scroll mode can scroll back into the previous chapter from its start", async () => {
   const app = await open("../App.tsx", {
-    storage: seedBook({ title: "回看之书", chapters: 3, chapter: 2, repeat: 60 }),
+    storage: await seedBook({ title: "回看之书", chapters: 3, chapter: 2, repeat: 60 }),
   });
   await app.waitFor("id:library");
   await app.press("text:回看之书");
@@ -609,7 +609,7 @@ test("scroll mode can scroll back into the previous chapter from its start", asy
 
 test("scroll mode fills the screen behind system insets", async () => {
   const app = await open("../App.tsx", {
-    storage: seedBook({ title: "满屏之书", chapters: 3, chapter: 1, mode: "scroll" }),
+    storage: await seedBook({ title: "满屏之书", chapters: 3, chapter: 1, mode: "scroll" }),
     platform: "ios",
     width: 390,
     height: 844,
@@ -625,7 +625,7 @@ test("scroll mode fills the screen behind system insets", async () => {
 
 test("paged pages fill the screen and carry their own head and tail", async () => {
   const app = await open("../App.tsx", {
-    storage: seedBook({ title: "整页之书", chapters: 3, chapter: 1, mode: "paged" }),
+    storage: await seedBook({ title: "整页之书", chapters: 3, chapter: 1, mode: "paged" }),
     platform: "ios",
     width: 390,
     height: 844,
@@ -656,7 +656,7 @@ test("paged pages fill the screen and carry their own head and tail", async () =
 
 test("tapping the text hides the chrome in scroll mode", async () => {
   const app = await open("../App.tsx", {
-    storage: seedBook({ title: "沉浸之书", chapters: 3, chapter: 1, mode: "scroll" }),
+    storage: await seedBook({ title: "沉浸之书", chapters: 3, chapter: 1, mode: "scroll" }),
   });
   await app.waitFor("id:library");
   await app.press("text:沉浸之书");
@@ -695,13 +695,13 @@ test("swipes across a paged chapter edge without waiting", async () => {
           percent: 0,
         },
       ]),
-      ...bookStorage("seed1", {
+      ...(await bookStorage("seed1", {
         title: "连续之书",
         author: "",
         format: "txt",
         chapters,
         toc: chapters.map((chapter, index) => ({ title: chapter.title, chapter: index })),
-      }),
+      })),
       "quire.progress.seed1": JSON.stringify({
         chapter: 0,
         fraction: 0,
@@ -738,7 +738,7 @@ test("swipes across a paged chapter edge without waiting", async () => {
 
 test("swipes through a whole chapter into the next one", async () => {
   const app = await open("../App.tsx", {
-    storage: seedBook({ title: "长章之书", chapters: 4, chapter: 1, mode: "paged" }),
+    storage: await seedBook({ title: "长章之书", chapters: 4, chapter: 1, mode: "paged" }),
   });
   await app.waitFor("id:library");
   await app.press("text:长章之书");
@@ -788,13 +788,13 @@ test("swipes through many one-page chapters without looping", async () => {
           percent: 0,
         },
       ]),
-      ...bookStorage("seed1", {
+      ...(await bookStorage("seed1", {
         title: "短章之书",
         author: "",
         format: "txt",
         chapters,
         toc: chapters.map((chapter, index) => ({ title: chapter.title, chapter: index })),
-      }),
+      })),
       "quire.progress.seed1": JSON.stringify({
         chapter: 0,
         fraction: 0,
@@ -830,7 +830,7 @@ test("swipes through many one-page chapters without looping", async () => {
 
 test("pages fill the screen behind the bottom safe area", async () => {
   const app = await open("../App.tsx", {
-    storage: seedBook({ title: "安全区之书", chapters: 2, chapter: 0, mode: "scroll" }),
+    storage: await seedBook({ title: "安全区之书", chapters: 2, chapter: 0, mode: "scroll" }),
     platform: "ios",
     width: 390,
     height: 844,
@@ -843,7 +843,7 @@ test("pages fill the screen behind the bottom safe area", async () => {
 
 test("landscape safe areas keep pages and sheets inside the screen", async () => {
   const app = await open("../App.tsx", {
-    storage: seedBook({ title: "横屏之书", chapters: 2, chapter: 0, mode: "scroll" }),
+    storage: await seedBook({ title: "横屏之书", chapters: 2, chapter: 0, mode: "scroll" }),
     platform: "ios",
     width: 844,
     height: 390,

@@ -4,6 +4,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+use nsh_core::prelude::blocking;
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
@@ -163,6 +164,29 @@ impl Archive for ZipSource {
             }
         }
         Some(bytes)
+    }
+
+    fn read_prefix(&mut self, name: &str, limit: usize) -> Option<Vec<u8>> {
+        let key = self.cache_key.as_ref().map(|dir| (dir.clone(), name.to_string()));
+        if let Some(key) = key.as_ref() {
+            if let Ok(mut cache) = resource_cache().lock() {
+                if let Some(mut bytes) = cache.get(key) {
+                    bytes.truncate(limit);
+                    return Some(bytes);
+                }
+            }
+        }
+        let entry = self.archive.by_name(name).ok()?;
+        let mut bytes = Vec::new();
+        entry.take(limit as u64).read_to_end(&mut bytes).ok()?;
+        Some(bytes)
+    }
+
+    fn has_nonempty(&mut self, name: &str) -> bool {
+        self.archive
+            .by_name(name)
+            .map(|entry| entry.size() > 0)
+            .unwrap_or(false)
     }
 }
 
@@ -325,6 +349,24 @@ fn copy_and_hash(src: &Path, dest: &Path) -> Result<String, String> {
     Ok(hex(&hasher.finalize()))
 }
 
+fn write_and_hash(data: &[u8], dest: &Path) -> Result<String, String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+    }
+    let mut output = File::create(dest).map_err(|error| format!("{}: {error}", dest.display()))?;
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    output.write_all(data).map_err(|error| format!("{}: {error}", dest.display()))?;
+    output.flush().map_err(|error| format!("{}: {error}", dest.display()))?;
+    Ok(hex(&hasher.finalize()))
+}
+
+fn hash_bytes(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hex(&hasher.finalize())
+}
+
 fn hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -475,62 +517,189 @@ pub fn read_cover(book_dir: String, thumb_base: String) -> Result<String, String
     Err("这本书没有封面".to_string())
 }
 
-pub fn import_book(
-    book_dir: String,
-    source_path: String,
-    format: String,
-    fallback_title: String,
-    options_json: String,
-    thumb_base: String,
-) -> Result<String, String> {
-    clear_book_cache(&book_dir);
-    fs::create_dir_all(&book_dir).map_err(|error| format!("{book_dir}: {error}"))?;
-    let source_dest = source_path_for(&book_dir, &format);
-    let hash = if Path::new(&source_path) == source_dest {
-        sha256_file(source_path.clone())?
+fn import_name(name: &str) -> Result<(&'static str, String), String> {
+    let lower = name.to_ascii_lowercase();
+    let format = if lower.ends_with(".epub") {
+        "epub"
+    } else if lower.ends_with(".txt") {
+        "txt"
     } else {
-        copy_and_hash(Path::new(&source_path), &source_dest)?
+        return Err("只支持 EPUB 和 TXT 文件".to_string());
     };
+    let file = name.rsplit(|c| c == '/' || c == '\\').next().unwrap_or(name);
+    let stem = match file.rfind('.') {
+        Some(dot) if dot > 0 => &file[..dot],
+        _ => file,
+    };
+    let trimmed = stem.trim();
+    let title = if trimmed.is_empty() {
+        "未命名".to_string()
+    } else {
+        trimmed.to_string()
+    };
+    Ok((format, title))
+}
 
-    let mut meta = match format.as_str() {
+fn finish_import(
+    book_dir: &str,
+    source_dest: &Path,
+    format: &str,
+    fallback_title: &str,
+    hash: String,
+    txt_bytes: Option<&[u8]>,
+    title: Option<String>,
+    author: Option<String>,
+    thumb_base: &str,
+) -> Result<String, String> {
+    let (mut meta, cover_image) = match format {
         "epub" => {
-            let mut archive = ZipSource::open(&source_dest, None)?;
-            parse_epub(&mut archive, &fallback_title)?
+            let mut archive = ZipSource::open(source_dest, None)?;
+            parse_epub(&mut archive, fallback_title)?
         }
         "txt" => {
-            let bytes = fs::read(&source_dest).map_err(|error| format!("{}: {error}", source_dest.display()))?;
-            parse_txt(&bytes, &fallback_title)?
+            if let Some(bytes) = txt_bytes {
+                (parse_txt(bytes, fallback_title)?, None)
+            } else {
+                let bytes = fs::read(source_dest).map_err(|error| format!("{}: {error}", source_dest.display()))?;
+                (parse_txt(&bytes, fallback_title)?, None)
+            }
         }
         _ => return Err("只支持 EPUB 和 TXT 文件".to_string()),
     };
     if meta.title.trim().is_empty() {
-        meta.title = fallback_title;
+        meta.title = fallback_title.to_string();
     }
-    if let Ok(options) = serde_json::from_str::<serde_json::Value>(&options_json) {
-        if let Some(title) = options.get("title").and_then(|v| v.as_str()) {
-            let trimmed = title.trim();
-            if !trimmed.is_empty() {
-                meta.title = trimmed.to_string();
-            }
+    if let Some(title) = title {
+        let trimmed = title.trim();
+        if !trimmed.is_empty() {
+            meta.title = trimmed.to_string();
         }
-        if let Some(author) = options.get("author").and_then(|v| v.as_str()) {
-            meta.author = author.trim().to_string();
-        }
+    }
+    if let Some(author) = author {
+        meta.author = author.trim().to_string();
     }
     meta.source_hash = Some(hash.clone());
     meta.content_hash = Some(hash);
 
     if meta.cover.is_some() {
-        if let Some((mime, bytes)) = original_cover(&book_dir, &meta) {
-            if let Ok(chosen) = save_thumb_encoded(&thumb_base, &mime, &bytes) {
+        let image = cover_image.or_else(|| original_cover(book_dir, &meta));
+        if let Some((mime, bytes)) = image {
+            if let Ok(chosen) = save_thumb_encoded(thumb_base, &mime, &bytes) {
                 if let Some(cover) = meta.cover.as_mut() {
                     cover.mime = chosen;
                 }
             }
         }
     }
-    write_meta(&book_dir, &meta)?;
-    serde_json::to_string(&meta).map_err(|error| error.to_string())
+    write_meta(book_dir, &meta)?;
+    let cover = meta
+        .cover
+        .as_ref()
+        .map(|cover| serde_json::json!({ "key": cover.key, "mime": cover.mime }));
+    serde_json::to_string(&serde_json::json!({
+        "title": &meta.title,
+        "author": &meta.author,
+        "format": &meta.format,
+        "chapters": meta.chapters.len(),
+        "sourceHash": meta.source_hash.as_deref(),
+        "contentHash": meta.content_hash.as_deref(),
+        "cover": cover,
+    }))
+    .map_err(|error| error.to_string())
+}
+
+fn import_book_inner(
+    book_dir: String,
+    source_path: String,
+    name: String,
+    title: Option<String>,
+    author: Option<String>,
+    thumb_base: String,
+) -> Result<String, String> {
+    let (format, fallback_title) = import_name(&name)?;
+    clear_book_cache(&book_dir);
+    fs::create_dir_all(&book_dir).map_err(|error| format!("{book_dir}: {error}"))?;
+    let source_dest = source_path_for(&book_dir, format);
+    let source = Path::new(&source_path);
+    let (hash, txt_bytes) = if source == source_dest.as_path() {
+        if format == "txt" {
+            let bytes = fs::read(source).map_err(|error| format!("{}: {error}", source.display()))?;
+            let hash = hash_bytes(&bytes);
+            (hash, Some(bytes))
+        } else {
+            (sha256_file(source_path.clone())?, None)
+        }
+    } else if format == "txt" {
+        let bytes = fs::read(source).map_err(|error| format!("{}: {error}", source.display()))?;
+        let hash = write_and_hash(&bytes, &source_dest)?;
+        (hash, Some(bytes))
+    } else {
+        (copy_and_hash(source, &source_dest)?, None)
+    };
+    finish_import(
+        &book_dir,
+        &source_dest,
+        format,
+        &fallback_title,
+        hash,
+        txt_bytes.as_deref(),
+        title,
+        author,
+        &thumb_base,
+    )
+}
+
+fn import_book_bytes_inner(
+    book_dir: String,
+    data: Vec<u8>,
+    name: String,
+    title: Option<String>,
+    author: Option<String>,
+    thumb_base: String,
+) -> Result<String, String> {
+    let (format, fallback_title) = import_name(&name)?;
+    clear_book_cache(&book_dir);
+    fs::create_dir_all(&book_dir).map_err(|error| format!("{book_dir}: {error}"))?;
+    let source_dest = source_path_for(&book_dir, format);
+    let hash = write_and_hash(&data, &source_dest)?;
+    let txt_bytes = if format == "txt" { Some(data.as_slice()) } else { None };
+    finish_import(
+        &book_dir,
+        &source_dest,
+        format,
+        &fallback_title,
+        hash,
+        txt_bytes,
+        title,
+        author,
+        &thumb_base,
+    )
+}
+
+pub async fn import_book(
+    book_dir: String,
+    source_path: String,
+    name: String,
+    title: Option<String>,
+    author: Option<String>,
+    thumb_base: String,
+) -> Result<String, String> {
+    blocking(move || import_book_inner(book_dir, source_path, name, title, author, thumb_base))
+        .await
+        .map_err(|error| format!("导入任务失败: {error}"))?
+}
+
+pub async fn import_book_bytes(
+    book_dir: String,
+    data: Vec<u8>,
+    name: String,
+    title: Option<String>,
+    author: Option<String>,
+    thumb_base: String,
+) -> Result<String, String> {
+    blocking(move || import_book_bytes_inner(book_dir, data, name, title, author, thumb_base))
+        .await
+        .map_err(|error| format!("导入任务失败: {error}"))?
 }
 
 pub fn pack_book_js(meta_json: String, source: Vec<u8>) -> Vec<u8> {

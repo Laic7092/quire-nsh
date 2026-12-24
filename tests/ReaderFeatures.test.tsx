@@ -2,7 +2,7 @@ import { expect, open, test } from "nsh/test";
 import type { BookAnnotation } from "../src/annotations";
 import { bookStorage } from "./testStorage";
 
-function seedStorage(extra: Record<string, string> = {}): Record<string, string> {
+async function seedStorage(extra: Record<string, string> = {}): Promise<Record<string, string>> {
   const chapters = [
     { title: "第一章 起风", html: "<p>风从海上来。</p><p>他合上书。</p>" },
     { title: "第二章 落雨", html: "<p>雨落在窗上。</p>" },
@@ -21,13 +21,13 @@ function seedStorage(extra: Record<string, string> = {}): Record<string, string>
         percent: 0,
       },
     ]),
-    ...bookStorage("seed1", {
+    ...(await bookStorage("seed1", {
       title: "风之书",
       author: "某人",
       format: "txt",
       chapters,
       toc: chapters.map((chapter, index) => ({ title: chapter.title, chapter: index })),
-    }),
+    })),
     "quire.settings": JSON.stringify({
       fontSize: 18,
       lineHeight: 1.75,
@@ -48,7 +48,7 @@ async function openReader(storage: Record<string, string>, title = "风之书") 
 }
 
 test("adds, lists, jumps to and removes bookmarks", async () => {
-  const app = await openReader(seedStorage());
+  const app = await openReader(await seedStorage());
   await app.press("id:reader-notes");
   await app.waitFor("id:notes-sheet");
   expect(app.texts().join("\n")).toContain("还没有书签");
@@ -86,7 +86,7 @@ test("adds, lists, jumps to and removes bookmarks", async () => {
 });
 
 test("searches the whole book and jumps to a hit", async () => {
-  const app = await openReader(seedStorage());
+  const app = await openReader(await seedStorage());
   await app.press("id:reader-search");
   await app.waitFor("id:search-sheet");
   await app.type("id:search-input", "船回来");
@@ -128,7 +128,7 @@ test("shows saved highlights and notes and decorates the chapter", async () => {
     },
   ];
   const app = await openReader(
-    seedStorage({ "quire.annotations.seed1": JSON.stringify(annotations) }),
+    await seedStorage({ "quire.annotations.seed1": JSON.stringify(annotations) }),
   );
   await app.press("id:reader-notes");
   await app.waitFor("id:notes-sheet");
@@ -162,13 +162,13 @@ test("virtualizes long scrolling chapters while keeping visible text mounted", a
         percent: 0,
       },
     ]),
-    ...bookStorage("long1", {
+    ...(await bookStorage("long1", {
       title: "长书",
       author: "某人",
       format: "txt",
       chapters,
       toc: [{ title: "长章", chapter: 0 }],
-    }),
+    })),
     "quire.settings": JSON.stringify({
       fontSize: 18,
       lineHeight: 1.7,
@@ -214,13 +214,13 @@ test("paged mode keeps chapter page numbers stable in a long chapter", async () 
         percent: 50,
       },
     ]),
-    ...bookStorage("split1", {
+    ...(await bookStorage("split1", {
       title: "分页长书",
       author: "",
       format: "txt",
       chapters,
       toc: [{ title: "长章", chapter: 0 }],
-    }),
+    })),
     "quire.progress.split1": JSON.stringify({
       chapter: 0,
       fraction: 0.5,
@@ -273,13 +273,13 @@ test("changing type settings keeps the visible place in a split scroll chapter",
         percent: 50,
       },
     ]),
-    ...bookStorage("scroll1", {
+    ...(await bookStorage("scroll1", {
       title: "滚动长书",
       author: "",
       format: "txt",
       chapters,
       toc: [{ title: "长章", chapter: 0 }],
-    }),
+    })),
     "quire.progress.scroll1": JSON.stringify({
       chapter: 0,
       fraction: 0.5,
@@ -332,13 +332,13 @@ test("keeps scrolling images in ratio when intrinsic lookup is unavailable", asy
         percent: 0,
       },
     ]),
-    ...bookStorage("img1", {
+    ...(await bookStorage("img1", {
       title: "图书",
       author: "某人",
       format: "txt",
       chapters,
       toc: [{ title: "图", chapter: 0 }],
-    }),
+    })),
     "quire.settings": JSON.stringify({
       fontSize: 18,
       lineHeight: 1.7,
@@ -361,7 +361,7 @@ test("keeps scrolling images in ratio when intrinsic lookup is unavailable", asy
   expect(row!.height).toBeGreaterThanOrEqual(layout!.height + 64);
 });
 
-function linkStorage(mode: "scroll" | "paged"): Record<string, string> {
+async function linkStorage(mode: "scroll" | "paged"): Promise<Record<string, string>> {
   const chapters = [
     {
       title: "第一章 起风",
@@ -389,13 +389,13 @@ function linkStorage(mode: "scroll" | "paged"): Record<string, string> {
         percent: 0,
       },
     ]),
-    ...bookStorage("seed1", {
+    ...(await bookStorage("seed1", {
       title: "链接之书",
       author: "",
       format: "epub",
       chapters,
       toc: chapters.map((chapter, index) => ({ title: chapter.title, chapter: index })),
-    }),
+    })),
     "quire.settings": JSON.stringify({
       fontSize: 18,
       lineHeight: 1.75,
@@ -406,7 +406,7 @@ function linkStorage(mode: "scroll" | "paged"): Record<string, string> {
 }
 
 test("long pressing a link opens system link actions", async () => {
-  const app = await openReader(linkStorage("scroll"), "链接之书");
+  const app = await openReader(await linkStorage("scroll"), "链接之书");
   await app.press("id:reader-surface");
   expect(app.shows("id:reader-chrome-top")).toBe(false);
 
@@ -433,7 +433,7 @@ test("long pressing a link opens system link actions", async () => {
 });
 
 test("long pressing a link works in paged mode too", async () => {
-  const app = await openReader(linkStorage("paged"), "链接之书");
+  const app = await openReader(await linkStorage("paged"), "链接之书");
   const pageBefore = app.texts().find((text) => /^\d+ \/ \d+$/.test(text));
   await app.longPress("text:跨章链接");
   await app.press("text:复制链接");
@@ -442,10 +442,10 @@ test("long pressing a link works in paged mode too", async () => {
   expect(pageAfter).toBe(pageBefore);
 });
 
-function customStorage(
+async function customStorage(
   chapters: { title: string; html: string; css?: string }[],
   mode: "scroll" | "paged" = "scroll",
-) {
+): Promise<Record<string, string>> {
   const toc = chapters.map((chapter, index) => ({ title: chapter.title, chapter: index }));
   return {
     "quire.index": JSON.stringify([
@@ -460,13 +460,13 @@ function customStorage(
         percent: 0,
       },
     ]),
-    ...bookStorage("seed1", {
+    ...(await bookStorage("seed1", {
       title: "链接之书",
       author: "",
       format: "epub",
       chapters: chapters.map((chapter, index) => ({ ...chapter, src: `text/${index}.xhtml` })),
       toc,
-    }),
+    })),
     "quire.settings": JSON.stringify({
       fontSize: 18,
       lineHeight: 1.75,
@@ -485,7 +485,7 @@ test("image-only footnote links tap and long-press in paged mode", async () => {
     `<aside id="note1"><ol class="duokan-footnote-content"><li class="duokan-footnote-item">注：纸张飘落的声音</li></ol></aside>`;
   const css = ".footnote{height:1.2em!important;width:auto;border:0}";
   const app = await openReader(
-    customStorage([{ title: "第一章", html, css }], "paged"),
+    await customStorage([{ title: "第一章", html, css }], "paged"),
     "链接之书",
   );
   const pageBefore = app.texts().find((text) => /^\d+ \/ \d+$/.test(text));
@@ -507,7 +507,7 @@ test("a block link inside a padded background box keeps its link actions", async
     `<style>.cbox1{background-color:#fff;padding:0.5em;width:7em}</style>` +
     `<a href="1.xhtml"><div class="cbox1"><span>甲</span><br/>乙<br/>丙</div></a>`;
   const app = await openReader(
-    customStorage(
+    await customStorage(
       [
         { title: "第一章", html },
         { title: "第二章", html: "<p>目标章。</p>" },
@@ -526,7 +526,7 @@ test("a block link inside a padded background box keeps its link actions", async
 
 test("a web address written without a scheme still opens externally", async () => {
   const html = `<p><a href="www.tsdm.net">www.tsdm.net</a></p>`;
-  const app = await openReader(customStorage([{ title: "第一章", html }]), "链接之书");
+  const app = await openReader(await customStorage([{ title: "第一章", html }]), "链接之书");
   await app.longPress("text:www.tsdm.net");
   await app.press("text:打开链接");
   await app.waitUntil(() => app.openedUrls().includes("https://www.tsdm.net"));
@@ -548,7 +548,7 @@ test("renders cross-block highlights and opens annotation actions", async () => 
     },
   ];
   const app = await openReader(
-    seedStorage({ "quire.annotations.seed1": JSON.stringify(annotations) }),
+    await seedStorage({ "quire.annotations.seed1": JSON.stringify(annotations) }),
   );
   await app.waitUntil(
     () => !!app.spanStyle("id:chapter-row-0 >> text:海上来。").backgroundColor,
@@ -600,13 +600,13 @@ test("scroll mode scrolls with the keyboard", async () => {
         percent: 0,
       },
     ]),
-    ...bookStorage("scroll1", {
+    ...(await bookStorage("scroll1", {
       title: "滚动之书",
       author: "某人",
       format: "txt",
       chapters,
       toc: [{ title: "长章", chapter: 0 }],
-    }),
+    })),
     "quire.settings": JSON.stringify({
       fontSize: 18,
       lineHeight: 1.7,
@@ -628,7 +628,7 @@ test("scroll mode scrolls with the keyboard", async () => {
 });
 
 test("defaults to auto theme and follows the system color scheme", async () => {
-  const storage = seedStorage();
+  const storage = await seedStorage();
   delete storage["quire.settings"];
   const app = await open("../App.tsx", {
     platform: "linux",
@@ -662,7 +662,7 @@ test("defaults to auto theme and follows the system color scheme", async () => {
 
 test("records reader jumps and supports history back and forward", async () => {
   const app = await openReader(
-    customStorage(
+    await customStorage(
       [
         { title: "第一章", html: "<p>第一章内容。</p>" },
         { title: "第二章", html: "<p>第二章内容。</p>" },
@@ -720,7 +720,7 @@ test("records reader jumps and supports history back and forward", async () => {
 
 test("steps through search hits and clears the highlight when the query is cleared", async () => {
   const app = await openReader(
-    customStorage(
+    await customStorage(
       [
         { title: "第一章", html: "<p>目标词 第一次。</p>" },
         { title: "第二章", html: "<p>目标词 第二次。</p>" },

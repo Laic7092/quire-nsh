@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::html::escape_html;
 use crate::meta::{ChapterInfo, Meta, TocEntry};
 
@@ -71,7 +73,6 @@ pub fn decode_bytes(bytes: &[u8]) -> (String, Encoding) {
 struct RawLine {
     start: usize,
     end: usize,
-    text: String,
 }
 
 fn raw_lines(bytes: &[u8], encoding: Encoding, bom: usize) -> Vec<RawLine> {
@@ -112,8 +113,7 @@ fn raw_lines(bytes: &[u8], encoding: Encoding, bom: usize) -> Vec<RawLine> {
                     }
                 }
             }
-            let text = encoding.decode(&bytes[start..end]).replace('\0', "");
-            lines.push(RawLine { start, end, text });
+            lines.push(RawLine { start, end });
             i = next;
         }
         return lines;
@@ -134,11 +134,25 @@ fn raw_lines(bytes: &[u8], encoding: Encoding, bom: usize) -> Vec<RawLine> {
                 next += 1;
             }
         }
-        let text = encoding.decode(&bytes[start..end]).replace('\0', "");
-        lines.push(RawLine { start, end, text });
+        lines.push(RawLine { start, end });
         i = next;
     }
     lines
+}
+
+fn line_text<'a>(bytes: &'a [u8], encoding: Encoding, line: &RawLine) -> Cow<'a, str> {
+    let slice = &bytes[line.start..line.end];
+    match encoding {
+        Encoding::Utf8 => {
+            if !slice.contains(&0) {
+                if let Ok(text) = std::str::from_utf8(slice) {
+                    return Cow::Borrowed(text);
+                }
+            }
+            Cow::Owned(String::from_utf8_lossy(slice).replace('\0', ""))
+        }
+        _ => Cow::Owned(encoding.decode(slice).replace('\0', "")),
+    }
 }
 
 fn is_banner_line(line: &str) -> bool {
@@ -249,17 +263,50 @@ fn push_line(target: &mut Vec<(usize, usize)>, line: &RawLine) {
     target.push((line.start, line.end));
 }
 
-fn split_chapters(lines: &[RawLine]) -> Vec<RawChapter> {
+fn split_chapters(bytes: &[u8], encoding: Encoding, lines: &[RawLine]) -> Vec<RawChapter> {
+    const FALLBACK_CHUNK: usize = 9000;
     let mut chapters: Vec<RawChapter> = Vec::new();
     let mut current: Option<RawChapter> = None;
     let mut before: Vec<(usize, usize)> = Vec::new();
+    let mut fallback: Vec<RawChapter> = Vec::new();
+    let mut fallback_lines: Vec<(usize, usize)> = Vec::new();
+    let mut fallback_length = 0usize;
+    let mut fallback_index = 1u32;
+
+    fn flush_fallback(
+        chapters: &mut Vec<RawChapter>,
+        lines: &mut Vec<(usize, usize)>,
+        length: &mut usize,
+        index: &mut u32,
+    ) {
+        if lines.is_empty() {
+            return;
+        }
+        chapters.push(RawChapter {
+            title: format!("第 {} 节", *index),
+            lines: std::mem::take(lines),
+        });
+        *index += 1;
+        *length = 0;
+    }
 
     for line in lines {
-        if is_banner_line(&line.text) {
+        let text = line_text(bytes, encoding, line);
+        if is_banner_line(&text) {
             continue;
         }
-        let normalized = line.text.trim_end();
-        let trimmed = normalized.trim();
+        let trimmed = text.trim();
+        let chars = trimmed.chars().count();
+        fallback_lines.push((line.start, line.end));
+        fallback_length += chars + 1;
+        if fallback_length >= FALLBACK_CHUNK {
+            flush_fallback(
+                &mut fallback,
+                &mut fallback_lines,
+                &mut fallback_length,
+                &mut fallback_index,
+            );
+        }
         if is_heading(trimmed) {
             if let Some(chapter) = current.take() {
                 chapters.push(chapter);
@@ -274,6 +321,15 @@ fn split_chapters(lines: &[RawLine]) -> Vec<RawChapter> {
             push_line(&mut before, line);
         }
     }
+    flush_fallback(
+        &mut fallback,
+        &mut fallback_lines,
+        &mut fallback_length,
+        &mut fallback_index,
+    );
+    if fallback.len() == 1 {
+        fallback[0].title = "正文".to_string();
+    }
     if let Some(chapter) = current.take() {
         chapters.push(chapter);
     }
@@ -282,7 +338,7 @@ fn split_chapters(lines: &[RawLine]) -> Vec<RawChapter> {
         len > 0
     });
     if chapters.is_empty() {
-        return Vec::new();
+        return fallback;
     }
     let before_chars = before
         .iter()
@@ -300,46 +356,6 @@ fn split_chapters(lines: &[RawLine]) -> Vec<RawChapter> {
     chapters
 }
 
-fn split_by_length(lines: &[RawLine]) -> Vec<RawChapter> {
-    const FALLBACK_CHUNK: usize = 9000;
-    let mut chapters = Vec::new();
-    let mut current: Vec<(usize, usize)> = Vec::new();
-    let mut length = 0usize;
-    let mut index = 1u32;
-    fn flush(
-        chapters: &mut Vec<RawChapter>,
-        current: &mut Vec<(usize, usize)>,
-        length: &mut usize,
-        index: &mut u32,
-    ) {
-        if current.is_empty() {
-            return;
-        }
-        chapters.push(RawChapter {
-            title: format!("第 {} 节", *index),
-            lines: std::mem::take(current),
-        });
-        *index += 1;
-        *length = 0;
-    }
-    for line in lines {
-        if is_banner_line(&line.text) {
-            continue;
-        }
-        let chars = line.text.trim().chars().count();
-        current.push((line.start, line.end));
-        length += chars + 1;
-        if length >= FALLBACK_CHUNK {
-            flush(&mut chapters, &mut current, &mut length, &mut index);
-        }
-    }
-    flush(&mut chapters, &mut current, &mut length, &mut index);
-    if chapters.len() == 1 {
-        chapters[0].title = "正文".to_string();
-    }
-    chapters
-}
-
 fn bounds_of(lines: &[(usize, usize)]) -> Option<(u64, u64)> {
     let first = lines.first()?;
     let last = lines.last()?;
@@ -349,10 +365,7 @@ fn bounds_of(lines: &[(usize, usize)]) -> Option<(u64, u64)> {
 pub fn parse_txt(bytes: &[u8], fallback_title: &str) -> Result<Meta, String> {
     let (encoding, bom) = detect_encoding(bytes);
     let lines = raw_lines(bytes, encoding, bom);
-    let mut raw = split_chapters(&lines);
-    if raw.is_empty() {
-        raw = split_by_length(&lines);
-    }
+    let raw = split_chapters(bytes, encoding, &lines);
     let mut chapters = Vec::new();
     for chapter in raw {
         let Some((start, end)) = bounds_of(&chapter.lines) else {

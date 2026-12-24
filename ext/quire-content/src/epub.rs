@@ -12,6 +12,15 @@ use crate::meta::{ChapterInfo, CoverInfo, FontInfo, ImageInfo, Meta, TocEntry};
 pub trait Archive {
     fn names(&self) -> Vec<String>;
     fn read(&mut self, name: &str) -> Option<Vec<u8>>;
+    fn read_prefix(&mut self, name: &str, limit: usize) -> Option<Vec<u8>> {
+        self.read(name).map(|mut bytes| {
+            bytes.truncate(limit);
+            bytes
+        })
+    }
+    fn has_nonempty(&mut self, name: &str) -> bool {
+        self.read(name).map(|bytes| !bytes.is_empty()).unwrap_or(false)
+    }
 }
 
 pub struct MapArchive {
@@ -75,6 +84,25 @@ fn read_bytes(archive: &mut dyn Archive, index: &ArchiveIndex, name: &str) -> Op
     let actual = index.find(name)?;
     archive.read(&actual)
 }
+
+fn read_bytes_prefix(
+    archive: &mut dyn Archive,
+    index: &ArchiveIndex,
+    name: &str,
+    limit: usize,
+) -> Option<Vec<u8>> {
+    let actual = index.find(name)?;
+    archive.read_prefix(&actual, limit)
+}
+
+fn has_nonempty(archive: &mut dyn Archive, index: &ArchiveIndex, name: &str) -> bool {
+    let Some(actual) = index.find(name) else {
+        return false;
+    };
+    archive.has_nonempty(&actual)
+}
+
+const IMAGE_HEAD_LIMIT: usize = 64 * 1024;
 
 #[derive(Clone, Debug)]
 struct ManifestItem {
@@ -533,7 +561,7 @@ fn css_texts_for_chapter(
                 let Some(mime) = font_mime_of(&path, format.as_deref()) else {
                     continue;
                 };
-                if read_bytes(archive, index, &path).map(|b| !b.is_empty()).unwrap_or(false) {
+                if has_nonempty(archive, index, &path) {
                     font_paths.insert(path.clone());
                     let key = font_key(&path);
                     if !meta_fonts.iter().any(|f| f.key == key) {
@@ -667,7 +695,10 @@ fn cover_item(opf: &str, manifest: &[ManifestItem]) -> Option<ManifestItem> {
     None
 }
 
-pub fn parse_epub(archive: &mut dyn Archive, fallback_title: &str) -> Result<Meta, String> {
+pub fn parse_epub(
+    archive: &mut dyn Archive,
+    fallback_title: &str,
+) -> Result<(Meta, Option<(String, Vec<u8>)>), String> {
     let names = archive.names();
     let index = ArchiveIndex::new(names);
     let parsed = read_epub_package(archive, &index, fallback_title)?;
@@ -682,6 +713,7 @@ pub fn parse_epub(archive: &mut dyn Archive, fallback_title: &str) -> Result<Met
     let mut image_paths: HashMap<String, String> = HashMap::new();
     let mut fonts: Vec<FontInfo> = Vec::new();
     let mut cover: Option<CoverInfo> = None;
+    let mut cover_image: Option<(String, Vec<u8>)> = None;
 
     if let Some(item) = cover_item(&parsed.opf, &parsed.manifest) {
         let mime = mime_of(&item.path)
@@ -704,9 +736,10 @@ pub fn parse_epub(archive: &mut dyn Archive, fallback_title: &str) -> Result<Met
                     image_paths.insert(item.path.clone(), key.clone());
                     cover = Some(CoverInfo {
                         key,
-                        mime,
+                        mime: mime.clone(),
                         path: Some(item.path.clone()),
                     });
+                    cover_image = Some((mime, bytes));
                 }
             }
         }
@@ -748,16 +781,24 @@ pub fn parse_epub(archive: &mut dyn Archive, fallback_title: &str) -> Result<Met
                 image_paths.insert(path, String::new());
                 continue;
             };
-            let Some(bytes) = read_bytes(archive, &index, &path) else {
+            let Some(head) = read_bytes_prefix(archive, &index, &path, IMAGE_HEAD_LIMIT) else {
                 image_paths.insert(path, String::new());
                 continue;
             };
-            if bytes.is_empty() {
+            if head.is_empty() {
                 image_paths.insert(path, String::new());
                 continue;
             }
             let key = image_key(&path);
-            let dims = image_dimensions(&bytes, &mime);
+            let dims = image_dimensions(&head, &mime).or_else(|| {
+                if mime.eq_ignore_ascii_case("image/jpeg")
+                    || mime.eq_ignore_ascii_case("image/svg+xml")
+                {
+                    read_bytes(archive, &index, &path).and_then(|bytes| image_dimensions(&bytes, &mime))
+                } else {
+                    None
+                }
+            });
             images.push(ImageInfo {
                 key: key.clone(),
                 mime,
@@ -817,20 +858,23 @@ pub fn parse_epub(archive: &mut dyn Archive, fallback_title: &str) -> Result<Met
         }
     }
 
-    Ok(Meta {
-        title: parsed.title,
-        author: parsed.author,
-        format: "epub".to_string(),
-        toc,
-        chapters,
-        images,
-        fonts,
-        cover,
-        encoding: None,
-        source_hash: None,
-        content_hash: None,
-        online: None,
-    })
+    Ok((
+        Meta {
+            title: parsed.title,
+            author: parsed.author,
+            format: "epub".to_string(),
+            toc,
+            chapters,
+            images,
+            fonts,
+            cover,
+            encoding: None,
+            source_hash: None,
+            content_hash: None,
+            online: None,
+        },
+        cover_image,
+    ))
 }
 
 fn chapter_css(

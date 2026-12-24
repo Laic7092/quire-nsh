@@ -37,7 +37,7 @@ function fakeDav(files: Map<string, string>, folders: Set<string>) {
   };
 }
 
-function syncStorage(): Record<string, string> {
+async function syncStorage(): Promise<Record<string, string>> {
   const content = {
     title: "旧书",
     author: "某人",
@@ -58,7 +58,7 @@ function syncStorage(): Record<string, string> {
         percent: 44,
       },
     ]),
-    ...bookStorage("seed1", content),
+    ...(await bookStorage("seed1", content)),
     "quire.progress.seed1": JSON.stringify({
       chapter: 0,
       fraction: 0.5,
@@ -87,7 +87,7 @@ test("syncs a local shelf to WebDAV and is a no-op on the second pass", async ()
   const folders = new Set<string>([""]);
   const app = await open("../App.tsx", {
     platform: "linux",
-    storage: syncStorage(),
+    storage: await syncStorage(),
     network: {
       "GET *": fakeDav(files, folders),
       "PUT *": fakeDav(files, folders),
@@ -266,7 +266,7 @@ test("explains a missing cloud folder when the server refuses PUT", async () => 
   const folders = new Set<string>();
   const app = await open("../App.tsx", {
     platform: "linux",
-    storage: syncStorage(),
+    storage: await syncStorage(),
     network: {
       "GET *": fakeDav(files, folders),
       "PUT *": fakeDav(files, folders),

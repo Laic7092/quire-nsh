@@ -274,7 +274,6 @@ function App() {
   async function addBooks(entries: { name: string; bytes?: Uint8Array; path?: string; file?: File }[]) {
     if (entries.length === 0 || busy() !== null) return;
     busy.set("正在导入…");
-    const added: BookMeta[] = [];
     const failures: string[] = [];
     const duplicates: string[] = [];
     const existing = [...books()];
@@ -286,23 +285,20 @@ function App() {
             : entry.file
               ? await importBookFile(entry.name, entry.file, existing)
               : await importBook(entry.name, entry.bytes ?? new Uint8Array(), existing);
-        added.push(book);
         existing.unshift(book);
+        const list = [book, ...books()];
+        books.set(list);
+        try {
+          await saveLibrary(list);
+        } catch (e) {
+          reportError(messageOf(e));
+        }
       } catch (e) {
         if (e instanceof DuplicateBookError) duplicates.push(`${entry.name}：${e.message}`);
         else failures.push(`${entry.name}：${messageOf(e)}`);
       }
     }
 
-    if (added.length > 0) {
-      const list = [...added, ...books()];
-      books.set(list);
-      try {
-        await saveLibrary(list);
-      } catch (e) {
-        reportError(messageOf(e));
-      }
-    }
     busy.set(null);
     if (duplicates.length > 0) {
       await AlertDialog.show({

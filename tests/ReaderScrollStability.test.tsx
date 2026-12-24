@@ -1,12 +1,12 @@
 import { expect, open, test } from "nsh/test";
 import { bookStorage } from "./testStorage";
 
-function makeStorage(
+async function makeStorage(
   chapters: { title: string; html: string }[],
   mode: "scroll" | "paged",
   id = "stability1",
   title = "稳定性测试书",
-) {
+): Promise<Record<string, string>> {
   return {
     "quire.index": JSON.stringify([
       {
@@ -20,13 +20,13 @@ function makeStorage(
         percent: 0,
       },
     ]),
-    ...bookStorage(id, {
+    ...(await bookStorage(id, {
       title,
       author: "",
       format: "txt",
       chapters,
       toc: chapters.map((chapter, index) => ({ title: chapter.title, chapter: index })),
-    }),
+    })),
     "quire.settings": JSON.stringify({
       fontSize: 18,
       lineHeight: 1.75,
@@ -71,7 +71,7 @@ test("scrolling chapter rows keep their natural heights without overlap", async 
     { title: "第一章", html: longHtml("甲章", 180) },
     { title: "第二章", html: longHtml("乙章", 160) },
   ];
-  const app = await openBook(makeStorage(chapters, "scroll"), "稳定性测试书");
+  const app = await openBook(await makeStorage(chapters, "scroll"), "稳定性测试书");
   const first = app.layout("id:chapter-row-0");
   expect(first).toBeTruthy();
   expect(first!.height).toBeGreaterThan(1200);
@@ -90,7 +90,7 @@ test("jumping far down a long scroll book settles on the target chapter", async 
     title: `第${index + 1}章`,
     html: longHtml(`第${index + 1}章`, 140),
   }));
-  const app = await openBook(makeStorage(chapters, "scroll"), "稳定性测试书");
+  const app = await openBook(await makeStorage(chapters, "scroll"), "稳定性测试书");
   await app.press("id:reader-toc");
   await app.waitFor("id:toc-list");
   await app.press("id:toc-item-5");
@@ -114,7 +114,7 @@ test("a short final chapter is reported as complete at the bottom of scroll mode
     { title: "第二章", html: longHtml("乙章", 80) },
     { title: "尾声", html: "<p>最后一个字。</p>" },
   ];
-  const app = await openBook(makeStorage(chapters, "scroll"), "稳定性测试书");
+  const app = await openBook(await makeStorage(chapters, "scroll"), "稳定性测试书");
   await app.press("id:reader-toc");
   await app.waitFor("id:toc-list");
   await app.press("id:toc-item-2");
@@ -137,7 +137,7 @@ test("a single-page final chapter is reported as complete in paged mode", async 
     { title: "第二章", html: longHtml("乙章", 80) },
     { title: "尾声", html: "<p>最后一个字。</p>" },
   ];
-  const app = await openBook(makeStorage(chapters, "paged"), "稳定性测试书");
+  const app = await openBook(await makeStorage(chapters, "paged"), "稳定性测试书");
   await app.press("id:reader-toc");
   await app.waitFor("id:toc-list");
   await app.press("id:toc-item-2");
@@ -167,7 +167,7 @@ test("cover images keep their full width when max-height is a percentage", async
     { title: "封面", html: cover },
     { title: "正文", html: "<p>正文。</p>" },
   ];
-  const app = await openBook(makeStorage(chapters, "scroll"), "稳定性测试书");
+  const app = await openBook(await makeStorage(chapters, "scroll"), "稳定性测试书");
   const image = app.layout("label:封面");
   expect(image).toBeTruthy();
   expect(image!.width).toBeGreaterThan(335);
@@ -184,7 +184,7 @@ test("scroll image height uses the real viewport instead of a fixed 800px", asyn
     { title: "正文", html: "<p>正文。</p>" },
   ];
   const app = await openBook(
-    makeStorage(chapters, "scroll"),
+    await makeStorage(chapters, "scroll"),
     "稳定性测试书",
     { width: 900, height: 1400 },
   );

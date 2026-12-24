@@ -116,13 +116,13 @@ test("switches between grid and list more than once", async () => {
 test("edits a book's title, author and cover", async () => {
   const storage = {
     ...shelfStorage(),
-    ...bookStorage("a", {
+    ...(await bookStorage("a", {
       title: "Alpha",
       author: "Amy",
       format: "txt",
       chapters: [{ title: "第一章", html: "<p>正文</p>" }],
       toc: [{ title: "第一章", chapter: 0 }],
-    }),
+    })),
   };
   const app = await open("../App.tsx", { platform: "linux", storage });
   await app.waitFor("id:library-grid");

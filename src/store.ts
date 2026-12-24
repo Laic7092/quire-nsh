@@ -356,19 +356,6 @@ export async function saveProgress(id: string, progress: ReadingProgress): Promi
   await Storage.setItem(PROGRESS_PREFIX + id, JSON.stringify(progress));
 }
 
-function formatOf(name: string): BookFormat | null {
-  const lower = name.toLowerCase();
-  if (lower.endsWith(".epub")) return "epub";
-  if (lower.endsWith(".txt")) return "txt";
-  return null;
-}
-
-function titleOf(name: string): string {
-  const file = name.split("/").pop() ?? name;
-  const dot = file.lastIndexOf(".");
-  return (dot > 0 ? file.slice(0, dot) : file).trim() || "未命名";
-}
-
 function newId(): string {
   return `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -472,73 +459,34 @@ export class DuplicateBookError extends Error {
   }
 }
 
-export async function importBook(
-  name: string,
-  bytes: Uint8Array,
-  existingBooks: BookMeta[] = [],
-  options?: { title?: string; author?: string },
-): Promise<BookMeta> {
-  const format = formatOf(name);
-  if (!format) throw new Error("只支持 EPUB 和 TXT 文件");
-  if (!bookAvailable()) throw new Error("当前平台不支持导入书籍");
-  const temp = `${storageRoot()}/.import-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.${format}`;
-  try {
-    QuireContent.writeBytes(temp, bytes);
-    return await importBookPath(name, temp, existingBooks, options);
-  } finally {
-    QuireContent.removeFile(temp);
-  }
+interface ImportResult {
+  title?: string;
+  author?: string;
+  format?: BookFormat;
+  chapters?: number;
+  sourceHash?: string;
+  contentHash?: string;
+  cover?: BookCover;
 }
 
-export async function importBookPath(
-  name: string,
-  path: string,
-  existingBooks: BookMeta[] = [],
-  options?: { title?: string; author?: string },
+async function performImport(
+  existingBooks: BookMeta[],
+  invoke: (dir: string, base: string) => Promise<string>,
 ): Promise<BookMeta> {
-  const format = formatOf(name);
-  if (!format) throw new Error("只支持 EPUB 和 TXT 文件");
   if (!bookAvailable()) throw new Error("当前平台不支持导入书籍");
-  const fallbackTitle = titleOf(name);
-
-  const sourceHash = QuireContent.sha256File(path);
-  const existingSource = findDuplicateBook(existingBooks, {
-    title: fallbackTitle,
-    author: "",
-    sourceHash,
-  });
-  if (existingSource) throw new DuplicateBookError(existingSource, sourceHash);
-
   const id = newId();
   const storage = bookStorage(id);
   if (!storage.dir) throw new Error("没有可用的数据目录");
   const base = coverCacheBase(id);
   if (!base) throw new Error("没有可用的封面缓存目录");
-  const optionsJson = JSON.stringify({
-    ...(options?.title !== undefined ? { title: options.title } : {}),
-    ...(options?.author !== undefined ? { author: options.author } : {}),
-  });
 
   try {
-    const metaJson = QuireContent.importBook(
-      storage.dir,
-      path,
-      format,
-      fallbackTitle,
-      optionsJson,
-      base,
-    );
-    const parsed = JSON.parse(metaJson) as {
-      title?: string;
-      author?: string;
-      sourceHash?: string;
-      contentHash?: string;
-      cover?: BookCover;
-      chapters?: unknown[];
-    };
-    const title = (parsed.title ?? fallbackTitle).trim() || fallbackTitle;
+    const raw = await invoke(storage.dir, base);
+    const parsed = JSON.parse(raw) as ImportResult;
+    const title = (parsed.title ?? "").trim() || "未命名";
     const author = parsed.author ?? "";
-    const contentHash = parsed.contentHash ?? parsed.sourceHash ?? sourceHash;
+    const contentHash = parsed.contentHash ?? parsed.sourceHash ?? "";
+    const sourceHash = parsed.sourceHash ?? contentHash;
     const existing = findDuplicateBook(existingBooks, {
       title,
       author,
@@ -552,15 +500,15 @@ export async function importBookPath(
       id,
       title,
       author,
-      format,
-      chapters: parsed.chapters?.length ?? 0,
+      format: parsed.format === "epub" ? "epub" : "txt",
+      chapters: parsed.chapters ?? 0,
       addedAt: Date.now(),
       openedAt: 0,
       percent: 0,
       local: true,
       cloud: false,
       contentHash,
-      sourceHash: parsed.sourceHash ?? sourceHash,
+      sourceHash,
       ...(parsed.cover ? { cover: parsed.cover } : {}),
     };
   } catch (error) {
@@ -570,32 +518,48 @@ export async function importBookPath(
   }
 }
 
+export async function importBook(
+  name: string,
+  bytes: Uint8Array,
+  existingBooks: BookMeta[] = [],
+  options?: { title?: string; author?: string },
+): Promise<BookMeta> {
+  return performImport(existingBooks, (dir, base) =>
+    QuireContent.importBookBytes(
+      dir,
+      bytes,
+      name,
+      options?.title ?? null,
+      options?.author ?? null,
+      base,
+    ),
+  );
+}
+
+export async function importBookPath(
+  name: string,
+  path: string,
+  existingBooks: BookMeta[] = [],
+  options?: { title?: string; author?: string },
+): Promise<BookMeta> {
+  return performImport(existingBooks, (dir, base) =>
+    QuireContent.importBook(
+      dir,
+      path,
+      name,
+      options?.title ?? null,
+      options?.author ?? null,
+      base,
+    ),
+  );
+}
+
 export async function importBookFile(
   name: string,
   file: File,
   existingBooks: BookMeta[] = [],
   options?: { title?: string; author?: string },
 ): Promise<BookMeta> {
-  const format = formatOf(name);
-  if (!format) throw new Error("只支持 EPUB 和 TXT 文件");
-  if (!bookAvailable()) throw new Error("当前平台不支持导入书籍");
-  const temp = `${storageRoot()}/.import-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.${format}`;
-  try {
-    const chunkSize = 1024 * 1024;
-    let first = true;
-    for (let offset = 0; offset < file.size; offset += chunkSize) {
-      const slice = file.slice(offset, Math.min(offset + chunkSize, file.size));
-      const chunk = new Uint8Array(await slice.arrayBuffer());
-      if (first) {
-        QuireContent.writeBytes(temp, chunk);
-        first = false;
-      } else {
-        QuireContent.appendBytes(temp, chunk);
-      }
-    }
-    if (first) QuireContent.writeBytes(temp, new Uint8Array(0));
-    return await importBookPath(name, temp, existingBooks, options);
-  } finally {
-    QuireContent.removeFile(temp);
-  }
+  const bytes = await file.bytes();
+  return importBook(name, bytes, existingBooks, options);
 }

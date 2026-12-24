@@ -15,7 +15,7 @@ import {
   MenuItem,
   type MenuButtonItem,
 } from "nsh/base";
-import { readFile, unlink } from "fs/promises";
+import { unlink } from "fs/promises";
 import checkIcon from "../icons/check.svg";
 import globeIcon from "../icons/globe.svg";
 import plusIcon from "../icons/plus.svg";
@@ -30,7 +30,7 @@ import type {
   SourceDownloadOption,
   SourceSearchHit,
 } from "../legado/types";
-import { DuplicateBookError, importBook, saveOnlineBook } from "../store";
+import { DuplicateBookError, importBookPath, saveOnlineBook } from "../store";
 import { COVER_SHADOW, messageOf } from "../theme";
 import { htmlSummary } from "../text";
 import type { BookMeta } from "../types";
@@ -183,12 +183,11 @@ export function BookDetailPage(props: {
       if (!source) throw new Error("书源已被删除");
       await downloadSourceFile(source.json, option.url, dest);
       actionNote.set("正在导入书架…");
-      const bytes = await readFile(dest);
       const title = info.book.name || props.hit.name || "未命名";
       const author = info.book.author || props.hit.author || "";
       const filename =
         `${title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 80) || "book"}.txt`;
-      const book = await importBook(filename, bytes, props.books(), { title, author });
+      const book = await importBookPath(filename, dest, props.books(), { title, author });
       added.set(true);
       hapticResult(true);
       props.onAdded(book);
