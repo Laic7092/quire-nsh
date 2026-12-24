@@ -210,7 +210,7 @@ export function ReaderSettingsPanel(props: {
   }
 
   return (
-    <Scroll class="flex-1" keyboardDismissMode="interactive">
+    <Scroll class="flex-1" keyboardDismissMode="interactive" contentStyle={{ paddingBottom: "env(safe-area-inset-bottom)" }}>
     <View testID="settings-sheet">
       <View class="gap-3.5 p-4">
         <View class="flex-row gap-2.5">

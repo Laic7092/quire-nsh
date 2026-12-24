@@ -71,7 +71,7 @@ export function RssArticleSheet(props: {
             </Text>
           </If>
           <Scroll class="flex-1" keyboardDismissMode="interactive">
-            <View class="gap-3 p-4">
+            <View class="gap-3 p-4" style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 16px)" }}>
               <Text class="text-xs text-muted-foreground">
                 {props.article()?.pubDate || props.article()?.sort || ""}
               </Text>
@@ -105,7 +105,7 @@ export function RssArticleSheet(props: {
               (props.article()?.link ?? "").length > 0
             }
           >
-            <View class="flex-row justify-end border-t border-border p-4">
+            <View class="flex-row justify-end border-t border-border p-4" style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 16px)" }}>
               <IconButton
                 testID="rss-article-web"
                 icon={globeIcon}

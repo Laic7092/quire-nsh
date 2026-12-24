@@ -1,4 +1,4 @@
-import { computed, createAnimatedValue, effect, Image, List, platform, signal, Text, token, untracked, View, windowSize, type Accessor, type ViewRef } from "nsh";
+import { computed, createAnimatedValue, effect, Image, List, platform, safeArea, signal, Text, token, untracked, View, windowSize, type Accessor, type ViewRef } from "nsh";
 import { ContextMenu, Menu, MenuButton, MenuItem, MenuSeparator, type MenuButtonItem } from "nsh/base";
 import { Icon as TabBarIcon, TabBar, type TabBarItem } from "nsh/mobile";
 import checkIcon from "./icons/check.svg";
@@ -807,19 +807,19 @@ export function Library(props: LibraryProps) {
           scrollValue={scroll}
           scrollbarInset={{
             top: headerHeight(),
-            bottom: TAB_BAR_INSET,
+            bottom: TAB_BAR_INSET + safeArea().bottom,
           }}
           contentStyle={
             props.view().layout === "list"
               ? {
                   paddingTop: headerHeight(),
-                  paddingBottom: TAB_PAGE_BOTTOM,
+                  paddingBottom: TAB_PAGE_BOTTOM + safeArea().bottom,
                 }
               : {
                   paddingTop: headerHeight(),
                   paddingLeft: gridPad,
                   paddingRight: gridPad,
-                  paddingBottom: TAB_PAGE_BOTTOM,
+                  paddingBottom: TAB_PAGE_BOTTOM + safeArea().bottom,
                 }
           }
           separator={

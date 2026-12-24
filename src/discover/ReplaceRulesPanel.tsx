@@ -1,4 +1,4 @@
-import { effect, List, Scroll, signal, Text, View, type Accessor } from "nsh";
+import { effect, List, safeArea, Scroll, signal, Text, View, type Accessor } from "nsh";
 import { Input, Switch } from "nsh/base";
 import closeIcon from "../icons/close.svg";
 import {
@@ -31,7 +31,7 @@ export function ReplaceRulesPanel(props: {
       testID="replace-rule-list"
       each={props.rules()}
       keyExtractor={(rule) => String(rule.id)}
-      contentStyle={{ paddingBottom: 32 }}
+      contentStyle={{ paddingBottom: 32 + safeArea().bottom }}
       separator={<View class="mx-4 h-px bg-border" />}
       empty={
         <EmptyState
@@ -154,7 +154,7 @@ export function ReplaceRuleSheet(props: {
       height="tall"
     >
       <Scroll class="flex-1" keyboardDismissMode="interactive">
-        <View testID="replace-rule-sheet" class="gap-3 p-4">
+        <View testID="replace-rule-sheet" class="gap-3 p-4" style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 16px)" }}>
           <View class="gap-1.5">
             <Text class="text-xs font-medium text-muted-foreground">规则名称</Text>
             <Input

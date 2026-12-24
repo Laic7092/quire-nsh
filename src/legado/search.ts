@@ -129,6 +129,10 @@ export async function fetchSourceDetail(
     name: parsed.name || book.name,
     author: parsed.author || book.author,
     bookUrl: parsed.bookUrl || book.bookUrl,
+    ...(parsed.coverUrl || book.coverUrl
+      ? { coverUrl: parsed.coverUrl || book.coverUrl }
+      : {}),
+    ...(parsed.intro || book.intro ? { intro: parsed.intro || book.intro } : {}),
   };
   const sourceType =
     typeof parsed.sourceType === "number" ? parsed.sourceType : sourceTypeOf(source);

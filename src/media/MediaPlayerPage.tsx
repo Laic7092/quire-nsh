@@ -3,16 +3,18 @@ import {
   effect,
   signal,
   Text,
-  token,
   Video,
   View,
 } from "nsh";
+import arrowBackIcon from "../icons/arrow-back.svg";
+import arrowForwardIcon from "../icons/arrow-forward.svg";
 import { fetchOnlineMedia, mediaUrlsOf } from "../legado/search";
 import type { EngineBook, EngineChapter } from "../legado/types";
-import { messageOf } from "../theme";
+import { messageOf, PALETTES } from "../theme";
+import { IconButton } from "../ui/IconButton";
 import { LoadingBar } from "../ui/Loading";
 import { Page } from "../ui/Page";
-import { TextButton } from "../ui/TextButton";
+import { glassSurface } from "../ui/surface";
 import { mediaEntryId, saveMediaProgress } from "./store";
 
 export function MediaPlayerPage(props: {
@@ -30,6 +32,7 @@ export function MediaPlayerPage(props: {
   const error = signal("");
   const urls = signal<string[]>([]);
   const urlIndex = signal(0);
+  const attempt = signal(0);
   const progress = { chapter: props.index, seconds: 0, duration: 0, savedAt: 0 };
   const entryId = mediaEntryId(props.sourceId, props.book.bookUrl);
 
@@ -47,6 +50,7 @@ export function MediaPlayerPage(props: {
   effect(() => {
     let active = true;
     const idx = current();
+    void attempt();
     const chapter = props.chapters[idx];
     busy.set(true);
     error.set("");
@@ -108,14 +112,29 @@ export function MediaPlayerPage(props: {
     props.onBack();
   }
 
+  function retry() {
+    error.set("");
+    attempt.set(attempt() + 1);
+  }
+
+  const playing = () => !busy() && error().length === 0 && urls().length > 0;
+
   return (
     <Page
       title={chapterTitle()}
       largeTitle={false}
+      headerVisible={false}
+      desktopHeader={false}
+      statusBar={{ foreground: "light" }}
       testID="media-player-page"
-      desktopBack={{ label: props.backLabel ?? "返回媒体详情", testID: "media-player-back", onPress: back }}
       onBackPress={back}
-      style={{ flex: 1, paddingLeft: 0, paddingRight: 0, paddingBottom: 0 }}
+      style={{
+        flex: 1,
+        backgroundColor: "#000000",
+        paddingLeft: 0,
+        paddingRight: 0,
+        paddingBottom: 0,
+      }}
     >
       <View
         class="flex-1"
@@ -126,22 +145,76 @@ export function MediaPlayerPage(props: {
           paddingBottom: "env(safe-area-inset-bottom)",
         }}
       >
+        <View
+          class="flex-row items-center gap-3"
+          style={{
+            paddingTop: "calc(env(safe-area-inset-top) + 8px)",
+            paddingHorizontal: 12,
+            paddingBottom: 8,
+          }}
+        >
+          <IconButton
+            testID="media-player-back"
+            icon={arrowBackIcon}
+            label={props.backLabel ?? "返回"}
+            color="#ffffff"
+            surface={glassSurface(true, PALETTES.dark)}
+            onPress={back}
+          />
+          <View class="flex-1 items-center gap-0.5">
+            <Text
+              class="text-sm font-medium"
+              style={{ color: "#ffffff", numberOfLines: 1 }}
+            >
+              {chapterTitle()}
+            </Text>
+            <Text
+              class="text-xs"
+              style={{ color: "#9b9ba1", numberOfLines: 1 }}
+            >
+              {props.sourceName || props.book.name}
+            </Text>
+          </View>
+          <View style={{ width: 44, height: 44 }} />
+        </View>
+
         <If when={busy()}>
-          <View class="flex-1 items-center justify-center gap-3">
+          <View class="flex-1 items-center justify-center gap-3 px-6">
             <LoadingBar label="正在解析播放地址" width={160} />
-            <Text class="text-sm" style={{ color: "#ffffff" }}>
+            <Text class="text-sm" style={{ color: "#bdbdbd" }}>
               正在解析播放地址…
             </Text>
           </View>
         </If>
+
         <If when={error().length > 0}>
-          <View class="flex-1 items-center justify-center px-6">
-            <Text testID="media-player-error" class="text-sm" style={{ color: "#ffffff" }}>
+          <View class="flex-1 items-center justify-center gap-3 px-6">
+            <Text class="text-base font-medium" style={{ color: "#ffffff" }}>
+              播放失败
+            </Text>
+            <Text
+              testID="media-player-error"
+              class="text-center text-sm"
+              style={{ color: "#bdbdbd" }}
+            >
               {error()}
             </Text>
+            <View
+              testID="media-player-retry"
+              role="button"
+              accessibilityLabel="重试"
+              onPress={retry}
+              class="mt-1 rounded-full px-4 py-2 active:opacity-75"
+              style={{ backgroundColor: "#ffffff" }}
+            >
+              <Text class="text-sm font-medium" style={{ color: "#000000" }}>
+                重试
+              </Text>
+            </View>
           </View>
         </If>
-        <If when={!busy() && error().length === 0 && urls().length > 0}>
+
+        <If when={playing()}>
           <View class="flex-1">
             <Video
               testID="media-video"
@@ -160,48 +233,92 @@ export function MediaPlayerPage(props: {
               onError={(event) => error.set(event.message || "媒体加载失败")}
             />
           </View>
+
           <If when={urls().length > 1}>
             <View
-              class="flex-row flex-wrap items-center gap-2 px-4 py-2"
-              style={{ backgroundColor: "#101014" }}
+              class="flex-row flex-wrap items-center gap-2"
+              style={{
+                paddingHorizontal: 16,
+                paddingVertical: 10,
+                borderTopWidth: 1,
+                borderColor: "rgba(255, 255, 255, 0.08)",
+              }}
             >
+              <Text class="text-xs" style={{ color: "#8e8e93" }}>
+                线路
+              </Text>
               <Each of={urls()} key={(url, index) => `${index}:${url}`}>
                 {(_, index) => (
-                  <TextButton
+                  <View
                     testID={`media-url-${index()}`}
-                    label={`线路 ${index() + 1}`}
-                    color={index() === urlIndex() ? token("primary") : "#ffffff"}
+                    role="button"
+                    accessibilityLabel={`线路 ${index() + 1}`}
                     onPress={() => urlIndex.set(index())}
-                  />
+                    class="rounded-full px-3 py-1.5 active:opacity-75"
+                    style={{
+                      backgroundColor:
+                        index() === urlIndex() ? "#ffffff" : "rgba(255, 255, 255, 0.12)",
+                    }}
+                  >
+                    <Text
+                      class="text-xs font-medium"
+                      style={{ color: index() === urlIndex() ? "#000000" : "#ffffff" }}
+                    >
+                      {`线路 ${index() + 1}`}
+                    </Text>
+                  </View>
                 )}
               </Each>
             </View>
           </If>
+
           <If when={props.chapters.length > 1}>
             <View
-              class="flex-row items-center justify-between px-4 py-3"
-              style={{ backgroundColor: "#101014", paddingBottom: 12 }}
+              class="flex-row items-center gap-3"
+              style={{
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                borderTopWidth: 1,
+                borderColor: "rgba(255, 255, 255, 0.08)",
+              }}
             >
-              <TextButton
+              <IconButton
                 testID="media-prev"
+                icon={arrowBackIcon}
                 label="上一集"
                 color="#ffffff"
                 disabled={current() <= 0}
+                surface={glassSurface(true, PALETTES.dark)}
                 onPress={() => move(-1)}
               />
-              <Text testID="media-episode-label" class="text-xs" style={{ color: "#bdbdbd" }}>
-                {current() + 1} / {props.chapters.length}
-              </Text>
-              <TextButton
+              <View class="flex-1 items-center gap-0.5">
+                <Text
+                  class="text-sm font-medium"
+                  style={{ color: "#ffffff", numberOfLines: 1 }}
+                >
+                  {chapterTitle()}
+                </Text>
+                <Text
+                  testID="media-episode-label"
+                  class="text-xs"
+                  style={{ color: "#8e8e93" }}
+                >
+                  {current() + 1} / {props.chapters.length}
+                </Text>
+              </View>
+              <IconButton
                 testID="media-next"
+                icon={arrowForwardIcon}
                 label="下一集"
                 color="#ffffff"
                 disabled={current() >= props.chapters.length - 1}
+                surface={glassSurface(true, PALETTES.dark)}
                 onPress={() => move(1)}
               />
             </View>
           </If>
         </If>
+
         <If
           when={
             !busy() &&
@@ -211,12 +328,11 @@ export function MediaPlayerPage(props: {
           }
         >
           <View class="flex-1 items-center justify-center px-6">
-            <Text class="text-sm" style={{ color: "#ffffff" }}>
+            <Text class="text-sm" style={{ color: "#bdbdbd" }}>
               没有可播放的地址
             </Text>
           </View>
         </If>
-        <View style={{ height: 1, backgroundColor: token("background") }} />
       </View>
     </Page>
   );

@@ -116,7 +116,6 @@ export function Page(props: {
         backgroundColor: token("background"),
         paddingLeft: "env(safe-area-inset-left)",
         paddingRight: "env(safe-area-inset-right)",
-        paddingBottom: "env(safe-area-inset-bottom)",
         ...props.style,
       }}
     >

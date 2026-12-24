@@ -195,7 +195,7 @@ export function SourceWebView(props: {
             style={{ flex: 1 }}
           />
           <If when={props.page()?.harvest ?? false}>
-            <View class="flex-row items-center justify-between gap-3 border-t border-border px-4 py-2.5">
+            <View class="flex-row items-center justify-between gap-3 border-t border-border px-4 py-2.5" style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 10px)" }}>
               <Text class="flex-1 text-xs text-muted-foreground">
                 {finishing()
                   ? "正在读取网页状态…"

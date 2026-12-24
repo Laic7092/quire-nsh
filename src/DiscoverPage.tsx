@@ -4,6 +4,7 @@ import {
   effect,
   Image,
   List,
+  safeArea,
   Scroll,
   signal,
   Text,
@@ -306,7 +307,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
           refreshing={refreshing()}
           onRefresh={() => void refreshExplore()}
           contentStyle={{
-            paddingBottom: TAB_PAGE_BOTTOM,
+            paddingBottom: TAB_PAGE_BOTTOM + safeArea().bottom,
           }}
           onLoadMore={loadMoreExplore}
           separator={<View class="mx-4 h-px bg-border" />}

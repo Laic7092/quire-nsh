@@ -92,3 +92,55 @@ test("opens a video source in the media tab and plays an episode", async () => {
   const stored = JSON.parse(app.storage()["quire.media"] ?? "[]") as { title?: string }[];
   expect(stored[0]?.title).toBe("测试视频");
 });
+
+test("manages and deletes media entries from the media list", async () => {
+  const entries = [
+    {
+      id: "s1|u1",
+      title: "音频一",
+      author: "",
+      sourceId: "s1",
+      sourceName: "源",
+      sourceType: 1,
+      bookUrl: "u1",
+      chapters: [],
+      addedAt: 1,
+      openedAt: 2,
+    },
+    {
+      id: "s1|u2",
+      title: "视频二",
+      author: "",
+      sourceId: "s1",
+      sourceName: "源",
+      sourceType: 4,
+      bookUrl: "u2",
+      chapters: [],
+      addedAt: 1,
+      openedAt: 1,
+    },
+  ];
+  const app = await open("../App.tsx", {
+    platform: "linux",
+    storage: { "quire.media": JSON.stringify(entries) },
+  });
+  await app.waitFor("id:library");
+  await app.press("id:tab-media");
+  await app.waitFor("id:media-page");
+  await app.waitFor("text:音频一");
+  app.onDialog((dialog) => (dialog.buttons.includes("删除") ? "删除" : null));
+  await app.rightClick("id:media-item-s1|u1");
+  await app.press("text:删除");
+  await app.waitUntil(() => {
+    const stored = JSON.parse(app.storage()["quire.media"] ?? "[]") as { id: string }[];
+    return stored.length === 1 && stored[0].id === "s1|u2";
+  });
+  await app.press("id:media-actions");
+  await app.press("id:media-select");
+  await app.waitFor("id:media-select-s1|u2");
+  await app.press("id:media-item-s1|u2");
+  await app.press("id:media-selection-menu");
+  await app.press("id:media-batch-delete");
+  await app.waitFor("id:media-empty");
+  expect(JSON.parse(app.storage()["quire.media"] ?? "[]")).toEqual([]);
+});

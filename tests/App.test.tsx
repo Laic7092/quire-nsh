@@ -827,3 +827,41 @@ test("swipes through many one-page chapters without looping", async () => {
   await app.press("id:reader-surface", { position: { x: 195, y: 400 } });
   expect(screen(app)).toContain("第 10 章");
 });
+
+test("pages fill the screen behind the bottom safe area", async () => {
+  const app = await open("../App.tsx", {
+    storage: seedBook({ title: "安全区之书", chapters: 2, chapter: 0, mode: "scroll" }),
+    platform: "ios",
+    width: 390,
+    height: 844,
+    safeArea: { top: 47, bottom: 34, left: 0, right: 0 },
+  });
+  await app.waitFor("id:library");
+  expect(app.layout("id:library")?.height).toBe(844);
+  expect(app.layout("id:library-grid")?.height).toBe(844);
+});
+
+test("landscape safe areas keep pages and sheets inside the screen", async () => {
+  const app = await open("../App.tsx", {
+    storage: seedBook({ title: "横屏之书", chapters: 2, chapter: 0, mode: "scroll" }),
+    platform: "ios",
+    width: 844,
+    height: 390,
+    safeArea: { top: 0, bottom: 21, left: 47, right: 47 },
+  });
+  await app.waitFor("id:library");
+  const library = app.layout("id:library");
+  expect(library?.x).toBe(47);
+  expect((library?.x ?? 0) + (library?.width ?? 0)).toBe(844 - 47);
+  await app.press("text:横屏之书");
+  await app.waitFor("id:reader");
+  await app.press("id:reader-settings");
+  await app.waitFor("id:settings-sheet");
+  await app.wait(350);
+  const sheet = app.layout("id:settings-sheet");
+  const close = app.layout("id:settings-close");
+  expect(sheet?.x).toBeGreaterThanOrEqual(47);
+  expect((sheet?.x ?? 0) + (sheet?.width ?? 0)).toBeLessThanOrEqual(844 - 47);
+  expect(close?.x).toBeGreaterThanOrEqual(47);
+  expect((close?.x ?? 0) + (close?.width ?? 0)).toBeLessThanOrEqual(844 - 47);
+});

@@ -119,7 +119,6 @@ export function Sheet(props: {
           flexShrink: 1,
           paddingLeft: "env(safe-area-inset-left)",
           paddingRight: "env(safe-area-inset-right)",
-          paddingBottom: "env(safe-area-inset-bottom)",
         }}
       >
         {props.children}

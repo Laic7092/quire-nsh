@@ -124,7 +124,7 @@ export function BookEditSheet(props: {
       height="tall"
       detents={["medium"]}
     >
-      <Scroll class="flex-1" keyboardDismissMode="interactive">
+      <Scroll class="flex-1" keyboardDismissMode="interactive" contentStyle={{ paddingBottom: "env(safe-area-inset-bottom)" }}>
       <View testID="book-edit-sheet" class="gap-4 p-4" onPress={() => {}}>
         <View class="flex-row gap-4">
           <BookCover

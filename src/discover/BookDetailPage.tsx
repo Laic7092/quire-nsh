@@ -3,6 +3,7 @@ import {
   effect,
   Image,
   List,
+  safeArea,
   signal,
   Text,
   token,
@@ -461,7 +462,7 @@ export function BookDetailPage(props: {
             testID="book-detail-chapters"
             each={detail()?.chapters ?? []}
             keyExtractor={(chapter, index) => `${chapter.url}:${index}`}
-            contentStyle={{ paddingBottom: 104 }}
+            contentStyle={{ paddingBottom: 104 + safeArea().bottom }}
             separator={<View class="mx-4 h-px bg-border" />}
             empty={
               <Text testID="book-detail-no-chapters" class="p-4 text-sm text-muted-foreground">
@@ -512,7 +513,7 @@ export function BookDetailPage(props: {
           style={{
             position: "absolute",
             right: 16,
-            bottom: 16,
+            bottom: safeArea().bottom + 16,
             gap: 12,
           }}
         >

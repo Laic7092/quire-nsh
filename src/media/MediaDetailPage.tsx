@@ -2,11 +2,14 @@ import {
   effect,
   Image,
   List,
+  safeArea,
   signal,
   Text,
   token,
   View,
+  type HeaderItem,
 } from "nsh";
+import bookmarkIcon from "../icons/bookmark.svg";
 import { fetchSourceDetail } from "../legado/search";
 import type {
   EngineBook,
@@ -20,8 +23,8 @@ import { htmlSummary } from "../text";
 import { BookCover } from "../ui/BookCover";
 import { EmptyState } from "../ui/EmptyState";
 import { LoadingBar } from "../ui/Loading";
+import { IconButton } from "../ui/IconButton";
 import { Page } from "../ui/Page";
-import { TextButton } from "../ui/TextButton";
 import { showToast } from "../ui/toast";
 
 export interface MediaPlayRequest {
@@ -129,21 +132,35 @@ export function MediaDetailPage(props: {
       .filter(Boolean)
       .join(" · ");
 
+  const iosHeaderItems = (): HeaderItem[] => [
+    {
+      key: "media-detail-favorite",
+      symbol: saved() ? "bookmark.fill" : "bookmark",
+      label: saved() ? "取消收藏" : "收藏",
+      disabled: detail() === null,
+      onPress: () => void toggleSaved(),
+    },
+  ];
+
+  const headerActions = (
+    <IconButton
+      testID="media-detail-favorite"
+      icon={bookmarkIcon}
+      label={saved() ? "取消收藏" : "收藏"}
+      color={saved() ? token("muted-foreground") : token("primary")}
+      disabled={detail() === null}
+      onPress={() => void toggleSaved()}
+    />
+  );
+
   return (
     <Page
       title={detail()?.book.name || props.hit.name || "媒体详情"}
       largeTitle={false}
       testID="media-detail-page"
       desktopBack={{ label: props.backLabel ?? "返回媒体", testID: "media-detail-back", onPress: props.onBack }}
-      actions={
-        <TextButton
-          testID="media-detail-favorite"
-          label={saved() ? "已收藏" : "收藏"}
-          color={saved() ? token("muted-foreground") : token("primary")}
-          disabled={detail() === null}
-          onPress={() => void toggleSaved()}
-        />
-      }
+      iosHeaderItems={iosHeaderItems()}
+      actions={headerActions}
       style={{ flex: 1 }}
     >
       <View class="flex-1 bg-background" testID="media-detail">
@@ -224,7 +241,7 @@ export function MediaDetailPage(props: {
             testID="media-episode-list"
             each={detail()?.chapters ?? []}
             keyExtractor={(chapter, index) => `${chapter.url}:${index}`}
-            contentStyle={{ paddingBottom: 32 }}
+            contentStyle={{ paddingBottom: 32 + safeArea().bottom }}
             separator={<View class="mx-4 h-px bg-border" />}
             empty={
               <EmptyState

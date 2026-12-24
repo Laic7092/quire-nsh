@@ -4,6 +4,7 @@ import {
   createAnimatedValue,
   effect,
   Image,
+  safeArea,
   Scroll,
   signal,
   Text,
@@ -21,7 +22,6 @@ import syncIcon from "./icons/sync.svg";
 import { ReaderSettingsPanel } from "./reader/ReaderSettings";
 import { patchSettings } from "./settings";
 import { emptyStats, formatCompact, loadStats, summarize } from "./stats";
-import { greetingForNow } from "./statsModel";
 import { PALETTES, resolveReaderTheme } from "./theme";
 import type { BookMeta, ReaderSettings } from "./types";
 import { Card } from "./ui/Card";
@@ -63,7 +63,6 @@ export function MyPage(props: MyPageProps) {
     PALETTES[resolveReaderTheme(props.settings().theme, colorScheme())],
   );
   const summary = computed(() => summarize(stats()));
-  const greeting = computed(() => greetingForNow());
 
   effect(() => {
     let active = true;
@@ -214,7 +213,7 @@ export function MyPage(props: MyPageProps) {
           keyboardDismissMode="interactive"
           testID="my-scroll"
           scrollValue={scroll}
-          scrollbarInset={{ top: headerHeight(), bottom: TAB_BAR_INSET }}
+          scrollbarInset={{ top: headerHeight(), bottom: TAB_BAR_INSET + safeArea().bottom }}
         >
           <View
             class="w-full self-center gap-5"
@@ -223,37 +222,11 @@ export function MyPage(props: MyPageProps) {
               paddingTop: headerHeight() + 4,
               paddingLeft: 16,
               paddingRight: 16,
-              paddingBottom: TAB_PAGE_BOTTOM,
+              paddingBottom: TAB_PAGE_BOTTOM + safeArea().bottom,
             }}
           >
-            <Card
-              testID="my-report"
-              role="button"
-              accessibilityLabel="查看阅读统计"
-              onPress={props.onOpenStats}
-              class="gap-4 p-5"
-            >
-              <View class="flex-row items-center gap-3">
-                <View class="flex-1 gap-1">
-                  <Text class="text-sm text-muted-foreground">{greeting()}</Text>
-                  <Text class="text-xl font-semibold text-foreground">阅读概览</Text>
-                </View>
-                <View
-                  class="items-center justify-center rounded-full"
-                  style={{
-                    width: 44,
-                    height: 44,
-                    backgroundColor: token("muted"),
-                  }}
-                >
-                  <Image
-                    src={statsIcon}
-                    accessibilityElementsHidden
-                    style={{ width: 22, height: 22, tintColor: token("primary") }}
-                    fadeDuration={0}
-                  />
-                </View>
-              </View>
+            <Card testID="my-report" class="gap-3 p-4">
+              <Text class="text-sm font-semibold text-foreground">阅读概览</Text>
               <View class="flex-row items-center">
                 <View class="flex-1 gap-1">
                   <Text class="text-xs text-muted-foreground">今日阅读</Text>
@@ -274,22 +247,6 @@ export function MyPage(props: MyPageProps) {
                   <Text class="text-lg font-semibold text-foreground">
                     {durationLabel(summary().totalSeconds)}
                   </Text>
-                </View>
-              </View>
-              <View class="flex-row items-center justify-between border-t border-border pt-3">
-                <Text class="text-xs text-muted-foreground">
-                  {`书架 ${props.books().length} 本 · 今日目标 ${summary().goalPercent}%`}
-                </Text>
-                <View class="flex-row items-center gap-1">
-                  <Text class="text-xs font-medium" style={{ color: token("primary") }}>
-                    阅读统计
-                  </Text>
-                  <Image
-                    src={arrowIcon}
-                    accessibilityElementsHidden
-                    style={{ width: 14, height: 14, tintColor: token("primary") }}
-                    fadeDuration={0}
-                  />
                 </View>
               </View>
             </Card>

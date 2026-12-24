@@ -85,7 +85,7 @@ export function SyncPage(props: SyncPageProps) {
         <Scroll class="flex-1" keyboardDismissMode="interactive">
           <View
             class="gap-3 px-5 py-4"
-            style={{ width: "100%", maxWidth: 720, alignSelf: "center", paddingBottom: 32 }}
+            style={{ width: "100%", maxWidth: 720, alignSelf: "center", paddingBottom: "calc(env(safe-area-inset-bottom) + 32px)" }}
           >
             <If when={!props.supported}>
               <Card style={{ padding: 16 }}>

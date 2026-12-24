@@ -77,7 +77,7 @@ export function ChapterPreviewPage(props: {
               maxWidth: 720,
               alignSelf: "center",
               paddingHorizontal: 20,
-              paddingBottom: 40,
+              paddingBottom: "calc(env(safe-area-inset-bottom) + 40px)",
               paddingTop: 16,
               gap: 12,
             }}

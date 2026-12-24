@@ -3,6 +3,7 @@ import {
   effect,
   Image,
   List,
+  safeArea,
   Scroll,
   signal,
   Text,
@@ -235,7 +236,7 @@ export function RssPage(props: RssPageProps) {
           keyExtractor={(article, index) => `${article.link}:${index}`}
           refreshing={refreshing()}
           onRefresh={() => void refreshRss()}
-          contentStyle={{ paddingBottom: 32 }}
+          contentStyle={{ paddingBottom: 32 + safeArea().bottom }}
           onLoadMore={loadMoreRss}
           separator={<View class="mx-4 h-px bg-border" />}
           header={

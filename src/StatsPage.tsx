@@ -2,6 +2,7 @@ import {
   computed,
   createAnimatedValue,
   effect,
+  safeArea,
   Scroll,
   signal,
   token,
@@ -204,7 +205,7 @@ export function StatsPage(props: StatsPageProps) {
           scrollValue={scroll}
           scrollbarInset={{
             top: headerHeight(),
-            bottom: TAB_BAR_INSET,
+            bottom: TAB_BAR_INSET + safeArea().bottom,
           }}
         >
           <View
@@ -214,7 +215,7 @@ export function StatsPage(props: StatsPageProps) {
               paddingTop: headerHeight() + STATS.headerGap,
               paddingLeft: 16,
               paddingRight: 16,
-              paddingBottom: TAB_PAGE_BOTTOM,
+              paddingBottom: TAB_PAGE_BOTTOM + safeArea().bottom,
             }}
           >
             <ReportCard

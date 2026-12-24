@@ -9,7 +9,7 @@ export function ListNote(props: {
   loadingLabel: string;
 }) {
   return (
-    <If when={(props.hasItems() || props.busy()) && props.note().length > 0}>
+    <If when={props.hasItems() && props.note().length > 0}>
       <View class="gap-1.5 px-4 pb-1">
         <Text
           testID={props.testID}

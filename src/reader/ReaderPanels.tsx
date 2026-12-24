@@ -3,6 +3,7 @@ import {
   Image,
   Keyboard,
   List,
+  safeArea,
   Scroll,
   signal,
   Text,
@@ -76,6 +77,7 @@ export function TocSheet(props: {
           )}
           class="flex-1"
           testID="toc-list"
+          contentStyle={{ paddingBottom: safeArea().bottom }}
         >
           {(item, index) => (
             <View
@@ -186,7 +188,7 @@ export function AnnotationsSheet(props: {
               </Tab>
             </Tabs>
           </View>
-          <Scroll class="flex-1" keyboardDismissMode="interactive">
+          <Scroll class="flex-1" keyboardDismissMode="interactive" contentStyle={{ paddingBottom: safeArea().bottom }}>
             <View class="gap-3 p-4">
               <If when={tab() === "bookmarks"}>
                 <View class="flex-row items-center justify-between gap-2">
@@ -412,7 +414,7 @@ export function SearchSheet(props: {
             </View>
           </View>
           <Scroll class="flex-1" keyboardDismissMode="interactive">
-            <View testID="search-results" class="px-4 pb-6">
+            <View testID="search-results" class="px-4 pb-6" style={{ paddingBottom: safeArea().bottom + 24 }}>
               <Each
                 of={props.results()}
                 key={(hit, index) => `${hit.chapter}:${hit.offset}:${index}`}

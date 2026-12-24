@@ -6,6 +6,7 @@ import {
   Keyboard,
   keymap,
   List,
+  safeArea,
   Scroll,
   signal,
   Text,
@@ -653,7 +654,7 @@ export function SearchPage(props: SearchPageProps) {
               keyExtractor={(hit, index) => `${hit.sourceId}:${hit.bookUrl}:${index}`}
               refreshing={refreshing()}
               onRefresh={() => void refreshSearch()}
-              contentStyle={{ paddingBottom: 32 }}
+              contentStyle={{ paddingBottom: 32 + safeArea().bottom }}
               separator={<View class="mx-4 h-px bg-border" />}
               header={
                 <ListNote
@@ -718,7 +719,7 @@ export function SearchPage(props: SearchPageProps) {
             keyExtractor={(hit, index) => `${hit.source.id}:${hit.article.link || hit.article.title}:${index}`}
             refreshing={refreshing()}
             onRefresh={() => void refreshSearch()}
-            contentStyle={{ paddingBottom: 32 }}
+            contentStyle={{ paddingBottom: 32 + safeArea().bottom }}
             separator={<View class="mx-4 h-px bg-border" />}
             header={
               <ListNote

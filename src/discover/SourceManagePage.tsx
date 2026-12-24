@@ -2,6 +2,7 @@ import {
   computed,
   effect,
   Image,
+  safeArea,
   Scroll,
   signal,
   Text,
@@ -193,6 +194,7 @@ function GroupNameSheet(props: {
       <View
         testID={`${props.prefix}-group-sheet`}
         class="gap-3 p-4"
+        style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 16px)" }}
       >
         <Input
           testID={`${props.prefix}-group-input`}
@@ -588,7 +590,7 @@ function SourcePanel(input: { manager: SourceManager }) {
           else={<Text class="p-4 text-sm text-muted-foreground">{props.empty}</Text>}
         >
           <Scroll class="flex-1" keyboardDismissMode="interactive">
-            <View class="gap-3" style={{ paddingBottom: selecting() ? 80 : 16 }}>
+            <View class="gap-3" style={{ paddingBottom: selecting() ? "calc(env(safe-area-inset-bottom) + 80px)" : "calc(env(safe-area-inset-bottom) + 16px)" }}>
               <Each of={groups()} key={(group) => group.name}>
                 {(group, groupIndex) => (
                   <View class="gap-1">
@@ -722,7 +724,7 @@ function SourcePanel(input: { manager: SourceManager }) {
           <View
             testID={`${props.prefix}-batch-bar`}
             class="absolute bottom-0 left-0 right-0 z-20 flex-row items-center gap-2 border-t border-border bg-card px-4"
-            style={{ bottom: -16, left: -16, right: -16, height: 56 }}
+            style={{ bottom: safeArea().bottom - 16, left: -16, right: -16, height: 56 }}
           >
             <Text class="flex-1 text-xs text-muted-foreground">
               {`已选 ${selectedCount()}`}
@@ -800,7 +802,7 @@ function SourcePanel(input: { manager: SourceManager }) {
             />
           </View>
           <Scroll class="flex-1" keyboardDismissMode="interactive">
-            <View class="gap-2 pb-4">
+            <View class="gap-2 pb-4" style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 16px)" }}>
               <If
                 when={groups().length > 0}
                 else={
@@ -870,7 +872,7 @@ function SourcePanel(input: { manager: SourceManager }) {
         height="tall"
       >
         <Scroll class="flex-1" keyboardDismissMode="interactive">
-          <View testID={`${props.prefix}-detail-sheet`} class="gap-3 p-4">
+          <View testID={`${props.prefix}-detail-sheet`} class="gap-3 p-4" style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 16px)" }}>
             <View class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-card p-3">
               <View class="flex-1 gap-1">
                 <Text class="text-sm font-medium text-foreground">{detailSource()?.name}</Text>

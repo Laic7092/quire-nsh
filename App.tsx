@@ -191,6 +191,7 @@ function App() {
   const myNav = createNavStack<Route>([{ name: "my" }]);
   const activeTab = signal(0);
   const shelfSelecting = signal(false);
+  const mediaSelecting = signal(false);
   const mountedTabs = signal({ library: true, discover: false, media: false, my: false });
   const activeNav = () =>
     activeTab() === 1
@@ -220,6 +221,7 @@ function App() {
     const routes = activeNav().routes();
     const top = routes[routes.length - 1];
     if (activeTab() === 0 && top?.name === "library" && shelfSelecting()) return false;
+    if (activeTab() === 2 && top?.name === "media" && mediaSelecting()) return false;
     return (
       top?.name === "library" ||
       top?.name === "discover" ||
@@ -857,6 +859,7 @@ function App() {
                           mediaNav.push({ name: "media-detail", hit: hitOfMediaEntry(entry) })
                         }
                         onOpenDiscover={() => selectTab(1)}
+                        onSelectingChange={(value) => mediaSelecting.set(value)}
                       />
                     );
                   }

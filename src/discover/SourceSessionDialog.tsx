@@ -244,7 +244,7 @@ export function SourceSessionDialog(props: {
     >
       <View testID="source-session-sheet" class="flex-1" style={{ paddingBottom: KEYBOARD_INSET }}>
         <Scroll class="flex-1" keyboardDismissMode="interactive">
-          <View class="gap-4 p-4">
+          <View class="gap-4 p-4" style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 16px)" }}>
             <If when={!showVariable() && !showCookie()}>
               <Text class="text-sm text-muted-foreground">
                 这个书源不需要设置变量或 Cookie。
