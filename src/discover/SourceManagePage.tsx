@@ -49,7 +49,7 @@ import {
   sourceTypeOf,
 } from "../legado/sources";
 import type { BookSourceEntry, RssSourceEntry, SourceEntry } from "../legado/types";
-import { messageOf, SOFT_CONTROL_SURFACE } from "../theme";
+import { messageOf } from "../theme";
 import { CheckMark } from "../ui/CheckMark";
 import { IconButton } from "../ui/IconButton";
 import { Page } from "../ui/Page";
@@ -149,7 +149,7 @@ function ChipButton(props: {
       onPress={props.onPress}
       hitSlop={touchHitSlop(28, 4)}
       class="h-7 items-center justify-center rounded-lg px-2 active:opacity-70 disabled:opacity-40"
-      style={{ backgroundColor: SOFT_CONTROL_SURFACE }}
+      style={{ backgroundColor: token("muted") }}
     >
       <Text
         class="text-xs font-medium"
@@ -188,6 +188,7 @@ function GroupNameSheet(props: {
       confirmTestID={`${props.prefix}-group-save`}
       detents={["medium"]}
     >
+      <Scroll class="flex-1" keyboardDismissMode="interactive">
       <View
         testID={`${props.prefix}-group-sheet`}
         class="gap-3 p-4"
@@ -211,6 +212,7 @@ function GroupNameSheet(props: {
           </Each>
         </View>
       </View>
+      </Scroll>
     </Sheet>
   );
 }
@@ -730,7 +732,7 @@ function SourcePanel(input: { manager: SourceManager }) {
               label="分组"
               size={32}
               iconSize={16}
-              surface={{ backgroundColor: SOFT_CONTROL_SURFACE }}
+              surface={{ backgroundColor: token("muted") }}
               onPress={() =>
                 openAssignGroup(selectedItems().map((source) => source.id))
               }
@@ -741,7 +743,7 @@ function SourcePanel(input: { manager: SourceManager }) {
               label="启用"
               size={32}
               iconSize={16}
-              surface={{ backgroundColor: SOFT_CONTROL_SURFACE }}
+              surface={{ backgroundColor: token("muted") }}
               onPress={() => void setSelectedEnabled(true)}
             />
             <IconButton
@@ -750,7 +752,7 @@ function SourcePanel(input: { manager: SourceManager }) {
               label="禁用"
               size={32}
               iconSize={16}
-              surface={{ backgroundColor: SOFT_CONTROL_SURFACE }}
+              surface={{ backgroundColor: token("muted") }}
               onPress={() => void setSelectedEnabled(false)}
             />
             <IconButton
@@ -760,7 +762,7 @@ function SourcePanel(input: { manager: SourceManager }) {
               color={token("destructive")}
               size={32}
               iconSize={16}
-              surface={{ backgroundColor: SOFT_CONTROL_SURFACE }}
+              surface={{ backgroundColor: token("muted") }}
               onPress={() => void removeSelected()}
             />
           </View>
@@ -791,7 +793,7 @@ function SourcePanel(input: { manager: SourceManager }) {
               label="新建分组"
               size={36}
               iconSize={18}
-              surface={{ backgroundColor: SOFT_CONTROL_SURFACE }}
+              surface={{ backgroundColor: token("muted") }}
               disabled={newGroup().trim().length === 0}
               onPress={() => void createGroup(newGroup())}
             />

@@ -1,4 +1,4 @@
-import { effect, Picker, signal, token, untracked, View, type Accessor } from "nsh";
+import { effect, Picker, Scroll, signal, token, untracked, View, type Accessor } from "nsh";
 import { loadCover, type BookMetadataEdit } from "./store";
 import { messageOf } from "./theme";
 import { toBase64 } from "./text";
@@ -123,6 +123,7 @@ export function BookEditSheet(props: {
       confirmDisabled={busy()}
       detents={["medium"]}
     >
+      <Scroll class="flex-1" keyboardDismissMode="interactive">
       <View testID="book-edit-sheet" class="gap-4 p-4" onPress={() => {}}>
         <View class="flex-row gap-4">
           <BookCover
@@ -178,6 +179,7 @@ export function BookEditSheet(props: {
           onChange={author.set}
         />
       </View>
+      </Scroll>
     </Sheet>
   );
 }

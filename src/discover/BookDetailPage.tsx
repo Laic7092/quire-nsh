@@ -3,7 +3,6 @@ import {
   effect,
   Image,
   List,
-  safeAreaInsets,
   signal,
   Text,
   token,
@@ -68,7 +67,6 @@ export function BookDetailPage(props: {
   const introExpanded = signal(false);
   const introOverflow = signal(false);
   const failedCover = signal<string | null>(null);
-  const insets = safeAreaInsets();
   const web = signal<WebPage | null>(null);
 
   const coverSrc = () => {
@@ -463,7 +461,7 @@ export function BookDetailPage(props: {
             testID="book-detail-chapters"
             each={detail()?.chapters ?? []}
             keyExtractor={(chapter, index) => `${chapter.url}:${index}`}
-            contentStyle={{ paddingBottom: insets().bottom + 104 }}
+            contentStyle={{ paddingBottom: 104 }}
             separator={<View class="mx-4 h-px bg-border" />}
             empty={
               <Text testID="book-detail-no-chapters" class="p-4 text-sm text-muted-foreground">
@@ -514,7 +512,7 @@ export function BookDetailPage(props: {
           style={{
             position: "absolute",
             right: 16,
-            bottom: insets().bottom + 16,
+            bottom: 16,
             gap: 12,
           }}
         >

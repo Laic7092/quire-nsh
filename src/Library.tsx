@@ -1,4 +1,4 @@
-import { computed, createAnimatedValue, effect, Image, List, platform, safeArea, signal, Text, token, untracked, View, windowSize, type Accessor, type ViewRef } from "nsh";
+import { computed, createAnimatedValue, effect, Image, List, platform, signal, Text, token, untracked, View, windowSize, type Accessor, type ViewRef } from "nsh";
 import { ContextMenu, Menu, MenuButton, MenuItem, MenuSeparator, type MenuButtonItem } from "nsh/base";
 import { Icon as TabBarIcon, TabBar, type TabBarItem } from "nsh/mobile";
 import checkIcon from "./icons/check.svg";
@@ -17,8 +17,8 @@ import { EmptyState } from "./ui/EmptyState";
 import { IconButton } from "./ui/IconButton";
 import { LargeTitleHeader, largeTitleHeaderHeight } from "./ui/LargeTitleHeader";
 import { Page } from "./ui/Page";
-import { glassSurface, isIOS, isMobile, screenEdge, tabBarClearance } from "./ui/surface";
-import { ICON_SIZE, touchRowClass, touchTargetSize } from "./ui/tokens";
+import { glassSurface, isIOS, isMobile } from "./ui/surface";
+import { ICON_SIZE, TAB_BAR_INSET, TAB_PAGE_BOTTOM, touchRowClass, touchTargetSize } from "./ui/tokens";
 
 const GRID_TILE_PAD_X = 12;
 const GRID_TILE_PAD_Y = 10;
@@ -523,8 +523,8 @@ function BookRow(props: BookCellProps) {
           style={{
             gap: 14,
             paddingVertical: 15,
-            paddingLeft: screenEdge(20, "left"),
-            paddingRight: screenEdge(20, "right"),
+            paddingLeft: 20,
+            paddingRight: 20,
             backgroundColor:
               props.selecting() && props.selected() ? token("card") : "transparent",
           }}
@@ -579,7 +579,6 @@ export function Library(props: LibraryProps) {
   const selectedIds = signal<Set<string>>(new Set());
   const scroll = createAnimatedValue(0);
   const headerHeight = signal(largeTitleHeaderHeight());
-  const tabBarInset = computed(() => tabBarClearance());
   let displayButton: ViewRef | undefined;
   let wasSelecting = false;
 
@@ -637,16 +636,12 @@ export function Library(props: LibraryProps) {
     return 1;
   });
 
-  const gridPadLeft = computed(() =>
-    Math.max(0, Math.max(20, safeArea().left) - GRID_TILE_PAD_X),
-  );
-  const gridPadRight = computed(() =>
-    Math.max(0, Math.max(20, safeArea().right) - GRID_TILE_PAD_X),
-  );
+  const contentWidth = signal(windowSize().width);
+  const gridPad = Math.max(0, 20 - GRID_TILE_PAD_X);
   const tileCoverWidth = computed(() => {
     const cell = Math.max(
       60,
-      (windowSize().width - gridPadLeft() - gridPadRight()) / columns(),
+      (contentWidth() - gridPad * 2) / columns(),
     );
     return Math.max(40, Math.floor(cell - GRID_TILE_PAD_X * 2));
   });
@@ -799,6 +794,11 @@ export function Library(props: LibraryProps) {
       <View
         class="flex-1"
         testID="library"
+        onLayout={(event) => {
+          if (Math.abs(contentWidth() - event.bounds.size.width) > 0.5) {
+            contentWidth.set(event.bounds.size.width);
+          }
+        }}
         onFileDrop={(event) => {
           const items = [
             ...event.files
@@ -829,20 +829,20 @@ export function Library(props: LibraryProps) {
           }
           scrollValue={scroll}
           scrollbarInset={{
-            top: Math.max(0, headerHeight() - safeArea().top),
-            bottom: isMobile() ? 56 : 0,
+            top: headerHeight(),
+            bottom: TAB_BAR_INSET,
           }}
           contentStyle={
             props.view().layout === "list"
               ? {
                   paddingTop: headerHeight(),
-                  paddingBottom: 40 + tabBarInset(),
+                  paddingBottom: TAB_PAGE_BOTTOM,
                 }
               : {
                   paddingTop: headerHeight(),
-                  paddingLeft: gridPadLeft(),
-                  paddingRight: gridPadRight(),
-                  paddingBottom: 40 + tabBarInset(),
+                  paddingLeft: gridPad,
+                  paddingRight: gridPad,
+                  paddingBottom: TAB_PAGE_BOTTOM,
                 }
           }
           separator={
@@ -851,8 +851,8 @@ export function Library(props: LibraryProps) {
                 testID="shelf-separator"
                 class="h-px bg-border"
                 style={{
-                  marginLeft: screenEdge(20, "left"),
-                  marginRight: screenEdge(20, "right"),
+                  marginLeft: 20,
+                  marginRight: 20,
                 }}
               />
             ) : undefined

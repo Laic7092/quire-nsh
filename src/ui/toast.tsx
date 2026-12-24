@@ -1,4 +1,4 @@
-import { computed, effect, safeArea, signal, Text, token, untracked, View } from "nsh";
+import { computed, effect, signal, Text, token, untracked, View } from "nsh";
 import { Toast, ToastManager, ToastStack, type ToastTransitionStatus } from "nsh/base";
 import { isMobile } from "./surface";
 
@@ -90,7 +90,11 @@ export function ToastHost(props: { modalId?: number }) {
           position: "fixed",
           left: 0,
           right: 0,
-          bottom: safeArea().bottom + (isMobile() && props.modalId === undefined ? 72 : 16),
+          bottom: 0,
+          paddingBottom:
+            isMobile() && props.modalId === undefined
+              ? "calc(env(safe-area-inset-bottom) + 72px)"
+              : "calc(env(safe-area-inset-bottom) + 16px)",
           alignItems: "center",
           pointerEvents: "box-none",
         }}

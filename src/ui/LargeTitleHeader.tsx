@@ -1,11 +1,9 @@
-import { fontScale, safeArea, Text, View, type AnimatedValue, type JSX } from "nsh";
-import { TYPE } from "./tokens";
-import { screenEdge } from "./surface";
+import { fontScale, Text, View, type AnimatedValue, type JSX } from "nsh";
 
 const HIDE_DISTANCE = 44;
 
 export function largeTitleHeaderHeight(): number {
-  return safeArea().top + 16 + 44 * fontScale();
+  return 16 + 44 * fontScale();
 }
 
 export function LargeTitleHeader(props: {
@@ -25,9 +23,9 @@ export function LargeTitleHeader(props: {
       testID={props.testID}
       class="absolute top-0 left-0 right-0 z-20 flex-row items-center pb-2"
       style={{
-        paddingTop: safeArea().top + 8,
-        paddingLeft: screenEdge(16, "left"),
-        paddingRight: screenEdge(16, "right"),
+        paddingTop: "calc(env(safe-area-inset-top) + 8px)",
+        paddingLeft: 16,
+        paddingRight: 16,
         pointerEvents: "box-none",
       }}
       onLayout={(event) => props.onHeightChange?.(event.bounds.size.height)}
@@ -36,7 +34,7 @@ export function LargeTitleHeader(props: {
         <Text
           testID={props.titleTestID}
           allowFontScaling
-          class={`${TYPE.largeTitle} text-foreground`}
+          class="text-[34px] leading-[44px] font-bold text-foreground"
           style={{ opacity }}
         >
           {props.title}

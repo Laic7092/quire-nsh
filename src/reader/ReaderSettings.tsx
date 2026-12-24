@@ -1,7 +1,7 @@
-import { Text, View, type Accessor } from "nsh";
+import { Scroll, Text, View, type Accessor } from "nsh";
 import minusIcon from "../icons/minus.svg";
 import plusIcon from "../icons/plus.svg";
-import { PALETTES, SOFT_CONTROL_SURFACE, THEME_LABELS, type Palette } from "../theme";
+import { PALETTES, THEME_LABELS, type Palette } from "../theme";
 import type { PageAnimation, ReaderMode, ReaderSettings, ReaderTheme } from "../types";
 import { READER_LIMITS, clampSetting } from "../settings";
 import { IconButton } from "../ui/IconButton";
@@ -102,27 +102,27 @@ function SettingCard(props: {
   valueTestID?: string;
   onValuePress?: () => void;
 }) {
-  const p = props.palette;
+  const p = () => props.palette;
   return (
     <View
       class={`flex-1 gap-2 p-2.5 ${RADIUS.panel} border`}
       style={{
-        backgroundColor: p.card,
-        borderColor: p.border,
+        backgroundColor: p().card,
+        borderColor: p().border,
       }}
     >
-      <Text class="text-xs" style={{ color: p.muted }}>
+      <Text class="text-xs" style={{ color: p().muted }}>
         {props.label}
       </Text>
       <View class="flex-row items-center justify-between">
         <IconButton
           icon={minusIcon}
           label={props.decreaseLabel}
-          color={p.foreground}
+          color={p().foreground}
           onPress={props.onDecrease}
           size={30}
           surface={
-            isApple() ? glassSurface(true, p) : { backgroundColor: SOFT_CONTROL_SURFACE }
+            isApple() ? glassSurface(true, p()) : { backgroundColor: p().card }
           }
           testID={`${props.testIDPrefix}-smaller`}
         />
@@ -133,7 +133,7 @@ function SettingCard(props: {
               testID={props.valueTestID}
               class="text-sm font-medium"
               style={{
-                color: p.foreground,
+                color: p().foreground,
                 width: props.valueWidth,
                 textAlign: "center",
               }}
@@ -146,7 +146,7 @@ function SettingCard(props: {
             <TextButton
               label={props.value}
               accessibilityLabel={props.label}
-              color={p.foreground}
+              color={p().foreground}
               onPress={press()}
               testID={props.valueTestID}
             />
@@ -155,11 +155,11 @@ function SettingCard(props: {
         <IconButton
           icon={plusIcon}
           label={props.increaseLabel}
-          color={p.foreground}
+          color={p().foreground}
           onPress={props.onIncrease}
           size={30}
           surface={
-            isApple() ? glassSurface(true, p) : { backgroundColor: SOFT_CONTROL_SURFACE }
+            isApple() ? glassSurface(true, p()) : { backgroundColor: p().card }
           }
           testID={`${props.testIDPrefix}-larger`}
         />
@@ -210,6 +210,7 @@ export function ReaderSettingsPanel(props: {
   }
 
   return (
+    <Scroll class="flex-1" keyboardDismissMode="interactive">
     <View testID="settings-sheet">
       <View class="gap-3.5 p-4">
         <View class="flex-row gap-2.5">
@@ -358,5 +359,6 @@ export function ReaderSettingsPanel(props: {
         </View>
       </View>
     </View>
+    </Scroll>
   );
 }

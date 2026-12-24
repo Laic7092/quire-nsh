@@ -2,7 +2,6 @@ import {
   effect,
   Image,
   List,
-  safeAreaInsets,
   signal,
   Text,
   token,
@@ -38,7 +37,6 @@ export function MediaDetailPage(props: {
   onPlay: (input: MediaPlayRequest) => void;
   backLabel?: string;
 }) {
-  const insets = safeAreaInsets();
   const detail = signal<SourceDetail | null>(null);
   const busy = signal(true);
   const error = signal("");
@@ -226,7 +224,7 @@ export function MediaDetailPage(props: {
             testID="media-episode-list"
             each={detail()?.chapters ?? []}
             keyExtractor={(chapter, index) => `${chapter.url}:${index}`}
-            contentStyle={{ paddingBottom: insets().bottom + 32 }}
+            contentStyle={{ paddingBottom: 32 }}
             separator={<View class="mx-4 h-px bg-border" />}
             empty={
               <EmptyState

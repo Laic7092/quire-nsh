@@ -1,8 +1,7 @@
 import { computed, effect, Image, mount, platform, resource, signal, Text, token, untracked, View } from "nsh";
-import { AlertDialog, createNavStack, NavStack, Tab, Tabs } from "nsh/base";
+import { AlertDialog, createNavStack, Dialog, NavStack, Tab, Tabs } from "nsh/base";
 import { Icon as TabBarIcon, TabBar, type TabBarItem } from "nsh/mobile";
 import { Application } from "nsh/desktop";
-import { CenterDialog } from "./src/ui/Overlay";
 import { ToastHost } from "./src/ui/toast";
 import { Page } from "./src/ui/Page";
 import { DiscoverPage } from "./src/DiscoverPage";
@@ -951,11 +950,17 @@ function App() {
         </View>
       </If>
 
-      <CenterDialog open={busyOverlay() !== null}>
+      <Dialog
+        open={busyOverlay() !== null}
+        animation="fade"
+        class="rounded-2xl border border-border bg-card px-6 py-5"
+        style={{ minWidth: 200, marginHorizontal: "auto", marginVertical: "auto" }}
+        backdropClass="bg-black/30"
+      >
         <View class="items-center gap-1">
           <Text class="text-sm text-muted-foreground">{busyOverlay() ?? ""}</Text>
         </View>
-      </CenterDialog>
+      </Dialog>
       <BookEditSheet
         book={editingBook}
         onClose={() => editingBook.set(null)}

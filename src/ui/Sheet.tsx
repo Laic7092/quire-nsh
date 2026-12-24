@@ -1,10 +1,10 @@
-import { effect, safeArea, Text, token, View, type ColorValue, type JSX, type ViewStyle } from "nsh";
+import { effect, Text, token, View, type ColorValue, type JSX, type ViewStyle } from "nsh";
 import { Dialog } from "nsh/base";
 import checkIcon from "../icons/check.svg";
 import closeIcon from "../icons/close.svg";
 import { IconButton } from "./IconButton";
-import { glassSurface, isIOS, screenEdge } from "./surface";
-import { OVERLAY, RADIUS } from "./tokens";
+import { glassSurface, isIOS } from "./surface";
+import { RADIUS } from "./tokens";
 import { activateToastHost, deactivateToastHost, nextToastHostId, ToastHost } from "./toast";
 
 export function Sheet(props: {
@@ -36,15 +36,15 @@ export function Sheet(props: {
     activateToastHost(toastHost);
     return () => deactivateToastHost(toastHost);
   });
-  const background = props.background ?? token("background");
-  const foreground = props.foreground ?? token("foreground");
-  const border = props.border ?? token("border");
-  const overlay = props.overlay ?? OVERLAY.sheet;
+  const background = () => props.background ?? token("background");
+  const foreground = () => props.foreground ?? token("foreground");
+  const border = () => props.border ?? token("border");
+  const overlay = () => props.overlay ?? "rgba(0, 0, 0, 0.35)";
   const close = () => {
     if (props.onClose) props.onClose();
     else props.onOpenChange(false);
   };
-  const desktopStyle: ViewStyle =
+  const desktopStyle = (): ViewStyle =>
     props.height === "tall"
       ? {
           width: "92%",
@@ -53,14 +53,14 @@ export function Sheet(props: {
           maxHeight: 700,
           marginHorizontal: "auto",
           marginVertical: "auto",
-          backgroundColor: background,
+          backgroundColor: background(),
         }
       : {
           width: "92%",
           maxWidth: 560,
           marginHorizontal: "auto",
           marginVertical: "auto",
-          backgroundColor: background,
+          backgroundColor: background(),
         };
   return (
     <Dialog
@@ -72,20 +72,20 @@ export function Sheet(props: {
       detents={props.detents ?? ["large"]}
       defaultDetent={props.defaultDetent}
       class={ios ? "overflow-hidden" : `overflow-hidden ${RADIUS.card}`}
-      style={ios ? { flex: 1, backgroundColor: background } : desktopStyle}
-      backdropStyle={ios ? undefined : { backgroundColor: overlay }}
+      style={ios ? { flex: 1, backgroundColor: background() } : desktopStyle()}
+      backdropStyle={ios ? undefined : { backgroundColor: overlay() }}
     >
       <View
         class="min-h-16 flex-row items-center justify-between gap-3 border-b py-3"
         style={{
-          borderColor: border,
-          paddingLeft: screenEdge(20, "left"),
-          paddingRight: screenEdge(20, "right"),
+          borderColor: border(),
+          paddingLeft: "calc(env(safe-area-inset-left) + 20px)",
+          paddingRight: "calc(env(safe-area-inset-right) + 20px)",
         }}
       >
         <Text
           class="flex-1 text-lg font-semibold"
-          style={{ color: foreground, numberOfLines: 1 }}
+          style={{ color: foreground(), numberOfLines: 1 }}
         >
           {props.title}
         </Text>
@@ -96,7 +96,7 @@ export function Sheet(props: {
               testID={props.closeTestID}
               icon={closeIcon}
               label={props.closeLabel ?? "关闭"}
-              color={foreground}
+              color={foreground()}
               surface={props.closeSurface ?? glassSurface(true)}
               onPress={close}
             />
@@ -117,8 +117,9 @@ export function Sheet(props: {
         style={{
           flexGrow: 1,
           flexShrink: 1,
-          paddingLeft: safeArea().left,
-          paddingRight: safeArea().right,
+          paddingLeft: "env(safe-area-inset-left)",
+          paddingRight: "env(safe-area-inset-right)",
+          paddingBottom: "env(safe-area-inset-bottom)",
         }}
       >
         {props.children}

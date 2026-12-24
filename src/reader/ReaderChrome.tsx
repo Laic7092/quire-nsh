@@ -1,4 +1,4 @@
-import { safeArea, Text, View, type Accessor } from "nsh";
+import { Text, View, type Accessor } from "nsh";
 import arrowBackIcon from "../icons/arrow-back.svg";
 import arrowForwardIcon from "../icons/arrow-forward.svg";
 import backIcon from "../icons/back.svg";
@@ -9,7 +9,7 @@ import settingsIcon from "../icons/settings.svg";
 import tocIcon from "../icons/toc.svg";
 import type { Palette } from "../theme";
 import { IconButton } from "../ui/IconButton";
-import { glassSurface, screenEdge } from "../ui/surface";
+import { glassSurface } from "../ui/surface";
 import type { ReaderSearchState } from "./searchState";
 
 export function ReaderTopChrome(props: {
@@ -27,14 +27,14 @@ export function ReaderTopChrome(props: {
       <View
         testID="reader-chrome-top"
         class="absolute top-0 left-0 right-0 z-20"
-        style={{ paddingTop: safeArea().top + 8, pointerEvents: "box-none" }}
+        style={{ paddingTop: "calc(env(safe-area-inset-top) + 8px)", pointerEvents: "box-none" }}
       >
         <View
           class="h-11 flex-row items-center justify-between gap-2"
           style={{
             pointerEvents: "box-none",
-            paddingLeft: screenEdge(16, "left"),
-            paddingRight: screenEdge(16, "right"),
+            paddingLeft: "calc(env(safe-area-inset-left) + 16px)",
+            paddingRight: "calc(env(safe-area-inset-right) + 16px)",
           }}
         >
           <IconButton
@@ -113,8 +113,8 @@ export function ReaderBottomChrome(props: {
           class="flex-row items-center"
           style={{
             paddingBottom: 8,
-            paddingLeft: screenEdge(16, "left"),
-            paddingRight: screenEdge(16, "right"),
+            paddingLeft: "calc(env(safe-area-inset-left) + 16px)",
+            paddingRight: "calc(env(safe-area-inset-right) + 16px)",
             pointerEvents: "box-none",
           }}
         >

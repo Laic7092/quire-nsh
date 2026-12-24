@@ -7,7 +7,6 @@ import {
   keymap,
   lifecycle,
   openUrl,
-  safeArea,
   setColorScheme,
   signal,
   untracked,
@@ -839,7 +838,7 @@ export function Reader(props: ReaderProps) {
         hidden: !chrome(),
         animated: true,
       }}
-      style={{ flex: 1, backgroundColor: palette().background }}
+      style={{ flex: 1, backgroundColor: palette().background, paddingLeft: 0, paddingRight: 0, paddingBottom: 0 }}
       testID="reader-nav"
     >
     <View
@@ -854,8 +853,8 @@ export function Reader(props: ReaderProps) {
         class="flex-1 overflow-hidden"
         testID="reader-surface"
         style={{
-          paddingLeft: safeArea().left,
-          paddingRight: safeArea().right,
+          paddingLeft: "env(safe-area-inset-left)",
+          paddingRight: "env(safe-area-inset-right)",
         }}
         accessibilityLabel={
           mode() === "paged"

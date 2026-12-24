@@ -4,7 +4,6 @@ import {
   effect,
   Image,
   List,
-  safeAreaInsets,
   Scroll,
   signal,
   Text,
@@ -45,7 +44,7 @@ import { EmptyState } from "./ui/EmptyState";
 import { IconButton } from "./ui/IconButton";
 import { LoadingBar } from "./ui/Loading";
 import { Page } from "./ui/Page";
-import { ICON_SIZE, touchTargetSize } from "./ui/tokens";
+import { ICON_SIZE, TAB_PAGE_BOTTOM, touchTargetSize } from "./ui/tokens";
 import { isMobile } from "./ui/surface";
 
 export interface DiscoverPageProps {
@@ -129,7 +128,6 @@ function MoreMenu(props: {
 }
 
 export function DiscoverPage(props: DiscoverPageProps) {
-  const insets = safeAreaInsets();
   const sources = signal<BookSourceEntry[]>([]);
   const rssSources = signal<RssSourceEntry[]>([]);
   const exploreSourceId = signal("");
@@ -402,7 +400,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
           refreshing={refreshing()}
           onRefresh={() => void refreshExplore()}
           contentStyle={{
-            paddingBottom: insets().bottom + 32 + (isMobile() ? 56 : 0),
+            paddingBottom: TAB_PAGE_BOTTOM,
           }}
           onLoadMore={loadMoreExplore}
           separator={<View class="mx-4 h-px bg-border" />}

@@ -108,8 +108,6 @@ export function MediaPlayerPage(props: {
     props.onBack();
   }
 
-  const safeBottom = () => token("background");
-
   return (
     <Page
       title={chapterTitle()}
@@ -117,9 +115,17 @@ export function MediaPlayerPage(props: {
       testID="media-player-page"
       desktopBack={{ label: props.backLabel ?? "返回媒体详情", testID: "media-player-back", onPress: back }}
       onBackPress={back}
-      style={{ flex: 1 }}
+      style={{ flex: 1, paddingLeft: 0, paddingRight: 0, paddingBottom: 0 }}
     >
-      <View class="flex-1" style={{ backgroundColor: "#000000" }}>
+      <View
+        class="flex-1"
+        style={{
+          backgroundColor: "#000000",
+          paddingLeft: "env(safe-area-inset-left)",
+          paddingRight: "env(safe-area-inset-right)",
+          paddingBottom: "env(safe-area-inset-bottom)",
+        }}
+      >
         <If when={busy()}>
           <View class="flex-1 items-center justify-center gap-3">
             <LoadingBar label="正在解析播放地址" width={160} />
@@ -210,7 +216,7 @@ export function MediaPlayerPage(props: {
             </Text>
           </View>
         </If>
-        <View style={{ height: 1, backgroundColor: safeBottom() }} />
+        <View style={{ height: 1, backgroundColor: token("background") }} />
       </View>
     </Page>
   );

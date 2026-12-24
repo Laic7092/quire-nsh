@@ -3,7 +3,6 @@ import {
   Image,
   Keyboard,
   List,
-  safeArea,
   Scroll,
   signal,
   Text,
@@ -11,7 +10,7 @@ import {
   View,
   type Accessor,
 } from "nsh";
-import { Input, Tab, Tabs } from "nsh/base";
+import { Dialog, Input, Tab, Tabs } from "nsh/base";
 import searchIcon from "../icons/search.svg";
 import closeIcon from "../icons/close.svg";
 import type { BookAnnotation } from "../annotations";
@@ -19,9 +18,8 @@ import type { SearchHit } from "../search";
 import { PALETTES, type Palette } from "../theme";
 import type { TocEntry } from "../types";
 import { IconButton } from "../ui/IconButton";
-import { FullscreenDialog } from "../ui/Overlay";
 import { Sheet } from "../ui/Sheet";
-import { glassSurface, glassTintSurface } from "../ui/surface";
+import { glassSurface, isApple } from "../ui/surface";
 import { TextButton } from "../ui/TextButton";
 import { KEYBOARD_INSET, RADIUS, touchHitSlop, touchRowClass } from "../ui/tokens";
 import type { ReaderSearchState } from "./searchState";
@@ -382,7 +380,12 @@ export function SearchSheet(props: {
                 onPress={props.onRun}
                 disabled={s().query.trim().length === 0}
                 size={40}
-                surface={glassTintSurface(p().accent, true, p())}
+                surface={{
+                  ...glassSurface(true, p()),
+                  ...(isApple()
+                    ? { glassTintColor: p().accent }
+                    : { backgroundColor: p().accent, borderColor: p().accent }),
+                }}
               />
             </View>
             <View class="flex-row items-center gap-2">
@@ -545,13 +548,15 @@ export function ImagePreview(props: {
   onClose: () => void;
 }) {
   return (
-    <FullscreenDialog
+    <Dialog
       open={props.image() !== null}
-      onOpenChange={(open) => {
-        if (!open) props.onClose();
+      onOpenChange={(event) => {
+        if (!event.open) props.onClose();
       }}
-      background="#000000"
-      statusBarHidden
+      presentation="fullScreen"
+      statusBar={{ hidden: true }}
+      class="flex-1"
+      style={{ flex: 1, backgroundColor: "#000000" }}
     >
       <If when={props.image() !== null}>
         <View
@@ -579,8 +584,8 @@ export function ImagePreview(props: {
           <View
             class="absolute top-0 right-0"
             style={{
-              paddingTop: safeArea().top + 12,
-              paddingRight: Math.max(12, safeArea().right),
+              paddingTop: "calc(env(safe-area-inset-top) + 12px)",
+              paddingRight: "calc(env(safe-area-inset-right) + 12px)",
             }}
           >
             <IconButton
@@ -593,6 +598,6 @@ export function ImagePreview(props: {
           </View>
         </View>
       </If>
-    </FullscreenDialog>
+    </Dialog>
   );
 }

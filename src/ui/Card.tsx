@@ -1,5 +1,5 @@
 import { View, type JSX, type ViewStyle } from "nsh";
-import { RADIUS, SURFACE } from "./tokens";
+import { RADIUS } from "./tokens";
 
 export function Card(props: {
   testID?: string;
@@ -16,7 +16,7 @@ export function Card(props: {
       role={props.role}
       accessibilityLabel={props.accessibilityLabel}
       onPress={props.onPress}
-      class={`${RADIUS.card} ${SURFACE.card} active:opacity-80 ${props.class ?? ""}`}
+      class={`${RADIUS.card} border border-border bg-card active:opacity-80 ${props.class ?? ""}`}
       style={props.style}
     >
       {props.children}

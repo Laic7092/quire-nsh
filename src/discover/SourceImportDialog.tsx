@@ -1,4 +1,4 @@
-import { Keyboard, signal, View, type Accessor } from "nsh";
+import { Keyboard, Scroll, signal, View, type Accessor } from "nsh";
 import { Input } from "nsh/base";
 import { importBookSources } from "../legado/sources";
 import { messageOf } from "../theme";
@@ -63,7 +63,8 @@ export function SourceImportDialog(props: {
       confirmDisabled={busy()}
       detents={["medium"]}
     >
-      <View testID="source-import-sheet" class="gap-3 p-4" style={{ paddingBottom: KEYBOARD_INSET }} onPress={() => Keyboard.dismiss()}>
+      <Scroll class="flex-1" keyboardDismissMode="interactive" contentStyle={{ paddingBottom: KEYBOARD_INSET }}>
+      <View testID="source-import-sheet" class="gap-3 p-4" onPress={() => Keyboard.dismiss()}>
         <Input
           testID="source-import-input"
           accessibilityLabel="书源或订阅源内容"
@@ -75,6 +76,7 @@ export function SourceImportDialog(props: {
           style={{ minHeight: 140, maxHeight: 240 }}
         />
       </View>
+      </Scroll>
     </Sheet>
   );
 }

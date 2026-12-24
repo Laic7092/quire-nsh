@@ -86,8 +86,6 @@ export function coverColor(title: string): string {
   return COVER_COLORS[Math.abs(hash) % COVER_COLORS.length];
 }
 
-export const SOFT_CONTROL_SURFACE = "rgba(127, 127, 127, 0.12)";
-
 export const COVER_TITLE_COLOR = "#f4efe6";
 export const COVER_SHADOW = [
   { x: 0, y: 1, blur: 2, color: "#00000024" },

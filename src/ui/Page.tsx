@@ -43,11 +43,6 @@ export function Page(props: {
   children: JSX.Element;
 }) {
   const mobile = isMobile();
-  const subtitle =
-    typeof props.desktopSubtitle === "function"
-      ? props.desktopSubtitle()
-      : (props.desktopSubtitle ?? "");
-  const desktopTitle = props.desktopTitle ?? (props.desktopBack ? props.title : "");
   const showDesktopHeader = !mobile && props.desktopHeader !== false;
   const header =
     typeof props.desktopHeader === "object"
@@ -69,14 +64,16 @@ export function Page(props: {
               />
             </If>
             <View class="flex-1">
-              <If when={!!desktopTitle} else={
+              <If when={!!(props.desktopTitle ?? (props.desktopBack ? props.title : ""))} else={
                 <Text class="text-xs text-muted-foreground">
                   {typeof props.desktopSubtitle === "function"
                     ? props.desktopSubtitle()
-                    : subtitle}
+                    : (props.desktopSubtitle ?? "")}
                 </Text>
               }>
-                <Text class="text-base font-semibold text-foreground">{desktopTitle}</Text>
+                <Text class="text-base font-semibold text-foreground">
+                  {props.desktopTitle ?? (props.desktopBack ? props.title : "")}
+                </Text>
               </If>
             </View>
             {props.actions}
@@ -114,7 +111,14 @@ export function Page(props: {
       onDismiss={props.onDismiss}
       onBackPress={props.onBackPress}
       statusBar={props.statusBar}
-      style={{ flex: 1, backgroundColor: token("background"), ...props.style }}
+      style={{
+        flex: 1,
+        backgroundColor: token("background"),
+        paddingLeft: "env(safe-area-inset-left)",
+        paddingRight: "env(safe-area-inset-right)",
+        paddingBottom: "env(safe-area-inset-bottom)",
+        ...props.style,
+      }}
     >
       {props.children}
     </NavPage>

@@ -1,8 +1,9 @@
-import { effect, List, safeAreaInsets, signal, Text, View } from "nsh";
+import { effect, List, signal, Text, View } from "nsh";
 import { BookCover } from "../ui/BookCover";
 import { EmptyState } from "../ui/EmptyState";
 import { Page } from "../ui/Page";
 import { TextButton } from "../ui/TextButton";
+import { TAB_PAGE_BOTTOM } from "../ui/tokens";
 import { token } from "nsh";
 import {
   loadMedia,
@@ -24,7 +25,6 @@ export function MediaPage(props: {
   onOpen: (entry: MediaEntry) => void;
   onOpenDiscover: () => void;
 }) {
-  const insets = safeAreaInsets();
   const entries = signal<MediaEntry[]>([]);
   const loaded = signal(false);
 
@@ -75,7 +75,7 @@ export function MediaPage(props: {
             testID="media-list"
             each={entries()}
             keyExtractor={(entry) => entry.id}
-            contentStyle={{ paddingBottom: insets().bottom + 32 }}
+            contentStyle={{ paddingBottom: TAB_PAGE_BOTTOM }}
             separator={<View class="mx-4 h-px bg-border" />}
           >
             {(entry) => (

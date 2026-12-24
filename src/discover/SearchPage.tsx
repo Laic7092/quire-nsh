@@ -6,7 +6,6 @@ import {
   Keyboard,
   keymap,
   List,
-  safeAreaInsets,
   Scroll,
   signal,
   Text,
@@ -90,7 +89,6 @@ function isExactHit(hit: SourceSearchHit, normalizedQuery: string): boolean {
 }
 
 export function SearchPage(props: SearchPageProps) {
-  const insets = safeAreaInsets();
   const available = engineAvailable();
   const sources = signal<BookSourceEntry[]>([]);
   const query = signal("");
@@ -655,7 +653,7 @@ export function SearchPage(props: SearchPageProps) {
               keyExtractor={(hit, index) => `${hit.sourceId}:${hit.bookUrl}:${index}`}
               refreshing={refreshing()}
               onRefresh={() => void refreshSearch()}
-              contentStyle={{ paddingBottom: insets().bottom + 32 }}
+              contentStyle={{ paddingBottom: 32 }}
               separator={<View class="mx-4 h-px bg-border" />}
               header={
                 <ListNote
@@ -720,7 +718,7 @@ export function SearchPage(props: SearchPageProps) {
             keyExtractor={(hit, index) => `${hit.source.id}:${hit.article.link || hit.article.title}:${index}`}
             refreshing={refreshing()}
             onRefresh={() => void refreshSearch()}
-            contentStyle={{ paddingBottom: insets().bottom + 32 }}
+            contentStyle={{ paddingBottom: 32 }}
             separator={<View class="mx-4 h-px bg-border" />}
             header={
               <ListNote
