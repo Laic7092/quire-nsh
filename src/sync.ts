@@ -1,14 +1,14 @@
 import { Storage } from "nsh";
+import { QuireContent } from "quire-content";
+import { bookDir, bookStorage } from "./bookStorage";
 import {
-  exportBookContent,
   loadCover,
   readCoverBytes,
-  saveBook,
   saveCachedCover,
 } from "./store";
 import {
-  type BookContent,
   type BookMeta,
+  type BookText,
   type ReaderSettings,
   type ReadingProgress,
 } from "./types";
@@ -24,7 +24,6 @@ import {
   type DavConfig,
 } from "./webdav";
 import { sha256Hex } from "./hash";
-import { packBook, unpackBook } from "./pack";
 import { normalizeSettings } from "./settings";
 import { parseBookMeta, parseReadingProgress } from "./bookModel";
 import {
@@ -42,7 +41,6 @@ import {
 } from "./stats";
 
 export { sha256Hex } from "./hash";
-export { packBook, unpackBook } from "./pack";
 
 const SYNC_KEY = "quire.sync";
 
@@ -856,7 +854,17 @@ export async function performSync(input: SyncInput): Promise<SyncOutcome> {
   };
 }
 
-export async function downloadBookContent(book: BookMeta, config: SyncConfig): Promise<BookContent> {
+async function writeRestoredMeta(book: BookMeta, metaJson: string): Promise<void> {
+  try {
+    const meta = JSON.parse(metaJson) as Record<string, unknown>;
+    if (book.title.trim()) meta.title = book.title;
+    meta.author = book.author;
+    await bookStorage(book.id).writeMeta(JSON.stringify(meta));
+  } catch {
+  }
+}
+
+export async function downloadBookContent(book: BookMeta, config: SyncConfig): Promise<BookText | null> {
   if (!book.hash || !hasCloudCopy(book)) {
     throw new Error(`《${book.title}》的正文还没备份到云端`);
   }
@@ -865,21 +873,30 @@ export async function downloadBookContent(book: BookMeta, config: SyncConfig): P
   if (!bytes) throw new Error("云端找不到这本书的文件");
   const hash = await sha256Hex(bytes);
   if (hash !== book.hash) throw new Error("云端文件不完整，请稍后再试");
-  const content = unpackBook(bytes);
-  if (!content) throw new Error("云端文件读不出来");
-  if (book.title.trim()) content.title = book.title;
-  content.author = book.author;
-  await saveBook(book.id, content);
-  return content;
+  const dir = bookDir(book.id);
+  if (!dir) throw new Error("没有可用的数据目录");
+  let metaJson = "";
+  try {
+    metaJson = QuireContent.restoreBook(dir, bytes);
+  } catch (error) {
+    throw new Error(error instanceof Error ? error.message : "云端文件读不出来");
+  }
+  await writeRestoredMeta(book, metaJson);
+  return null;
 }
 
 export async function backupBookContent(book: BookMeta, config: SyncConfig): Promise<BookMeta> {
   if (!syncConfigured(config)) throw new Error("先在「同步」里填好云端账号和密码");
   if (book.local === false) throw new Error(`《${book.title}》不在本机，无法备份`);
   if (hasCloudCopy(book) && book.hash) return { ...book, cloud: true };
-  const content = await exportBookContent(book.id);
-  if (!content) throw new Error(`《${book.title}》的内容找不到，无法备份`);
-  const bytes = packBook(content);
+  const dir = bookDir(book.id);
+  if (!dir) throw new Error(`《${book.title}》的内容找不到，无法备份`);
+  let bytes: Uint8Array;
+  try {
+    bytes = QuireContent.exportBook(dir);
+  } catch (error) {
+    throw new Error(error instanceof Error ? error.message : `《${book.title}》的内容找不到，无法备份`);
+  }
   const hash = await sha256Hex(bytes);
   await davPut(config, davBlobPath(hash), bytes);
   return { ...book, hash, bytes: bytes.byteLength, cloud: true, local: true };

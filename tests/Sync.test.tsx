@@ -1,6 +1,8 @@
 import { expect, open, test, type StubRequest, type StubResponse } from "nsh/test";
-import { packBook, sha256Hex } from "../src/sync";
+import { QuireContent } from "quire-content";
+import { sha256Hex } from "../src/sync";
 import { DEFAULT_SETTINGS } from "../src/types";
+import { bookStorage, testBookDir, testRoot } from "./testStorage";
 
 const PREFIX = "/dav/quire-nsh/";
 
@@ -56,14 +58,7 @@ function syncStorage(): Record<string, string> {
         percent: 44,
       },
     ]),
-    "quire.book.seed1.meta": JSON.stringify({
-      title: "旧书",
-      author: "某人",
-      format: "txt",
-      toc: content.toc,
-      chapters: [{ title: "第一章" }],
-    }),
-    "quire.book.seed1.ch.0": "<p>风从海上来。</p>",
+    ...bookStorage("seed1", content),
     "quire.progress.seed1": JSON.stringify({
       chapter: 0,
       fraction: 0.5,
@@ -164,7 +159,7 @@ test("syncs a local shelf to WebDAV and is a no-op on the second pass", async ()
   }[];
   expect(released[0].local).toBe(false);
   expect(released[0].cloud).toBe(true);
-  expect(app.storage()["quire.book.seed1.meta"]).toBeUndefined();
+  expect(() => QuireContent.readTextFile(`${testBookDir("seed1")}/meta.json`)).toThrow();
   expect(app.storage()["quire.progress.seed1"]).toContain("44");
 
   await app.press("id:book-seed1");
@@ -179,14 +174,16 @@ test("syncs a local shelf to WebDAV and is a no-op on the second pass", async ()
 });
 
 test("adds a cloud book and downloads it when opened", async () => {
-  const content = {
+  const source = new TextEncoder().encode("第一章\n云上的风。");
+  const metaJson = JSON.stringify({
     title: "云端书",
     author: "",
-    format: "txt" as const,
-    chapters: [{ title: "第一章", html: "<p>云上的风。</p>" }],
+    format: "txt",
+    chapters: [{ title: "第一章", start: 0, end: source.length }],
     toc: [{ title: "第一章", chapter: 0 }],
-  };
-  const packed = packBook(content);
+    encoding: "utf-8",
+  });
+  const packed = QuireContent.packBook(metaJson, source);
   const hash = await sha256Hex(packed);
   const files = new Map<string, string>([
     [`blob-${hash}`, new TextDecoder().decode(packed)],
@@ -289,6 +286,7 @@ test("explains a missing cloud folder when the server refuses PUT", async () => 
 
 function syncConfigStorage(extra: Record<string, string> = {}): Record<string, string> {
   return {
+    "quire.content.root": testRoot(),
     "quire.sync": JSON.stringify({
       config: {
         server: "https://dav.example.com/dav/",
@@ -445,7 +443,9 @@ test("syncs annotations, sources, stats and online books across devices", async 
     local?: boolean;
   }[];
   expect(syncedIndex.find((row) => row.id === "online1")?.local).toBe(true);
-  const onlineMeta = JSON.parse(appB.storage()["quire.book.online1.meta"] ?? "{}") as {
+  const onlineMeta = JSON.parse(
+    QuireContent.readTextFile(`${testBookDir("online1")}/meta.json`),
+  ) as {
     chapters?: { src?: string }[];
     online?: { sourceId?: string };
   };

@@ -8,6 +8,8 @@ export interface Chapter extends ChapterInfo {
 export interface ChapterInfo {
   title: string;
   src?: string;
+  start?: number;
+  end?: number;
 }
 
 export interface ChapterPayload {
@@ -79,6 +81,9 @@ export interface BookText {
   images: Record<string, BookImageInfo>;
   fonts?: BookFont[];
   cover?: BookCover;
+  encoding?: string;
+  sourceHash?: string;
+  contentHash?: string;
   online?: OnlineBookRef;
 }
 

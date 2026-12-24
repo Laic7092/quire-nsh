@@ -146,15 +146,17 @@ export function Reader(props: ReaderProps) {
   const chapterTexts = new Map<number, ChapterPayload>();
   if (props.initialChapter !== undefined) chapterTexts.set(startChapter, props.initialChapter);
   const chapterPending = new Set<number>();
-  const chapterUpdate = signal<{ seq: number; chapter: number; html: string; css?: string }>(
+  const chapterUpdates = signal<{ seq: number; chapter: number; html: string; css?: string }[]>(
     props.initialChapter !== undefined
-      ? { seq: 1, chapter: startChapter, ...props.initialChapter }
-      : { seq: 0, chapter: 0, html: "" },
+      ? [{ seq: 1, chapter: startChapter, ...props.initialChapter }]
+      : [],
   );
-  let chapterSeq = chapterUpdate().seq;
+  let chapterSeq = chapterUpdates()[0]?.seq ?? 0;
   function pushChapter(index: number, payload: ChapterPayload) {
     chapterSeq += 1;
-    chapterUpdate.set({ seq: chapterSeq, chapter: index, ...payload });
+    const next = { seq: chapterSeq, chapter: index, ...payload };
+    const current = chapterUpdates();
+    chapterUpdates.set([...current.slice(-15), next]);
   }
   const source: ChapterSource = {
     ensure: (index) => {
@@ -219,8 +221,8 @@ export function Reader(props: ReaderProps) {
 
   const chaptersJson = computed(() => JSON.stringify(props.content.chapters));
   const chapterUpdateJson = computed(() => {
-    const update = chapterUpdate();
-    return update.seq > 0 ? JSON.stringify(update) : "{}";
+    const updates = chapterUpdates();
+    return updates.length > 0 ? JSON.stringify({ updates }) : "{}";
   });
   const paletteJson = computed(() => JSON.stringify(palette()));
   const jumpJson = computed(() => JSON.stringify(jump()));

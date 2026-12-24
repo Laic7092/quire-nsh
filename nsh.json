@@ -97,14 +97,11 @@
     "quire-legado": {
       "path": "ext/quire-legado"
     },
-    "quire-layout": {
-      "path": "ext/quire-layout"
-    },
     "quire-reader": {
       "path": "ext/quire-reader"
     },
-    "quire-epub": {
-      "path": "ext/quire-epub"
+    "quire-content": {
+      "path": "ext/quire-content"
     }
   }
 }

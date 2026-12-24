@@ -1,5 +1,6 @@
-import { QuireLayout } from "quire-layout";
-import { loadSearchCache, readRawChapter, saveSearchCache } from "./store";
+import { QuireContent } from "quire-content";
+import { bookDir } from "./bookStorage";
+import { onlineChapterHtml } from "./store";
 import type { BookFormat, ChapterInfo } from "./types";
 
 export const SEARCH_INDEX_VERSION = 3;
@@ -74,15 +75,10 @@ function remember(key: string, data: ChapterSearchData): void {
   memory.set(key, data);
 }
 
-export function extractSearchText(
-  format: BookFormat,
-  title: string,
-  html: string,
-): ChapterSearchData {
+function parseSearchData(raw: string): ChapterSearchData {
   let plain = "";
   let blockList: SearchBlock[] = [];
   try {
-    const raw = QuireLayout.extractSearchText(html, format, title);
     const parsed = JSON.parse(raw) as {
       plain?: string;
       blocks?: [string, number, number][];
@@ -90,14 +86,26 @@ export function extractSearchText(
     plain = parsed.plain ?? "";
     blockList = (parsed.blocks ?? []).map(([id, start, end]) => ({ id, start, end }));
   } catch {
-    plain = html
+  }
+  return { plain, blockList };
+}
+
+export function extractSearchText(
+  format: BookFormat,
+  title: string,
+  html: string,
+): ChapterSearchData {
+  try {
+    return parseSearchData(QuireContent.extractSearchText(html, format, title));
+  } catch {
+    const plain = html
       .replace(/<[^>]*>/g, " ")
       .replace(/\s+/g, " ")
       .trim();
-    blockList =
+    const blockList =
       plain.length > 0 ? [{ id: "b1", start: 0, end: plain.length }] : [];
+    return { plain, blockList };
   }
-  return { plain, blockList };
 }
 
 export async function chapterSearchData(
@@ -110,26 +118,27 @@ export async function chapterSearchData(
   const cached = memory.get(key);
   if (cached) return cached;
 
-  const fromDisk = await loadSearchCache(bookId, index, SEARCH_INDEX_VERSION);
-  if (fromDisk) {
-    const data: ChapterSearchData = {
-      plain: fromDisk.plain,
-      blockList: fromDisk.blocks,
-    };
+  const dir = bookDir(bookId);
+  if (dir) {
+    try {
+      const raw = QuireContent.searchChapter(dir, index);
+      if (raw && raw !== "null") {
+        const data = parseSearchData(raw);
+        if (data.plain.length > 0) {
+          remember(key, data);
+          return data;
+        }
+      }
+    } catch {
+    }
+  }
+  const online = onlineChapterHtml(bookId, index);
+  if (online) {
+    const data = extractSearchText(format, title, online);
     remember(key, data);
     return data;
   }
-
-  const html = await readRawChapter(bookId, index);
-  if (!html) return null;
-  const data = extractSearchText(format, title, html);
-  remember(key, data);
-  void saveSearchCache(bookId, index, {
-    version: SEARCH_INDEX_VERSION,
-    plain: data.plain,
-    blocks: data.blockList,
-  });
-  return data;
+  return null;
 }
 
 function transformCodePoint(ch: string): string {

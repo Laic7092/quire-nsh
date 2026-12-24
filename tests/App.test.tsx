@@ -340,7 +340,7 @@ test("crosses chapter edges in paged mode", async () => {
   });
   const last = lastLabel?.split(" / ").map(Number) ?? [0, 0];
   expect(last[0]).toBe(last[1]);
-  expect(screen(app)).toContain("第 2 章");
+  expect(screen(app)).toContain("40%");
 
   await app.press("id:reader-surface", { position: { x: 360, y: 400 } });
   await app.press("id:reader-surface", { position: { x: 195, y: 400 } });

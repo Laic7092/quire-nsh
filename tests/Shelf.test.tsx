@@ -1,4 +1,6 @@
 import { expect, open, test } from "nsh/test";
+import { QuireContent } from "quire-content";
+import { bookStorage, testBookDir } from "./testStorage";
 
 function shelfStorage(): Record<string, string> {
   const row = (id: string, title: string, author: string, openedAt: number, percent: number) => ({
@@ -114,14 +116,13 @@ test("switches between grid and list more than once", async () => {
 test("edits a book's title, author and cover", async () => {
   const storage = {
     ...shelfStorage(),
-    "quire.book.a.meta": JSON.stringify({
+    ...bookStorage("a", {
       title: "Alpha",
       author: "Amy",
       format: "txt",
-      chapters: [{ title: "第一章" }],
+      chapters: [{ title: "第一章", html: "<p>正文</p>" }],
       toc: [{ title: "第一章", chapter: 0 }],
     }),
-    "quire.book.a.ch.0": "<p>正文</p>",
   };
   const app = await open("../App.tsx", { platform: "linux", storage });
   await app.waitFor("id:library-grid");
@@ -157,7 +158,9 @@ test("edits a book's title, author and cover", async () => {
   expect(row?.title).toBe("新书名");
   expect(row?.author).toBe("新作者");
   expect(row?.cover?.mime).toBe("image/png");
-  const meta = JSON.parse(app.storage()["quire.book.a.meta"] ?? "{}") as {
+  const meta = JSON.parse(
+    QuireContent.readTextFile(`${testBookDir("a")}/meta.json`),
+  ) as {
     title: string;
     author: string;
     cover?: { key: string; mime: string };

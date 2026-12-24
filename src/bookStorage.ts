@@ -1,174 +1,130 @@
 import { Storage } from "nsh";
-import { mkdir, readFile, readdir, rmdir, unlink, writeFile } from "fs/promises";
-import { fromBase64, toBase64 } from "./text";
-import type { BookText } from "./types";
-
-export type AssetKind = "img" | "font";
+import { QuireContent } from "quire-content";
 
 export interface BookStorage {
   dir: string | null;
   readMeta(): Promise<string | null>;
   writeMeta(json: string): Promise<void>;
-  readChapter(index: number): Promise<string | null>;
-  writeChapter(index: number, html: string): Promise<void>;
-  readCss(index: number): Promise<string | null>;
-  writeCss(index: number, css: string): Promise<void>;
-  readBytes(kind: AssetKind, key: string, mime: string): Promise<Uint8Array | null>;
-  writeBytes(kind: AssetKind, key: string, bytes: Uint8Array, mime: string): Promise<void>;
-  readSearch(index: number): Promise<string | null>;
-  writeSearch(index: number, json: string): Promise<void>;
-  removeContent(book: BookText | undefined): Promise<void>;
+  removeContent(): Promise<void>;
 }
 
-function bookDir(id: string): string | null {
-  const root = process.dataDir;
+function contentAvailable(): boolean {
+  try {
+    return QuireContent.available();
+  } catch {
+    return false;
+  }
+}
+
+const ROOT_KEY = "quire.content.root";
+let rootOverride: string | null = null;
+
+export function setStorageRootOverride(root: string | null): void {
+  rootOverride = root;
+}
+
+export async function initContentRoot(): Promise<void> {
+  if (process.dataDir || rootOverride) return;
+  try {
+    const value = await Storage.getItem(ROOT_KEY);
+    if (value) rootOverride = value;
+  } catch {
+  }
+}
+
+export function storageRoot(): string | null {
+  if (process.dataDir) return process.dataDir;
+  if (!contentAvailable()) return null;
+  return rootOverride ?? ".quire-data";
+}
+
+export function bookDir(id: string): string | null {
+  const root = storageRoot();
   return root ? `${root}/books/${id}` : null;
 }
 
-function contentKey(id: string, part: string): string {
-  return `quire.book.${id}.${part}`;
+export function coverCacheBase(id: string): string | null {
+  const root = storageRoot();
+  return root ? `${root}/covers/${id}` : null;
 }
 
-export function bytesFromDataUrl(stored: string | null): Uint8Array | null {
-  if (!stored || !stored.startsWith("data:")) return null;
-  const comma = stored.indexOf(",");
-  if (comma < 0) return null;
-  try {
-    return fromBase64(stored.slice(comma + 1));
-  } catch {
-    return null;
-  }
+export function coverThumbExtension(mime: string): string {
+  const value = mime.toLowerCase();
+  if (value === "image/png") return "png";
+  if (value === "image/svg+xml") return "svg";
+  if (value === "image/gif") return "gif";
+  if (value === "image/webp") return "webp";
+  if (value === "image/bmp") return "bmp";
+  if (value === "image/avif") return "avif";
+  return "jpg";
 }
 
-export function dataUrlOf(mime: string, bytes: Uint8Array): string {
-  return `data:${mime};base64,${toBase64(bytes)}`;
+export function coverThumbPath(id: string, mime: string): string | null {
+  const base = coverCacheBase(id);
+  return base ? `${base}.${coverThumbExtension(mime)}` : null;
 }
 
-async function tryReadText(path: string): Promise<string | null> {
-  try {
-    return await readFile(path, "utf8");
-  } catch {
-    return null;
-  }
-}
-
-async function removeDir(path: string): Promise<void> {
-  let names: string[];
-  try {
-    names = await readdir(path);
-  } catch {
-    return;
-  }
-  for (const name of names) {
-    const full = `${path}/${name}`;
-    try {
-      await readdir(full);
-      await removeDir(full);
-    } catch {
-      await unlink(full).catch(() => {});
-    }
-  }
-  await rmdir(path).catch(() => {});
+export function sourcePath(id: string, format: string): string | null {
+  const dir = bookDir(id);
+  if (!dir) return null;
+  return `${dir}/${format === "epub" ? "source.epub" : "source.txt"}`;
 }
 
 export function bookStorage(id: string): BookStorage {
   const dir = bookDir(id);
-  const textPath = (name: string): string => `${dir}/${name}`;
-
-  async function writeText(name: string, text: string): Promise<void> {
-    if (!dir) return;
-    await mkdir(dir, { recursive: true });
-    await writeFile(textPath(name), text);
-  }
-
-  async function writeAsset(
-    kind: AssetKind,
-    key: string,
-    bytes: Uint8Array,
-    mime: string,
-  ): Promise<void> {
-    if (dir) {
-      await mkdir(`${dir}/${kind}`, { recursive: true });
-      await writeFile(`${dir}/${kind}/${key}`, bytes);
-      return;
-    }
-    await Storage.setItem(contentKey(id, `${kind}.${key}`), dataUrlOf(mime, bytes));
-  }
-
   return {
     dir,
     async readMeta() {
-      const fromDir = dir ? await tryReadText(textPath("meta.json")) : null;
-      if (fromDir !== null) return fromDir;
-      return Storage.getItem(contentKey(id, "meta"));
+      if (!dir) return null;
+      try {
+        return QuireContent.readTextFile(`${dir}/meta.json`);
+      } catch {
+        return null;
+      }
     },
     async writeMeta(json) {
-      if (dir) {
-        await writeText("meta.json", json);
-        return;
-      }
-      await Storage.setItem(contentKey(id, "meta"), json);
-    },
-    async readChapter(index) {
-      const fromDir = dir ? await tryReadText(textPath(`${index}.html`)) : null;
-      if (fromDir !== null) return fromDir;
-      return Storage.getItem(contentKey(id, `ch.${index}`));
-    },
-    async writeChapter(index, html) {
-      if (dir) {
-        await writeText(`${index}.html`, html);
-        return;
-      }
-      await Storage.setItem(contentKey(id, `ch.${index}`), html);
-    },
-    async readCss(index) {
-      const fromDir = dir ? await tryReadText(textPath(`${index}.css`)) : null;
-      if (fromDir !== null) return fromDir;
-      return Storage.getItem(contentKey(id, `css.${index}`));
-    },
-    async writeCss(index, css) {
-      if (dir) {
-        await writeText(`${index}.css`, css);
-        return;
-      }
-      await Storage.setItem(contentKey(id, `css.${index}`), css);
-    },
-    async readBytes(kind, key, _mime) {
-      if (dir) {
-        try {
-          return await readFile(`${dir}/${kind}/${key}`);
-        } catch {
-          return null;
-        }
-      }
-      return bytesFromDataUrl(await Storage.getItem(contentKey(id, `${kind}.${key}`)));
-    },
-    writeBytes: writeAsset,
-    async readSearch(index) {
-      if (!dir) return null;
-      return tryReadText(textPath(`search/${index}.json`));
-    },
-    async writeSearch(index, json) {
       if (!dir) return;
-      try {
-        await mkdir(`${dir}/search`, { recursive: true });
-        await writeFile(textPath(`search/${index}.json`), json);
-      } catch {
-      }
+      QuireContent.writeText(`${dir}/meta.json`, json);
     },
-    async removeContent(book) {
-      if (dir) await removeDir(dir);
-      for (let index = 0; index < (book?.chapters.length ?? 0); index += 1) {
-        await Storage.removeItem(contentKey(id, `ch.${index}`));
-        await Storage.removeItem(contentKey(id, `css.${index}`));
+    async removeContent() {
+      if (dir) {
+        QuireContent.clearBookCache(dir);
+        QuireContent.removeDir(dir);
       }
-      for (const key of Object.keys(book?.images ?? {})) {
-        await Storage.removeItem(contentKey(id, `img.${key}`));
-      }
-      for (const font of book?.fonts ?? []) {
-        await Storage.removeItem(contentKey(id, `font.${font.key}`));
-      }
-      await Storage.removeItem(contentKey(id, "meta"));
     },
   };
+}
+
+export function readCoverThumb(id: string, mime: string): Uint8Array | null {
+  const path = coverThumbPath(id, mime);
+  if (!path) return null;
+  try {
+    return QuireContent.readBytesFile(path);
+  } catch {
+    return null;
+  }
+}
+
+export function writeCoverThumb(id: string, mime: string, bytes: Uint8Array): void {
+  const path = coverThumbPath(id, mime);
+  if (!path) return;
+  QuireContent.writeBytes(path, bytes);
+}
+
+export function removeCoverThumb(id: string, mime?: string): void {
+  const mimes = mime
+    ? [mime]
+    : [
+        "image/png",
+        "image/jpeg",
+        "image/svg+xml",
+        "image/gif",
+        "image/webp",
+        "image/bmp",
+        "image/avif",
+      ];
+  for (const value of mimes) {
+    const path = coverThumbPath(id, value);
+    if (path) QuireContent.removeFile(path);
+  }
 }

@@ -84,14 +84,25 @@ pub(super) fn apply_chapter_json(
     store: &Rc<RefCell<ChapterStore>>,
     raw: &str,
 ) -> bool {
-    match parse_chapter_update(raw) {
+    let Ok(value) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    if let Some(items) = value.get("updates").and_then(Value::as_array) {
+        let mut applied = false;
+        for item in items {
+            if let Some((seq, chapter, text)) = parse_chapter_value(item) {
+                applied |= store.borrow_mut().apply_update(seq, chapter, text);
+            }
+        }
+        return applied;
+    }
+    match parse_chapter_value(&value) {
         Some((seq, chapter, text)) => store.borrow_mut().apply_update(seq, chapter, text),
         None => false,
     }
 }
 
-pub(super) fn parse_chapter_update(raw: &str) -> Option<(i64, u32, ChapterText)> {
-    let value: Value = serde_json::from_str(raw).ok()?;
+fn parse_chapter_value(value: &Value) -> Option<(i64, u32, ChapterText)> {
     let chapter = value.get("chapter").and_then(Value::as_u64)? as u32;
     let html = value.get("html").and_then(Value::as_str)?.to_string();
     let css = value
@@ -102,6 +113,7 @@ pub(super) fn parse_chapter_update(raw: &str) -> Option<(i64, u32, ChapterText)>
     let seq = value.get("seq").and_then(Value::as_i64).unwrap_or(0);
     Some((seq, chapter, ChapterText { html, css }))
 }
+
 
 pub(super) fn chapter_title(chapters: &Value, index: u32) -> String {
     chapters

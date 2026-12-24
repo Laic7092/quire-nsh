@@ -430,7 +430,7 @@ impl MeasureCoordinator {
                 let height_coord = coordinator.clone();
                 let job_id = item.job_id;
                 let lines_id = item.id.clone();
-                let key = item.id.clone();
+                let key = format!("{}-{}", job_id, item.id);
                 let height_id = item.id;
                 el = el
                     .on_text_layout(move |geometry| {

@@ -23,6 +23,7 @@ import { Reader } from "./src/Reader";
 import { StatsPage } from "./src/StatsPage";
 import { MyPage } from "./src/MyPage";
 import { SyncPage } from "./src/SyncPage";
+import { initContentRoot } from "./src/bookStorage";
 import { messageOf } from "./src/theme";
 import globeIcon from "./src/icons/globe.svg";
 import mediaIcon from "./src/icons/media.svg";
@@ -252,6 +253,7 @@ function App() {
 
   const boot = resource(
     async () => {
+      await initContentRoot();
       const [list, storedSettings, storedSync, storedShelfView] = await Promise.all([
         loadLibrary(),
         loadSettings(),

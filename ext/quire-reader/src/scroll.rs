@@ -232,6 +232,9 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             if chapter + 1 < chapter_count {
                 want_chapter(chapter + 1);
             }
+            if chapter + 2 < chapter_count {
+                want_chapter(chapter + 2);
+            }
             if lo_now > 0 {
                 want_chapter(lo_now - 1);
             }
@@ -275,7 +278,8 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             if !loaded_focus {
                 return;
             }
-            let viewport_now = st.borrow().viewport_h.max(1.0);
+            let viewport_h = st.borrow().viewport_h;
+            let viewport_now = if viewport_h > 1.0 { viewport_h } else { DEFAULT_LAYOUT_HEIGHT };
             let pending_now = {
                 let s = st.borrow();
                 s.pending_scroll.is_some()
@@ -423,14 +427,13 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                 offset += height;
             }
             let pending = s.pending_scroll.take();
-            let had_pending = pending.is_some()
-                || s.pending_anchor.is_some()
-                || s.pending_target.is_some()
-                || preserve_target.is_some();
+            let jumped = pending.is_some() || s.pending_anchor.is_some() || s.pending_target.is_some();
+            let had_pending = jumped || preserve_target.is_some();
             let anchor = s.pending_anchor.take();
             let target = s.pending_target.take();
             let viewport = s.viewport_h;
             let focus_row = list.iter().find(|r| r.chapter == focus).cloned();
+            let has_focus = focus_row.is_some();
             drop(s);
             if list.is_empty() {
                 return;
@@ -522,6 +525,12 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             } else {
                 let sy = st.borrow().scroll_y;
                 update_render_window(render_lo, render_hi, sy, viewport_now);
+            }
+            if jumped && has_focus {
+                cx.emit(ScrollViewEvent::Position {
+                    chapter: focus,
+                    fraction: pending.unwrap_or(0.0),
+                });
             }
             let _ = missing_any;
         }
@@ -691,8 +700,13 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             }
             let center = y + 1.0;
             let at_bottom = total > viewport + 0.5 && y + viewport + 0.5 >= total;
+            let current_chapter = st.borrow().chapter;
             let row = if at_bottom {
                 list.last().unwrap()
+            } else if total <= viewport + 0.5 {
+                list.iter()
+                    .find(|r| r.chapter == current_chapter)
+                    .unwrap_or_else(|| &list[0])
             } else {
                 list.iter()
                     .find(|r| center < r.offset + r.height)

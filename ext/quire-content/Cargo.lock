@@ -849,13 +849,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "quire-epub"
+name = "quire-content"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "nsh-core",
+ "quire-layout",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "zip",
+]
+
+[[package]]
+name = "quire-layout"
 version = "0.1.0"
 dependencies = [
  "nsh-core",
  "serde_json",
- "sha2 0.10.9",
- "zip",
 ]
 
 [[package]]

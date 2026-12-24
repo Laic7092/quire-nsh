@@ -35,10 +35,13 @@ export interface StoredMeta {
   author: string;
   format: BookFormat;
   toc: TocEntry[];
-  chapters: { title: string; src?: string }[];
+  chapters: { title: string; src?: string; start?: number; end?: number }[];
   images?: StoredImage[];
   fonts?: StoredFont[];
   cover?: StoredImage;
+  encoding?: string;
+  sourceHash?: string;
+  contentHash?: string;
   online?: OnlineBookRef;
 }
 
@@ -47,10 +50,13 @@ export interface BookMetaSource {
   author: string;
   format: BookFormat;
   toc: TocEntry[];
-  chapters: readonly { title: string; src?: string }[];
+  chapters: readonly { title: string; src?: string; start?: number; end?: number }[];
   images: readonly StoredImage[];
   fonts?: readonly StoredFont[];
   cover?: BookCover;
+  encoding?: string;
+  sourceHash?: string;
+  contentHash?: string;
   online?: OnlineBookRef;
 }
 
@@ -83,10 +89,15 @@ export function storedMetaOf(source: BookMetaSource): StoredMeta {
     chapters: source.chapters.map((chapter) => ({
       title: chapter.title,
       ...(chapter.src ? { src: chapter.src } : {}),
+      ...(chapter.start !== undefined ? { start: chapter.start } : {}),
+      ...(chapter.end !== undefined ? { end: chapter.end } : {}),
     })),
     ...(images.length > 0 ? { images } : {}),
     ...(fonts.length > 0 ? { fonts } : {}),
     ...(source.cover ? { cover: { key: source.cover.key, mime: source.cover.mime } } : {}),
+    ...(source.encoding ? { encoding: source.encoding } : {}),
+    ...(source.sourceHash ? { sourceHash: source.sourceHash } : {}),
+    ...(source.contentHash ? { contentHash: source.contentHash } : {}),
     ...(source.online ? { online: source.online } : {}),
   };
 }
@@ -111,6 +122,9 @@ export function storedMetaOfBook(book: BookText): StoredMeta {
     })),
     ...(book.fonts ? { fonts: book.fonts } : {}),
     ...(book.cover ? { cover: book.cover } : {}),
+    ...(book.encoding ? { encoding: book.encoding } : {}),
+    ...(book.sourceHash ? { sourceHash: book.sourceHash } : {}),
+    ...(book.contentHash ? { contentHash: book.contentHash } : {}),
     ...(book.online ? { online: book.online } : {}),
   });
 }
@@ -196,11 +210,26 @@ export function parseStoredMeta(raw: string): BookText | null {
       chapters: parsed.chapters.map((chapter) => ({
         title: String(chapter?.title ?? ""),
         ...(chapter?.src ? { src: String(chapter.src) } : {}),
+        ...(typeof chapter?.start === "number" && Number.isFinite(chapter.start)
+          ? { start: chapter.start }
+          : {}),
+        ...(typeof chapter?.end === "number" && Number.isFinite(chapter.end)
+          ? { end: chapter.end }
+          : {}),
       })),
       toc: Array.isArray(parsed.toc) ? parsed.toc : [],
       images,
       ...(fonts.length > 0 ? { fonts } : {}),
       ...(cover ? { cover } : {}),
+      ...(typeof parsed.encoding === "string" && parsed.encoding
+        ? { encoding: parsed.encoding }
+        : {}),
+      ...(typeof parsed.sourceHash === "string" && parsed.sourceHash
+        ? { sourceHash: parsed.sourceHash }
+        : {}),
+      ...(typeof parsed.contentHash === "string" && parsed.contentHash
+        ? { contentHash: parsed.contentHash }
+        : {}),
       ...(online ? { online } : {}),
     };
   } catch {

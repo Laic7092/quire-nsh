@@ -2,16 +2,10 @@
   "version": 2,
   "packages": [
     {
-      "name": "quire-epub",
+      "name": "quire-content",
       "version": "0.1.0",
-      "path": "ext/quire-epub",
-      "module": "quire-epub"
-    },
-    {
-      "name": "quire-layout",
-      "version": "0.1.0",
-      "path": "ext/quire-layout",
-      "module": "quire-layout"
+      "path": "ext/quire-content",
+      "module": "quire-content"
     },
     {
       "name": "quire-legado",

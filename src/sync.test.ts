@@ -1,28 +1,14 @@
 import { expect, test } from "nsh/test";
+import { QuireContent } from "quire-content";
 import {
   mergeCatalogs,
-  packBook,
   parseCatalog,
   planSyncOperations,
   sha256Hex,
-  unpackBook,
   type SyncCatalog,
 } from "./sync";
 import { emptyStats } from "./stats";
-import { DEFAULT_SETTINGS, type BookContent, type BookMeta } from "./types";
-
-const BOOK: BookContent = {
-  title: "拆开的书",
-  author: "某人",
-  format: "epub",
-  chapters: [
-    { title: "一", html: '<p>一</p><img src="quire-img:k1">', src: "a.xhtml" },
-    { title: "二", html: "<p>二</p>" },
-  ],
-  toc: [{ title: "一", chapter: 0 }],
-  images: [{ key: "k1", mime: "image/png", data: new Uint8Array([1, 2, 3, 4]) }],
-  cover: { key: "k1", mime: "image/png", data: new Uint8Array([1, 2, 3, 4]) },
-};
+import { DEFAULT_SETTINGS, type BookMeta } from "./types";
 
 function book(id: string, addedAt: number, extra: Partial<BookMeta> = {}): BookMeta {
   return {
@@ -58,16 +44,21 @@ function catalog(patch: Partial<SyncCatalog> = {}): SyncCatalog {
   };
 }
 
-test("packs and unpacks a book, hash stable", async () => {
-  const bytes = packBook(BOOK);
+test("packs and unpacks a source book, hash stable", async () => {
+  const meta = JSON.stringify({
+    title: "拆开的书",
+    author: "某人",
+    format: "txt",
+    toc: [{ title: "一", chapter: 0 }],
+    chapters: [{ title: "一", start: 0, end: 4 }],
+    encoding: "utf-8",
+  });
+  const source = new TextEncoder().encode("<p>一</p>");
+  const bytes = QuireContent.packBook(meta, source);
   const hash = await sha256Hex(bytes);
-  expect(await sha256Hex(packBook(BOOK))).toBe(hash);
-  const back = unpackBook(bytes);
-  expect(back?.title).toBe("拆开的书");
-  expect(back?.chapters[0].html).toContain("quire-img:k1");
-  expect(back?.chapters[1].html).toBe("<p>二</p>");
-  expect(Array.from(back?.images?.[0].data ?? [])).toEqual([1, 2, 3, 4]);
-  expect(Array.from(back?.cover?.data ?? [])).toEqual([1, 2, 3, 4]);
+  expect(await sha256Hex(QuireContent.packBook(meta, source))).toBe(hash);
+  expect(JSON.parse(QuireContent.unpackMeta(bytes)).title).toBe("拆开的书");
+  expect(Array.from(QuireContent.unpackSource(bytes))).toEqual(Array.from(source));
 });
 
 test("hashes bytes as SHA-256", async () => {

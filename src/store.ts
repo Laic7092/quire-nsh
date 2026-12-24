@@ -1,34 +1,28 @@
 import { Storage } from "nsh";
-import { exists, readFile } from "fs/promises";
-import { QuireEpub } from "quire-epub";
-import { parseEpub } from "./epub";
-import { inlineSvgImages, prepareChapter } from "./chapterPipeline";
-import { extractEpubImages, importEpubFiles, nativeEpubAvailable } from "./nativeEpub";
-import { decodeBytes } from "./text";
-import { bookStorage, bytesFromDataUrl, dataUrlOf } from "./bookStorage";
-import { sha256Hex } from "./hash";
-import { packBook } from "./pack";
+import { QuireContent } from "quire-content";
+import { bookDir, bookStorage, coverCacheBase, readCoverThumb, removeCoverThumb, storageRoot, writeCoverThumb } from "./bookStorage";
+import { fromBase64, toBase64 } from "./text";
+import {
+  encodeStoredMeta,
+  parseBookMeta,
+  parseReadingProgress,
+  parseStoredMeta,
+} from "./bookModel";
 import { findDuplicateBook } from "./dedupe";
-import { parseTxt } from "./txt";
-import { fetchOnlineChapterHtml } from "./legado/search";
-import { encodeStoredMeta, parseBookMeta, parseReadingProgress, parseStoredMeta, storedMetaOfBook } from "./bookModel";
 import { clearAnnotations } from "./annotations";
 import { normalizeSettings } from "./settings";
+import { fetchOnlineChapterHtml } from "./legado/search";
 import {
   DEFAULT_SETTINGS,
   DEFAULT_SHELF_VIEW,
-  type BookContent,
   type BookCover,
-  type BookFont,
   type BookFormat,
-  type BookImage,
-  type BookImageInfo,
   type BookMeta,
   type BookText,
   type ChapterPayload,
+  type OnlineBookRef,
   type ReaderSettings,
   type ReadingProgress,
-  type OnlineBookRef,
   type ShelfView,
 } from "./types";
 
@@ -36,26 +30,37 @@ const INDEX_KEY = "quire.index";
 const SETTINGS_KEY = "quire.settings";
 const SHELF_VIEW_KEY = "quire.shelf.view";
 const PROGRESS_PREFIX = "quire.progress.";
-const COVER_CACHE_PREFIX = "quire.cover.";
-
-export interface StoredSearchChapter {
-  version: number;
-  plain: string;
-  blocks: { id: string; start: number; end: number }[];
-}
 
 const open = new Map<string, BookText>();
-const images = new Map<string, string>();
-const IMAGE_CACHE_LIMIT = 96;
+const onlineChapters = new Map<string, string>();
+const ONLINE_CACHE_LIMIT = 6;
 
-function cacheImage(key: string, url: string): void {
-  if (images.has(key)) images.delete(key);
-  images.set(key, url);
-  while (images.size > IMAGE_CACHE_LIMIT) {
-    const oldest = images.keys().next().value;
+function rememberOnline(key: string, html: string): void {
+  if (onlineChapters.has(key)) onlineChapters.delete(key);
+  onlineChapters.set(key, html);
+  while (onlineChapters.size > ONLINE_CACHE_LIMIT) {
+    const oldest = onlineChapters.keys().next().value;
     if (oldest === undefined) break;
-    images.delete(oldest);
+    onlineChapters.delete(oldest);
   }
+}
+
+export function onlineChapterHtml(id: string, index: number): string | null {
+  return onlineChapters.get(`${id}:${index}`) ?? null;
+}
+
+function clearOnlineCache(id: string): void {
+  for (const key of Array.from(onlineChapters.keys())) {
+    if (key.startsWith(`${id}:`)) onlineChapters.delete(key);
+  }
+}
+
+function dataUrlOf(mime: string, bytes: Uint8Array): string {
+  return `data:${mime};base64,${toBase64(bytes)}`;
+}
+
+function bookAvailable(): boolean {
+  return storageRoot() !== null;
 }
 
 export async function loadLibrary(): Promise<BookMeta[]> {
@@ -76,58 +81,9 @@ export async function saveLibrary(books: BookMeta[]): Promise<void> {
   await Storage.setItem(INDEX_KEY, JSON.stringify(books));
 }
 
-async function writeInBatches<T>(
-  items: readonly T[],
-  write: (item: T, index: number) => Promise<void>,
-  batchSize = 8,
-): Promise<void> {
-  for (let start = 0; start < items.length; start += batchSize) {
-    const end = Math.min(items.length, start + batchSize);
-    await Promise.all(
-      items.slice(start, end).map((item, offset) => write(item, start + offset)),
-    );
-  }
-}
-
-export async function saveBook(id: string, content: BookContent): Promise<void> {
-  const storage = bookStorage(id);
-  const metaJson = encodeStoredMeta({
-    title: content.title,
-    author: content.author,
-    format: content.format,
-    toc: content.toc,
-    chapters: content.chapters,
-    images: (content.images ?? []).map((image) => ({
-      key: image.key,
-      mime: image.mime,
-      ...(image.width ? { width: image.width } : {}),
-      ...(image.height ? { height: image.height } : {}),
-    })),
-    ...(content.fonts ? { fonts: content.fonts } : {}),
-    ...(content.cover ? { cover: { key: content.cover.key, mime: content.cover.mime } } : {}),
-  });
-  try {
-    await writeInBatches(content.chapters, async (chapter, index) => {
-      await storage.writeChapter(index, chapter.html);
-      if (chapter.css) await storage.writeCss(index, chapter.css);
-    });
-    await writeInBatches(content.images ?? [], (image) =>
-      storage.writeBytes("img", image.key, image.data, image.mime),
-    );
-    await writeInBatches(content.fonts ?? [], (font) =>
-      storage.writeBytes("font", font.key, font.data, font.mime),
-    );
-    await storage.writeMeta(metaJson);
-  } catch (error) {
-    await storage.removeContent(parseStoredMeta(metaJson) ?? undefined).catch(() => {});
-    throw error;
-  }
-}
-
 export async function loadBook(id: string): Promise<BookText | null> {
   const cached = open.get(id);
   if (cached) return cached;
-
   const metaRaw = await bookStorage(id).readMeta();
   if (metaRaw === null) return null;
   const book = parseStoredMeta(metaRaw);
@@ -137,45 +93,45 @@ export async function loadBook(id: string): Promise<BookText | null> {
 }
 
 export async function loadCover(id: string): Promise<string | null> {
-  const book = open.get(id) ?? (await loadBook(id));
+  const book = open.get(id) ?? (await loadBook(id).catch(() => null));
   if (book?.cover) {
-    const cacheKey = `${id}:${book.cover.key}`;
-    let url = images.get(cacheKey);
-    if (url === undefined) {
-      url = await readImage(id, book.cover.key, book.cover.mime);
-      cacheImage(cacheKey, url);
-    }
-    if (url) return url;
-  }
-  const cached = await Storage.getItem(COVER_CACHE_PREFIX + id);
-  if (cached) return cached;
-  if (book?.online?.coverUrl) {
-    try {
-      const response = await fetch(book.online.coverUrl);
-      if (response.ok) {
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        if (bytes.length > 0) {
-          const header = response.headers.get("content-type") ?? "";
-          const mime = header.split(";")[0].trim() || "image/jpeg";
-          await saveCachedCover(id, mime, bytes);
-          return dataUrlOf(mime, bytes);
+    const cached = readCoverThumb(id, book.cover.mime);
+    if (cached && cached.length > 0) return dataUrlOf(book.cover.mime, cached);
+    const dir = bookDir(id);
+    const base = coverCacheBase(id);
+    if (dir && base && bookAvailable()) {
+      try {
+        const chosen = QuireContent.refreshCoverThumb(dir, base);
+        if (chosen && chosen !== book.cover.mime) {
+          const metaRaw = await bookStorage(id).readMeta();
+          if (metaRaw) {
+            const parsed = JSON.parse(metaRaw) as Record<string, unknown>;
+            if (parsed.cover && typeof parsed.cover === "object") {
+              parsed.cover = { ...(parsed.cover as Record<string, unknown>), mime: chosen };
+              await bookStorage(id).writeMeta(JSON.stringify(parsed));
+            }
+          }
+          book.cover = { ...book.cover, mime: chosen };
         }
+        const generated = readCoverThumb(id, book.cover.mime);
+        if (generated && generated.length > 0) return dataUrlOf(book.cover.mime, generated);
+      } catch {
       }
-    } catch {
     }
-    return book.online.coverUrl;
   }
+  if (book?.online?.coverUrl) return book.online.coverUrl;
   return null;
-}
-
-async function writeRawChapter(id: string, index: number, html: string): Promise<void> {
-  await bookStorage(id).writeChapter(index, html);
 }
 
 async function loadOnlineChapter(id: string, book: BookText, index: number): Promise<string> {
   const online = book.online;
   const info = book.chapters[index];
   if (!online || !info?.src) return "";
+  const key = `${id}:${index}`;
+  const cached = onlineChapters.get(key);
+  if (cached !== undefined) {
+    return QuireContent.normalizeChapterHtml(cached, info.src, "{}");
+  }
   try {
     const html = await fetchOnlineChapterHtml(
       online,
@@ -185,228 +141,95 @@ async function loadOnlineChapter(id: string, book: BookText, index: number): Pro
       info.title,
       info.src,
     );
-    await writeRawChapter(id, index, html).catch(() => {});
-    return html;
+    rememberOnline(key, html);
+    return QuireContent.normalizeChapterHtml(html, info.src, "{}");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return `<p>章节加载失败：${message.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</p>`;
   }
 }
 
-async function readChapterCss(id: string, index: number): Promise<string | null> {
-  return bookStorage(id).readCss(index);
-}
-
 export async function loadChapter(id: string, index: number): Promise<ChapterPayload> {
   const book = open.get(id) ?? (await loadBook(id));
-  let html = await bookStorage(id).readChapter(index);
-  if ((html === null || html.length === 0) && book?.online) {
-    html = await loadOnlineChapter(id, book, index);
+  if (book?.online && !bookStorage(id).dir) {
+    return { html: await loadOnlineChapter(id, book, index) };
   }
-  if (html === null) return { html: "" };
-  const imageInfo = book?.images ?? {};
-  if (book?.online) return { html: inlineSvgImages(await resolveImages(id, html, imageInfo)) };
-
-  const css = await readChapterCss(id, index);
-  const src = book?.chapters[index]?.src;
-  const prepared = prepareChapter(html, css, src, imageInfo);
-  return { ...prepared, html: inlineSvgImages(await resolveImages(id, prepared.html, imageInfo)) };
+  if (book?.online) {
+    const online = await loadOnlineChapter(id, book, index);
+    if (online) return { html: online };
+  }
+  const dir = bookDir(id);
+  if (!dir || !bookAvailable()) return { html: "" };
+  try {
+    const raw = QuireContent.readChapter(dir, index);
+    const parsed = JSON.parse(raw) as { html?: string; css?: string | null };
+    if (book) void QuireContent.prefetch(dir, index, book.chapters.length);
+    return {
+      html: parsed.html ?? "",
+      ...(typeof parsed.css === "string" && parsed.css ? { css: parsed.css } : {}),
+    };
+  } catch {
+    return { html: "" };
+  }
 }
 
-async function removeContentFiles(id: string, book: BookText | undefined): Promise<void> {
-  await bookStorage(id).removeContent(book);
+async function removeContentFiles(id: string): Promise<void> {
+  await bookStorage(id).removeContent();
   open.delete(id);
-  for (const key of Array.from(images.keys())) {
-    if (key.startsWith(`${id}:`)) images.delete(key);
-  }
+  clearOnlineCache(id);
 }
 
 export async function deleteContent(id: string): Promise<void> {
   await loadBook(id).catch(() => null);
-  await removeContentFiles(id, open.get(id));
+  const book = open.get(id);
+  await removeContentFiles(id);
+  removeCoverThumb(id, book?.cover?.mime);
   await Storage.removeItem(PROGRESS_PREFIX + id);
-  await Storage.removeItem(COVER_CACHE_PREFIX + id);
   await clearAnnotations(id);
 }
 
 export async function releaseContent(id: string): Promise<void> {
-  const cover = await readCoverBytes(id).catch(() => null);
-  if (cover) await saveCachedCover(id, cover.mime, cover.bytes);
-  await loadBook(id).catch(() => null);
-  await removeContentFiles(id, open.get(id));
+  await removeContentFiles(id);
 }
 
-async function resolveImages(
-  id: string,
-  html: string,
-  imageInfo: Record<string, BookImageInfo>,
-): Promise<string> {
-  if (!html.includes("quire-img:")) return html;
-  const keys = new Set<string>();
-  for (const match of html.matchAll(/quire-img:([^"'\s>]+)/g)) keys.add(match[1]);
-  await ensureImages(id, keys, imageInfo);
-  for (const key of keys) {
-    const cacheKey = `${id}:${key}`;
-    let url = images.get(cacheKey);
-    if (url === undefined) {
-      url = await readImage(id, key, imageInfo[key]?.mime ?? "image/jpeg");
-      cacheImage(cacheKey, url);
-    }
-    html = html.split(`quire-img:${key}`).join(url);
-  }
-  return html;
-}
-
-export async function readRawChapter(id: string, index: number): Promise<string> {
-  return (await bookStorage(id).readChapter(index)) ?? "";
-}
-
-export async function loadSearchCache(
-  id: string,
-  index: number,
-  version: number,
-): Promise<StoredSearchChapter | null> {
-  const raw = await bookStorage(id).readSearch(index);
-  if (raw === null) return null;
+export async function loadFontBytes(id: string, key: string): Promise<Uint8Array | null> {
+  const dir = bookDir(id);
+  if (!dir || !bookAvailable()) return null;
   try {
-    const parsed = JSON.parse(raw) as Partial<StoredSearchChapter>;
-    if (parsed.version !== version || typeof parsed.plain !== "string") return null;
-    if (!Array.isArray(parsed.blocks)) return null;
-    const blocks: StoredSearchChapter["blocks"] = [];
-    for (const block of parsed.blocks) {
-      if (
-        !block ||
-        typeof block.id !== "string" ||
-        typeof block.start !== "number" ||
-        typeof block.end !== "number"
-      ) {
-        return null;
-      }
-      blocks.push({ id: block.id, start: block.start, end: block.end });
-    }
-    return { version: parsed.version, plain: parsed.plain, blocks };
+    return QuireContent.readFont(dir, key);
   } catch {
     return null;
   }
 }
 
-export async function saveSearchCache(
-  id: string,
-  index: number,
-  record: StoredSearchChapter,
-): Promise<void> {
-  await bookStorage(id).writeSearch(index, JSON.stringify(record));
-}
-
-async function ensureImages(
-  id: string,
-  keys: Iterable<string>,
-  info: Record<string, BookImageInfo>,
-): Promise<void> {
-  const dir = bookStorage(id).dir;
-  if (!dir || !nativeEpubAvailable()) return;
-  const source = `${dir}/source.epub`;
-  if (!(await exists(source).catch(() => false))) return;
-  const missing: { key: string; path: string }[] = [];
-  for (const key of keys) {
-    const path = info[key]?.path;
-    if (!path) continue;
-    if (await exists(`${dir}/img/${key}`).catch(() => false)) continue;
-    missing.push({ key, path });
-  }
-  if (missing.length === 0) return;
-  await extractEpubImages(source, `${dir}/img`, missing);
-}
-
-async function readImageBytes(id: string, key: string, mime: string): Promise<Uint8Array | null> {
-  const storage = bookStorage(id);
-  const bytes = await storage.readBytes("img", key, mime);
-  if (bytes) return bytes;
-  if (!storage.dir) return null;
-  await ensureImages(id, [key], open.get(id)?.images ?? {}).catch(() => {});
-  return storage.readBytes("img", key, mime);
-}
-
-export async function exportBookContent(id: string): Promise<BookContent | null> {
-  const book = await loadBook(id);
-  if (!book) return null;
-
-  const chapters: BookContent["chapters"] = [];
-  for (let index = 0; index < book.chapters.length; index++) {
-    const info = book.chapters[index];
-    const css = await readChapterCss(id, index);
-    chapters.push({
-      title: info.title,
-      ...(info.src ? { src: info.src } : {}),
-      html: await readRawChapter(id, index),
-      ...(css ? { css } : {}),
-    });
-  }
-
-  const fonts: BookFont[] = [];
-  for (const font of book.fonts ?? []) {
-    const bytes = await loadFontBytes(id, font.key);
-    if (bytes) fonts.push({ ...font, data: bytes });
-  }
-  const images: BookImage[] = [];
-  let cover: BookImage | undefined;
-  for (const [key, info] of Object.entries(book.images)) {
-    const bytes = await readImageBytes(id, key, info.mime);
-    if (!bytes) continue;
-    const image: BookImage = {
-      key,
-      mime: info.mime,
-      ...(info.width ? { width: info.width } : {}),
-      ...(info.height ? { height: info.height } : {}),
-      data: bytes,
-    };
-    images.push(image);
-    if (book.cover?.key === key) {
-      cover = { ...image, mime: book.cover.mime };
-    }
-  }
-  if (book.cover && !cover) {
-    const bytes = await readImageBytes(id, book.cover.key, book.cover.mime);
-    if (bytes) {
-      cover = { key: book.cover.key, mime: book.cover.mime, data: bytes };
-      if (!images.some((image) => image.key === cover!.key)) images.push(cover);
-    }
-  }
-
-  return {
-    title: book.title,
-    author: book.author,
-    format: book.format,
-    chapters,
-    toc: book.toc,
-    images,
-    ...(fonts.length > 0 ? { fonts } : {}),
-    ...(cover ? { cover } : {}),
-  };
-}
-
 export async function readCoverBytes(
   id: string,
 ): Promise<{ mime: string; bytes: Uint8Array } | null> {
-  await loadBook(id).catch(() => null);
-  const book = open.get(id);
+  const book = await loadBook(id).catch(() => null);
   if (book?.cover) {
-    const bytes = await readImageBytes(id, book.cover.key, book.cover.mime);
-    if (bytes) return { mime: book.cover.mime, bytes };
-  }
-  const cached = await Storage.getItem(COVER_CACHE_PREFIX + id);
-  if (cached?.startsWith("data:")) {
-    const comma = cached.indexOf(",");
-    const semi = cached.indexOf(";");
-    const mime = semi > 5 && semi < comma ? cached.slice(5, semi) : "image/jpeg";
-    const bytes = bytesFromDataUrl(cached);
-    if (bytes) return { mime, bytes };
+    const bytes = readCoverThumb(id, book.cover.mime);
+    if (bytes && bytes.length > 0) return { mime: book.cover.mime, bytes };
+    const dir = bookDir(id);
+    const base = coverCacheBase(id);
+    if (dir && base && bookAvailable()) {
+      try {
+        const raw = QuireContent.readCover(dir, base);
+        const parsed = JSON.parse(raw) as { mime?: string; dataUrl?: string };
+        if (parsed.mime && parsed.dataUrl) {
+          const comma = parsed.dataUrl.indexOf(",");
+          if (comma >= 0) {
+            return { mime: parsed.mime, bytes: fromBase64(parsed.dataUrl.slice(comma + 1)) };
+          }
+        }
+      } catch {
+      }
+    }
   }
   return null;
 }
 
 export async function saveCachedCover(id: string, mime: string, bytes: Uint8Array): Promise<void> {
-  await Storage.setItem(COVER_CACHE_PREFIX + id, dataUrlOf(mime, bytes));
+  writeCoverThumb(id, mime, bytes);
 }
 
 export interface BookMetadataEdit {
@@ -428,21 +251,36 @@ export async function updateBookMetadata(
 ): Promise<BookMetadataResult> {
   await loadBook(id).catch(() => null);
   const book = open.get(id);
+  const storage = bookStorage(id);
+  const metaRaw = await storage.readMeta().catch(() => null);
+  const metaObj = metaRaw ? (JSON.parse(metaRaw) as Record<string, unknown>) : null;
   const result: BookMetadataResult = { title: edit.title, author: edit.author };
 
   if (edit.cover === null) {
     result.cover = null;
-    await Storage.removeItem(COVER_CACHE_PREFIX + id).catch(() => {});
+    removeCoverThumb(id);
     if (book) delete book.cover;
+    if (metaObj) delete metaObj.cover;
   } else if (edit.cover) {
     const key = `cover-${Date.now().toString(36)}`;
-    const cover: BookCover = { key, mime: edit.cover.mime };
+    let mime = edit.cover.mime;
+    const base = coverCacheBase(id);
+    if (base && bookAvailable()) {
+      try {
+        mime = QuireContent.saveCoverThumb(base, edit.cover.mime, edit.cover.bytes) || mime;
+      } catch {
+        writeCoverThumb(id, mime, edit.cover.bytes);
+      }
+    } else {
+      writeCoverThumb(id, mime, edit.cover.bytes);
+    }
+    const previous = book?.cover?.mime ?? (metaObj?.cover as { mime?: string } | undefined)?.mime;
+    if (previous && previous !== mime) removeCoverThumb(id, previous);
+    const cover: BookCover = { key, mime };
     result.cover = cover;
-    cacheImage(`${id}:${key}`, dataUrlOf(edit.cover.mime, edit.cover.bytes));
-    await saveCachedCover(id, edit.cover.mime, edit.cover.bytes);
-    await bookStorage(id).writeBytes("img", key, edit.cover.bytes, edit.cover.mime);
+    if (metaObj) metaObj.cover = { key, mime };
     if (book) {
-      book.images[key] = { mime: edit.cover.mime };
+      book.images[key] = { mime };
       book.cover = cover;
     }
   }
@@ -455,22 +293,19 @@ export async function updateBookMetadata(
       book.online = rest;
       result.online = rest;
     }
-    await bookStorage(id).writeMeta(JSON.stringify(storedMetaOfBook(book)));
+  }
+  if (metaObj) {
+    metaObj.title = edit.title;
+    metaObj.author = edit.author;
+    if (edit.cover !== undefined && metaObj.online && typeof metaObj.online === "object") {
+      const online = { ...(metaObj.online as Record<string, unknown>) };
+      delete online.coverUrl;
+      metaObj.online = online;
+    }
+    await storage.writeMeta(JSON.stringify(metaObj));
   }
 
   return result;
-}
-
-export async function loadFontBytes(id: string, key: string): Promise<Uint8Array | null> {
-  const book = open.get(id) ?? (await loadBook(id));
-  const font = book?.fonts?.find((item) => item.key === key);
-  if (font && font.data.length > 0) return font.data;
-  return bookStorage(id).readBytes("font", key, font?.mime ?? "font/ttf");
-}
-
-async function readImage(id: string, key: string, mime: string): Promise<string> {
-  const bytes = await readImageBytes(id, key, mime);
-  return bytes ? dataUrlOf(mime, bytes) : "";
 }
 
 export async function loadShelfView(): Promise<ShelfView> {
@@ -550,8 +385,18 @@ export async function saveOnlineBook(input: {
   let cover: BookCover | undefined;
   if (input.cover) {
     const key = `cover-${Date.now().toString(36)}`;
-    cover = { key, mime: input.cover.mime };
-    await storage.writeBytes("img", key, input.cover.bytes, input.cover.mime);
+    let mime = input.cover.mime;
+    const base = coverCacheBase(id);
+    if (base && bookAvailable()) {
+      try {
+        mime = QuireContent.saveCoverThumb(base, input.cover.mime, input.cover.bytes) || mime;
+      } catch {
+        writeCoverThumb(id, mime, input.cover.bytes);
+      }
+    } else {
+      writeCoverThumb(id, mime, input.cover.bytes);
+    }
+    cover = { key, mime };
   }
   const metaJson = encodeStoredMeta({
     title: input.name,
@@ -635,49 +480,14 @@ export async function importBook(
 ): Promise<BookMeta> {
   const format = formatOf(name);
   if (!format) throw new Error("只支持 EPUB 和 TXT 文件");
-  const fallbackTitle = titleOf(name);
-
-  let content: BookContent;
-  if (format === "epub") {
-    content = await parseEpub(bytes, fallbackTitle);
-  } else {
-    const decoded = decodeBytes(bytes);
-    content = parseTxt(decoded.text, fallbackTitle);
+  if (!bookAvailable()) throw new Error("当前平台不支持导入书籍");
+  const temp = `${storageRoot()}/.import-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.${format}`;
+  try {
+    QuireContent.writeBytes(temp, bytes);
+    return await importBookPath(name, temp, existingBooks, options);
+  } finally {
+    QuireContent.removeFile(temp);
   }
-
-  if (content.chapters.length === 0) throw new Error("这本书里没有能读的内容");
-  if (!content.title.trim()) content.title = fallbackTitle;
-  if (options?.title?.trim()) content.title = options.title.trim();
-  if (options?.author !== undefined) content.author = options.author.trim();
-
-  const contentHash = await sha256Hex(packBook(content));
-  const sourceHash = await sha256Hex(bytes);
-  const existing = findDuplicateBook(existingBooks, {
-    title: content.title,
-    author: content.author,
-    contentHash,
-    sourceHash,
-  });
-  if (existing) throw new DuplicateBookError(existing, contentHash);
-
-  const id = newId();
-  await saveBook(id, content);
-
-  return {
-    id,
-    title: content.title,
-    author: content.author,
-    format,
-    chapters: content.chapters.length,
-    addedAt: Date.now(),
-    openedAt: 0,
-    percent: 0,
-    local: true,
-    cloud: false,
-    contentHash,
-    sourceHash,
-    ...(content.cover ? { cover: { key: content.cover.key, mime: content.cover.mime } } : {}),
-  };
 }
 
 export async function importBookPath(
@@ -688,64 +498,76 @@ export async function importBookPath(
 ): Promise<BookMeta> {
   const format = formatOf(name);
   if (!format) throw new Error("只支持 EPUB 和 TXT 文件");
+  if (!bookAvailable()) throw new Error("当前平台不支持导入书籍");
   const fallbackTitle = titleOf(name);
 
-  if (format === "epub" && process.dataDir && nativeEpubAvailable()) {
-    const id = newId();
-    const storage = bookStorage(id);
-    if (!storage.dir) throw new Error("没有可用的数据目录");
-    const dir = storage.dir;
-    try {
-      const prepared = await importEpubFiles(path, dir, fallbackTitle);
-      let title = prepared.title.trim() || fallbackTitle;
-      let author = prepared.author;
-      if (options?.title?.trim()) title = options.title.trim();
-      if (options?.author !== undefined) author = options.author.trim();
-      const contentHash = prepared.sourceHash;
-      const sourceHash = prepared.sourceHash;
-      const existing = findDuplicateBook(existingBooks, {
-        title,
-        author,
-        contentHash,
-        sourceHash,
-      });
-      if (existing) throw new DuplicateBookError(existing, contentHash);
+  const sourceHash = QuireContent.sha256File(path);
+  const existingSource = findDuplicateBook(existingBooks, {
+    title: fallbackTitle,
+    author: "",
+    sourceHash,
+  });
+  if (existingSource) throw new DuplicateBookError(existingSource, sourceHash);
 
-      const metaJson = encodeStoredMeta({
-        title,
-        author,
-        format: "epub",
-        toc: prepared.toc,
-        chapters: prepared.chapters,
-        images: prepared.images,
-        fonts: prepared.fonts,
-        ...(prepared.cover ? { cover: prepared.cover } : {}),
-      });
-      await bookStorage(id).writeMeta(metaJson);
-      open.delete(id);
-      return {
-        id,
-        title,
-        author,
-        format: "epub",
-        chapters: prepared.chapters.length,
-        addedAt: Date.now(),
-        openedAt: 0,
-        percent: 0,
-        local: true,
-        cloud: false,
-        contentHash,
-        sourceHash,
-        ...(prepared.cover ? { cover: prepared.cover } : {}),
-      };
-    } catch (error) {
-      await storage.removeContent(undefined).catch(() => {});
-      throw error;
-    }
+  const id = newId();
+  const storage = bookStorage(id);
+  if (!storage.dir) throw new Error("没有可用的数据目录");
+  const base = coverCacheBase(id);
+  if (!base) throw new Error("没有可用的封面缓存目录");
+  const optionsJson = JSON.stringify({
+    ...(options?.title !== undefined ? { title: options.title } : {}),
+    ...(options?.author !== undefined ? { author: options.author } : {}),
+  });
+
+  try {
+    const metaJson = QuireContent.importBook(
+      storage.dir,
+      path,
+      format,
+      fallbackTitle,
+      optionsJson,
+      base,
+    );
+    const parsed = JSON.parse(metaJson) as {
+      title?: string;
+      author?: string;
+      sourceHash?: string;
+      contentHash?: string;
+      cover?: BookCover;
+      chapters?: unknown[];
+    };
+    const title = (parsed.title ?? fallbackTitle).trim() || fallbackTitle;
+    const author = parsed.author ?? "";
+    const contentHash = parsed.contentHash ?? parsed.sourceHash ?? sourceHash;
+    const existing = findDuplicateBook(existingBooks, {
+      title,
+      author,
+      contentHash,
+      sourceHash,
+    });
+    if (existing) throw new DuplicateBookError(existing, contentHash);
+    open.delete(id);
+
+    return {
+      id,
+      title,
+      author,
+      format,
+      chapters: parsed.chapters?.length ?? 0,
+      addedAt: Date.now(),
+      openedAt: 0,
+      percent: 0,
+      local: true,
+      cloud: false,
+      contentHash,
+      sourceHash: parsed.sourceHash ?? sourceHash,
+      ...(parsed.cover ? { cover: parsed.cover } : {}),
+    };
+  } catch (error) {
+    await storage.removeContent().catch(() => {});
+    removeCoverThumb(id);
+    throw error;
   }
-
-  const bytes = await readFile(path);
-  return importBook(name, bytes, existingBooks, options);
 }
 
 export async function importBookFile(
@@ -755,27 +577,25 @@ export async function importBookFile(
   options?: { title?: string; author?: string },
 ): Promise<BookMeta> {
   const format = formatOf(name);
-  if (format === "epub" && process.dataDir && nativeEpubAvailable()) {
-    const temp = `${process.dataDir}/.import-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.epub`;
-    try {
-      const chunkSize = 1024 * 1024;
-      let first = true;
-      for (let offset = 0; offset < file.size; offset += chunkSize) {
-        const slice = file.slice(offset, Math.min(offset + chunkSize, file.size));
-        const bytes = new Uint8Array(await slice.arrayBuffer());
-        if (first) {
-          QuireEpub.writeBytes(temp, bytes);
-          first = false;
-        } else {
-          QuireEpub.appendBytes(temp, bytes);
-        }
+  if (!format) throw new Error("只支持 EPUB 和 TXT 文件");
+  if (!bookAvailable()) throw new Error("当前平台不支持导入书籍");
+  const temp = `${storageRoot()}/.import-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.${format}`;
+  try {
+    const chunkSize = 1024 * 1024;
+    let first = true;
+    for (let offset = 0; offset < file.size; offset += chunkSize) {
+      const slice = file.slice(offset, Math.min(offset + chunkSize, file.size));
+      const chunk = new Uint8Array(await slice.arrayBuffer());
+      if (first) {
+        QuireContent.writeBytes(temp, chunk);
+        first = false;
+      } else {
+        QuireContent.appendBytes(temp, chunk);
       }
-      if (first) QuireEpub.writeBytes(temp, new Uint8Array(0));
-      return await importBookPath(name, temp, existingBooks, options);
-    } finally {
-      QuireEpub.removeFile(temp);
     }
+    if (first) QuireContent.writeBytes(temp, new Uint8Array(0));
+    return await importBookPath(name, temp, existingBooks, options);
+  } finally {
+    QuireContent.removeFile(temp);
   }
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  return importBook(name, bytes, existingBooks, options);
 }

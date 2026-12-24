@@ -1,10 +1,3 @@
-use nsh_core::prelude::*;
-
-#[native_module("quire-layout")]
-fn native(registry: &mut Registry) {
-    registry.module::<QuireLayout>();
-}
-
 pub mod api {
     use super::richflow;
 
@@ -23,15 +16,9 @@ pub mod api {
     pub fn image_sources(html: &str) -> String {
         richflow::image_sources(html)
     }
-}
 
-#[module]
-pub struct QuireLayout;
-
-#[module]
-impl QuireLayout {
-    pub fn extract_search_text(html: String, format: String, title: String) -> String {
-        richflow::extract_search_text(&html, &format, &title)
+    pub fn extract_search_text(html: &str, format: &str, title: &str) -> String {
+        richflow::extract_search_text(html, format, title)
     }
 }
 
