@@ -15,7 +15,6 @@ import {
   type Accessor,
   type ViewRef,
 } from "nsh";
-import { Haptics } from "nsh/mobile";
 import {
   loadAnnotations,
   newAnnotationId,
@@ -415,7 +414,6 @@ export function Reader(props: ReaderProps) {
       mark: entry.mark,
       searchHitIndex: entry.searchHitIndex,
     });
-    if (isMobile()) Haptics.selection();
   }
 
   function handleBack() {
@@ -447,7 +445,6 @@ export function Reader(props: ReaderProps) {
 
   function handleLink(fromChapter: number, url: string) {
     tapSuppressedUntil = Date.now() + 350;
-    if (isMobile()) Haptics.selection();
     followLink(
       url,
       linkDestination(props.content.chapters, fromChapter, url),
@@ -464,7 +461,6 @@ export function Reader(props: ReaderProps) {
         .catch(() => showToast("复制链接失败"));
       return;
     }
-    if (isMobile()) Haptics.impact("light");
     followLink(
       url,
       linkDestination(props.content.chapters, fromChapter, url),
@@ -472,7 +468,6 @@ export function Reader(props: ReaderProps) {
   }
 
   function openTocEntry(entry: TocEntry) {
-    if (isMobile()) Haptics.selection();
     tocOpen.set(false);
     jumpTo(entry.chapter, 0, { anchor: entry.anchor });
   }
@@ -682,7 +677,6 @@ export function Reader(props: ReaderProps) {
     tapSuppressedUntil = Date.now() + 350;
     const item = annotations().find((entry) => entry.id === id);
     if (!item) return;
-    if (isMobile()) Haptics.selection();
     if (action === "copy") {
       copyAnnotationText(item);
     } else if (action === "note") {

@@ -1,10 +1,36 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { effect, Image, Scroll, signal, Text, View } from "nsh";
 import { fetchOnlineChapterHtml } from "../legado/search";
 import type { EngineBook, EngineChapter } from "../legado/types";
 import { htmlToText } from "../text";
 import { Page } from "../ui/Page";
 import { LoadingBar } from "../ui/Loading";
 import { messageOf } from "../theme";
+
+function chapterImages(html: string): string[] {
+  const images: string[] = [];
+  for (const match of html.matchAll(/<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi)) {
+    const src = match[1]?.trim();
+    if (src) images.push(src);
+  }
+  return images;
+}
+
+function ChapterImage(props: { src: string; index: number }) {
+  const ratio = signal(0.7);
+  return (
+    <Image
+      testID={`chapter-preview-image-${props.index}`}
+      src={props.src}
+      fadeDuration={0}
+      onLoad={(event) => {
+        if (event.size.width > 0 && event.size.height > 0) {
+          ratio.set(event.size.width / event.size.height);
+        }
+      }}
+      style={{ width: "100%", aspectRatio: ratio(), borderRadius: 2 }}
+    />
+  );
+}
 
 function chapterParagraphs(html: string): string[] {
   const withBreaks = html
@@ -26,12 +52,14 @@ export function ChapterPreviewPage(props: {
   const busy = signal(true);
   const error = signal("");
   const paragraphs = signal<string[]>([]);
+  const images = signal<string[]>([]);
 
   effect(() => {
     let active = true;
     busy.set(true);
     error.set("");
     paragraphs.set([]);
+    images.set([]);
     void fetchOnlineChapterHtml(
       {
         sourceId: props.sourceId,
@@ -48,6 +76,7 @@ export function ChapterPreviewPage(props: {
     )
       .then((html) => {
         if (!active) return;
+        images.set(chapterImages(html));
         paragraphs.set(chapterParagraphs(html));
       })
       .catch((reason) => {
@@ -95,6 +124,13 @@ export function ChapterPreviewPage(props: {
               <Text testID="chapter-preview-error" class="text-sm text-destructive">
                 {error()}
               </Text>
+            </If>
+            <If when={images().length > 0}>
+              <View class="gap-3">
+                <Each of={images()} key={(src) => src}>
+                  {(src, index) => <ChapterImage src={src()} index={index()} />}
+                </Each>
+              </View>
             </If>
             <If when={paragraphs().length > 0}>
               <View class="gap-3">

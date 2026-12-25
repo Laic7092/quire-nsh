@@ -18,7 +18,6 @@ import { loadRssSources, sourcesRevision } from "../legado/sources";
 import type { RssArticle, RssSourceEntry } from "../legado/types";
 import { messageOf } from "../theme";
 import { EmptyState } from "../ui/EmptyState";
-import { hapticImpact, hapticSelection } from "../ui/haptics";
 import { LoadingBar } from "../ui/Loading";
 import { Page } from "../ui/Page";
 import { ICON_SIZE, touchHitSlop, touchTargetSize } from "../ui/tokens";
@@ -29,6 +28,7 @@ import { SourceWebView, type WebPage } from "./SourceWebView";
 
 export interface RssPageProps {
   onBack: () => void;
+  backLabel?: string;
 }
 
 export function RssPage(props: RssPageProps) {
@@ -160,7 +160,6 @@ export function RssPage(props: RssPageProps) {
   }
 
   function selectRssSource(source: RssSourceEntry) {
-    hapticSelection();
     rssSourceId.set(source.id);
     const sort = rssCategoriesFor(source)[0]?.url ?? "";
     rssSortUrl.set(sort);
@@ -170,7 +169,6 @@ export function RssPage(props: RssPageProps) {
   function selectRssSort(url: string) {
     const source = rssSource();
     if (!source) return;
-    hapticSelection();
     rssSortUrl.set(url);
     void loadRss(source, url, false);
   }
@@ -179,7 +177,6 @@ export function RssPage(props: RssPageProps) {
     const source = rssSource();
     const next = rssNextUrl();
     if (!source || !next || rssBusy()) return;
-    hapticImpact();
     void loadRss(source, next, true);
   }
 
@@ -203,16 +200,13 @@ export function RssPage(props: RssPageProps) {
     const source = rssSource();
     if (id === "open") {
       if (!source) return;
-      hapticImpact();
       openArticle(source, article);
     } else if (id === "openWeb") {
       if (!article.link) return;
-      hapticImpact();
       articleOpen.set(false);
       web.set({ url: article.link, title: article.title || "文章", note: "订阅文章" });
     } else if (id === "copyLink") {
       if (!article.link) return;
-      hapticImpact();
       void Clipboard.writeText(article.link).catch(() => {});
     }
   }
@@ -224,7 +218,7 @@ export function RssPage(props: RssPageProps) {
       testID="discover-rss-page"
       iosHeaderItems={iosHeaderItems()}
       actions={sourceMenu}
-      desktopBack={{ label: "返回发现", testID: "discover-rss-back", onPress: props.onBack }}
+      desktopBack={{ label: props.backLabel ?? "返回发现", testID: "discover-rss-back", onPress: props.onBack }}
       desktopSubtitle={rssSource()?.name ?? ""}
     >
       <View class="flex-1 bg-background">
@@ -318,7 +312,6 @@ export function RssPage(props: RssPageProps) {
               article={article()}
               testID={`discover-rss-article-${index()}`}
               onPress={() => {
-                hapticImpact();
                 const source = rssSource();
                 if (source) void openArticle(source, article());
               }}

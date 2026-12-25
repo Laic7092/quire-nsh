@@ -12,7 +12,6 @@ import {
   type Accessor,
 } from "nsh";
 import { AlertDialog } from "nsh/base";
-import { Haptics } from "nsh/mobile";
 import backIcon from "./icons/back.svg";
 import resetIcon from "./icons/reset.svg";
 import { loadCover } from "./store";
@@ -52,7 +51,6 @@ import type { BookMeta } from "./types";
 import { IconButton } from "./ui/IconButton";
 import { LargeTitleHeader, largeTitleHeaderHeight } from "./ui/LargeTitleHeader";
 import { Page } from "./ui/Page";
-import { isMobile } from "./ui/surface";
 import { STATS, TAB_BAR_INSET, TAB_PAGE_BOTTOM } from "./ui/tokens";
 
 export interface StatsPageProps {
@@ -62,7 +60,6 @@ export interface StatsPageProps {
 }
 
 export function StatsPage(props: StatsPageProps) {
-  const mobile = isMobile();
   const scroll = createAnimatedValue(0);
   const headerHeight = computed(() => largeTitleHeaderHeight() + safeArea().top);
   const wide = computed(() => windowSize().width >= 720);
@@ -128,20 +125,17 @@ export function StatsPage(props: StatsPageProps) {
 
   function selectRange(next: 7 | 30) {
     if (range() === next) return;
-    if (mobile) Haptics.selection();
     range.set(next);
     hoverDay.set(null);
   }
 
   async function changeGoal(minutes: number) {
     if (stats().goalMinutes === minutes) return;
-    if (mobile) Haptics.selection();
     const next = await setGoalMinutes(minutes).catch(() => null);
     if (next) stats.set(next);
   }
 
   async function confirmReset() {
-    if (mobile) Haptics.impact("light");
     const result = await AlertDialog.show({
       title: "重置阅读统计？",
       description: "累计时长、翻页数、成就和每日记录会清空，书架和阅读进度不受影响。",

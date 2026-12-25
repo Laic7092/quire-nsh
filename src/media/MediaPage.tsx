@@ -1,6 +1,5 @@
-import { computed, effect, List, platform, safeArea, signal, Text, token, View, type Accessor, type HeaderItem } from "nsh";
+import { computed, effect, List, safeArea, signal, Text, token, View, type Accessor, type HeaderItem } from "nsh";
 import { AlertDialog, ContextMenu, Menu, MenuItem, MenuSeparator, type MenuButtonItem } from "nsh/base";
-import { Icon as TabBarIcon, TabBar, type TabBarItem } from "nsh/mobile";
 import checkCircleIcon from "../icons/check-circle.svg";
 import moreIcon from "../icons/more.svg";
 import { BookCover } from "../ui/BookCover";
@@ -8,8 +7,9 @@ import { CheckMark } from "../ui/CheckMark";
 import { EmptyState } from "../ui/EmptyState";
 import { IconButton } from "../ui/IconButton";
 import { Page } from "../ui/Page";
+import { ToolBar } from "../ui/ToolBar";
 import { TextButton } from "../ui/TextButton";
-import { isIOS, isMobile } from "../ui/surface";
+import { isMobile } from "../ui/surface";
 import { DELETE_TAB_SVG, DONE_TAB_SVG, SELECT_ALL_TAB_SVG } from "../ui/tabIcons";
 import { TAB_BAR_INSET, TAB_PAGE_BOTTOM, touchRowClass } from "../ui/tokens";
 import {
@@ -110,7 +110,6 @@ function MediaRow(props: {
             height={72}
             titleSize={9}
             pad={4}
-            radius={7}
           />
           <View class="flex-1">
             <View>
@@ -137,6 +136,7 @@ export function MediaPage(props: {
   onOpen: (entry: MediaEntry) => void;
   onOpenDiscover: () => void;
   onBack?: () => void;
+  backLabel?: string;
   onSelectingChange?: (selecting: boolean) => void;
 }) {
   const entries = signal<MediaEntry[]>([]);
@@ -209,12 +209,6 @@ export function MediaPage(props: {
     }
   }
 
-  function handleSelectionTab(event: { index: number }) {
-    if (event.index === 0) toggleAllSelected();
-    else if (event.index === 1) void deleteEntries(selectedEntries());
-    else if (event.index === 2) toggleSelecting();
-  }
-
   const iosHeaderItems = (): HeaderItem[] =>
     selecting()
       ? [
@@ -234,29 +228,6 @@ export function MediaPage(props: {
           },
         ];
 
-  const selectionTabItems = (): TabBarItem[] =>
-    isIOS()
-      ? [
-          {
-            title: allSelected() ? "取消全选" : "全选",
-            icon: (
-              <TabBarIcon
-                symbol={allSelected() ? "checkmark.circle.fill" : "checkmark.circle"}
-              />
-            ),
-          },
-          { title: "删除", icon: <TabBarIcon symbol="trash" /> },
-          { title: "完成", icon: <TabBarIcon symbol="checkmark" /> },
-        ]
-      : [
-          {
-            title: allSelected() ? "取消全选" : "全选",
-            icon: <TabBarIcon svg={SELECT_ALL_TAB_SVG} />,
-          },
-          { title: "删除", icon: <TabBarIcon svg={DELETE_TAB_SVG} /> },
-          { title: "完成", icon: <TabBarIcon svg={DONE_TAB_SVG} /> },
-        ];
-
   return (
     <Page
       title={selecting() ? `已选 ${selectedCount()} 项` : "媒体"}
@@ -265,7 +236,7 @@ export function MediaPage(props: {
       testID="media-nav"
       desktopBack={
         props.onBack
-          ? { label: "返回发现", testID: "media-back", onPress: props.onBack }
+          ? { label: props.backLabel ?? "返回发现", testID: "media-back", onPress: props.onBack }
           : undefined
       }
       iosHeaderItems={iosHeaderItems()}
@@ -368,16 +339,28 @@ export function MediaPage(props: {
           </List>
         </If>
         <If when={selecting() && isMobile()}>
-          <TabBar
+          <ToolBar
             testID="media-batch-bar"
-            items={selectionTabItems()}
-            selectedIndex={-1}
-            onChange={handleSelectionTab}
-            class={
-              platform.os === "android"
-                ? "absolute inset-x-0 bottom-0 bg-background"
-                : "absolute inset-x-0 bottom-0"
-            }
+            actions={[
+              {
+                title: allSelected() ? "取消全选" : "全选",
+                symbol: allSelected() ? "checkmark.circle.fill" : "checkmark.circle",
+                svg: SELECT_ALL_TAB_SVG,
+                onPress: toggleAllSelected,
+              },
+              {
+                title: "删除",
+                symbol: "trash",
+                svg: DELETE_TAB_SVG,
+                onPress: () => void deleteEntries(selectedEntries()),
+              },
+              {
+                title: "完成",
+                symbol: "checkmark",
+                svg: DONE_TAB_SVG,
+                onPress: toggleSelecting,
+              },
+            ]}
           />
         </If>
       </View>

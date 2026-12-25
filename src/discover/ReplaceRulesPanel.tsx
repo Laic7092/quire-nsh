@@ -10,7 +10,7 @@ import {
 import { EmptyState } from "../ui/EmptyState";
 import { IconButton } from "../ui/IconButton";
 import { Sheet } from "../ui/Sheet";
-import { touchHitSlop } from "../ui/tokens";
+import { TAB_PAGE_BOTTOM, touchHitSlop } from "../ui/tokens";
 
 export function ReplaceRulesPanel(props: {
   rules: Accessor<ReplaceRule[]>;
@@ -32,7 +32,7 @@ export function ReplaceRulesPanel(props: {
       testID="replace-rule-list"
       each={props.rules()}
       keyExtractor={(rule) => String(rule.id)}
-      contentStyle={{ paddingBottom: 32 + safeArea().bottom }}
+      contentStyle={{ paddingBottom: TAB_PAGE_BOTTOM + safeArea().bottom }}
       separator={<View class="mx-4 h-px bg-border" />}
       empty={
         <EmptyState

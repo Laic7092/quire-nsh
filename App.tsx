@@ -801,8 +801,6 @@ function App() {
                       <DiscoverPage
                         onOpenDetail={openDiscoverHit}
                         onOpenSearch={() => discoverNav.push({ name: "discover-search" })}
-                        onOpenRss={() => discoverNav.push({ name: "discover-rss" })}
-                        onOpenMedia={() => discoverNav.push({ name: "media" })}
                       />
                     );
                   }
@@ -911,6 +909,8 @@ function App() {
                         onOpenStats={() => myNav.push({ name: "stats" })}
                         onOpenSync={() => myNav.push({ name: "sync" })}
                         onOpenSources={() => myNav.push({ name: "source-manage" })}
+                        onOpenRss={() => myNav.push({ name: "discover-rss" })}
+                        onOpenMedia={() => myNav.push({ name: "media" })}
                       />
                     );
                   }
@@ -945,6 +945,62 @@ function App() {
                   }
                   if (route.name === "source-manage") {
                     return <SourceManagePage onBack={() => myNav.pop()} />;
+                  }
+                  if (route.name === "discover-rss") {
+                    return <RssPage onBack={() => myNav.pop()} backLabel="返回我的" />;
+                  }
+                  if (route.name === "media") {
+                    return (
+                      <MediaPage
+                        backLabel="返回我的"
+                        onOpen={(entry) =>
+                          myNav.push({
+                            name: "media-detail",
+                            hit: hitOfMediaEntry(entry),
+                            fromMedia: true,
+                          })
+                        }
+                        onOpenDiscover={() => {
+                          myNav.pop();
+                          selectTab(1);
+                        }}
+                        onBack={() => myNav.pop()}
+                      />
+                    );
+                  }
+                  if (route.name === "media-detail") {
+                    return (
+                      <MediaDetailPage
+                        hit={route.hit}
+                        onBack={() => myNav.pop()}
+                        backLabel={route.fromMedia ? "返回媒体" : "返回我的"}
+                        onPlay={(input) =>
+                          myNav.push({
+                            name: "media-player",
+                            sourceId: route.hit.sourceId,
+                            sourceName: route.hit.sourceName,
+                            sourceType: input.sourceType,
+                            book: input.book,
+                            chapters: input.chapters,
+                            index: input.index,
+                          })
+                        }
+                      />
+                    );
+                  }
+                  if (route.name === "media-player") {
+                    return (
+                      <MediaPlayerPage
+                        sourceId={route.sourceId}
+                        sourceName={route.sourceName}
+                        sourceType={route.sourceType}
+                        book={route.book}
+                        chapters={route.chapters}
+                        index={route.index}
+                        onBack={() => myNav.pop()}
+                        backLabel="返回详情"
+                      />
+                    );
                   }
                   if (route.name === "reader") return renderReader();
                   return <View class="flex-1" />;

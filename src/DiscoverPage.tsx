@@ -17,13 +17,10 @@ import {
   type MenuButtonItem,
 } from "nsh/base";
 
-import mediaIcon from "./icons/media.svg";
 import pagesIcon from "./icons/pages.svg";
-import rssIcon from "./icons/rss.svg";
 import searchIcon from "./icons/search.svg";
 import { SearchHitCard } from "./discover/cards";
 import { ListNote, LoadMoreFooter } from "./discover/ListStatus";
-import { hapticImpact, hapticSelection } from "./ui/haptics";
 import { categoriesFor, loadExplorePage } from "./legado/explore";
 import {
   loadRssSources,
@@ -31,6 +28,7 @@ import {
   seedSourceVariable,
   sourceNeedsSession,
   sourceRequirementLabels,
+  sourceTypeOf,
   sourcesRevision,
 } from "./legado/sources";
 import type {
@@ -51,8 +49,27 @@ import { SourceSessionDialog } from "./discover/SourceSessionDialog";
 export interface DiscoverPageProps {
   onOpenDetail: (hit: SourceSearchHit) => void;
   onOpenSearch: () => void;
-  onOpenRss: () => void;
-  onOpenMedia: () => void;
+}
+
+type SourceGroupId = "text" | "comic" | "audio" | "video" | "download" | "unsupported";
+
+const SOURCE_GROUPS: { id: SourceGroupId; label: string }[] = [
+  { id: "text", label: "书籍源" },
+  { id: "comic", label: "漫画源" },
+  { id: "audio", label: "音频源" },
+  { id: "video", label: "视频源" },
+  { id: "download", label: "文件下载源" },
+  { id: "unsupported", label: "其他源" },
+];
+
+function sourceGroupOf(source: BookSourceEntry): SourceGroupId {
+  const type = sourceTypeOf(source);
+  if (type === 1) return "audio";
+  if (type === 2) return "comic";
+  if (type === 3) return "download";
+  if (type === 4) return "video";
+  if (type !== 0) return "unsupported";
+  return "text";
 }
 
 export function DiscoverPage(props: DiscoverPageProps) {
@@ -172,7 +189,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
   }
 
   function selectExploreSource(source: BookSourceEntry) {
-    hapticSelection();
     exploreSourceId.set(source.id);
     exploreError.set("");
     const category = categoriesFor(source)[0];
@@ -189,7 +205,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
   function selectExploreCategory(category: ExploreCategory) {
     const source = exploreSource();
     if (!source) return;
-    hapticSelection();
     exploreHits.set([]);
     exploreCategoryUrl.set(category.url);
     void loadExplore(source, category, 1);
@@ -197,7 +212,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
 
   function openSourceSession(source: BookSourceEntry | null) {
     if (!source) return;
-    hapticSelection();
     sessionSource.set(source);
     sessionOpen.set(true);
   }
@@ -206,7 +220,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
     const source = exploreSource();
     const category = exploreCategories().find((item) => item.url === exploreCategoryUrl());
     if (!source || !category) return;
-    hapticImpact();
     exploreHits.set([]);
     void loadExplore(source, category, 1);
   }
@@ -215,7 +228,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
     const source = exploreSource();
     const category = exploreCategories().find((item) => item.url === exploreCategoryUrl());
     if (!source || !category || exploreBusy() || !exploreHasMore()) return;
-    hapticImpact();
     void loadExplore(source, category, explorePage() + 1);
   }
 
@@ -231,13 +243,10 @@ export function DiscoverPage(props: DiscoverPageProps) {
 
   function handleHitAction(id: string, hit: SourceSearchHit) {
     if (id === "open") {
-      hapticImpact();
       props.onOpenDetail(hit);
     } else if (id === "copyTitle") {
-      hapticImpact();
       void Clipboard.writeText(hit.name).catch(() => {});
     } else if (id === "copyUrl") {
-      hapticImpact();
       void Clipboard.writeText(hit.bookUrl).catch(() => {});
     }
   }
@@ -250,24 +259,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
         label="搜索"
         onPress={props.onOpenSearch}
       />
-      <IconButton
-        testID="discover-rss-open"
-        icon={rssIcon}
-        label="订阅"
-        onPress={() => {
-          hapticSelection();
-          props.onOpenRss();
-        }}
-      />
-      <IconButton
-        testID="discover-media-open"
-        icon={mediaIcon}
-        label="媒体"
-        onPress={() => {
-          hapticSelection();
-          props.onOpenMedia();
-        }}
-      />
     </View>
   );
 
@@ -278,24 +269,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
       label: "搜索",
       onPress: props.onOpenSearch,
     },
-    {
-      key: "discover-rss-open",
-      symbol: "newspaper",
-      label: "订阅",
-      onPress: () => {
-        hapticSelection();
-        props.onOpenRss();
-      },
-    },
-    {
-      key: "discover-media-open",
-      symbol: "play.rectangle",
-      label: "媒体",
-      onPress: () => {
-        hapticSelection();
-        props.onOpenMedia();
-      },
-    },
   ];
 
   const chooseExploreSource = (id: string) => {
@@ -304,11 +277,17 @@ export function DiscoverPage(props: DiscoverPageProps) {
   };
 
   const sourceMenuItems = (): MenuButtonItem[] =>
-    exploreSources().map((source) => ({
-      id: source.id,
-      label: source.name,
-      checked: source.id === exploreSourceId(),
-    }));
+    SOURCE_GROUPS.flatMap((group) => {
+      const items = exploreSources()
+        .filter((source) => sourceGroupOf(source) === group.id)
+        .map((source) => ({
+          id: source.id,
+          label: source.name,
+          checked: source.id === exploreSourceId(),
+        }));
+      if (items.length === 0) return [];
+      return [{ id: `source-group-${group.id}`, label: group.label, inline: true, items }];
+    });
 
   const sourceHeaderButton = (
     <MenuButton
@@ -338,11 +317,17 @@ export function DiscoverPage(props: DiscoverPageProps) {
       symbol: "books.vertical",
       label: exploreSource() ? `选择书源：${exploreSource()?.name ?? ""}` : "选择书源",
       disabled: exploreSources().length === 0,
-      menu: exploreSources().map((source) => ({
-        label: source.name,
-        checked: source.id === exploreSourceId(),
-        onSelect: () => selectExploreSource(source),
-      })),
+      menu: SOURCE_GROUPS.flatMap((group) => {
+        const items = exploreSources()
+          .filter((source) => sourceGroupOf(source) === group.id)
+          .map((source) => ({
+            label: source.name,
+            checked: source.id === exploreSourceId(),
+            onSelect: () => selectExploreSource(source),
+          }));
+        if (items.length === 0) return [];
+        return [{ label: group.label, inline: true, submenu: items }];
+      }),
     },
   ];
 
@@ -509,7 +494,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
               hit={hit()}
               testID={`discover-explore-result-${index()}`}
               onPress={() => {
-                hapticImpact();
                 props.onOpenDetail(hit());
               }}
               onAction={handleHitAction}

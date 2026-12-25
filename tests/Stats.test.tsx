@@ -95,7 +95,7 @@ test("my tab gathers reading entries and edits reading settings", async () => {
   expect(text).toContain("阅读统计");
   expect(text).toContain("阅读设置");
   expect(text).toContain("同步与备份");
-  expect(text).toContain("书源与订阅");
+  expect(text).toContain("书源管理");
   expect(text).toContain("15分");
   await app.press("id:my-settings");
   await app.waitFor("id:settings-sheet");

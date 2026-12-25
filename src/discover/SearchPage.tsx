@@ -43,7 +43,6 @@ import type {
 } from "../legado/types";
 import { messageOf } from "../theme";
 import { EmptyState } from "../ui/EmptyState";
-import { hapticImpact, hapticSelection } from "../ui/haptics";
 import { IconButton } from "../ui/IconButton";
 import { LoadingBar } from "../ui/Loading";
 import { Page } from "../ui/Page";
@@ -55,11 +54,12 @@ import { ListNote } from "./ListStatus";
 import { RssArticleSheet } from "./RssArticleSheet";
 import { SourceWebView, type WebPage } from "./SourceWebView";
 
-type SearchKind = "all" | "text" | "audio" | "video" | "rss";
+type SearchKind = "all" | "text" | "comic" | "audio" | "video" | "rss";
 
 const KIND_OPTIONS: { id: SearchKind; label: string }[] = [
   { id: "all", label: "全部" },
   { id: "text", label: "书籍" },
+  { id: "comic", label: "漫画" },
   { id: "audio", label: "音频" },
   { id: "video", label: "视频" },
   { id: "rss", label: "订阅" },
@@ -67,6 +67,7 @@ const KIND_OPTIONS: { id: SearchKind; label: string }[] = [
 
 function scopeSourceLabel(kind: SearchKind): string {
   if (kind === "text") return "书源";
+  if (kind === "comic") return "漫画源";
   if (kind === "audio") return "音频源";
   if (kind === "video") return "视频源";
   if (kind === "rss") return "订阅源";
@@ -170,7 +171,7 @@ export function SearchPage(props: SearchPageProps) {
 
   async function searchBooks(key: string) {
     const current = kindScope();
-    const scope: "all" | "text" | "audio" | "video" = current === "rss" ? "all" : current;
+    const scope: "all" | "text" | "comic" | "audio" | "video" = current === "rss" ? "all" : current;
     const active = sources().filter((source) => {
       if (!source.enabled) return false;
       const kind = sourceKindOf(source);
@@ -192,7 +193,6 @@ export function SearchPage(props: SearchPageProps) {
       return;
     }
     const seq = ++searchSeq;
-    hapticSelection();
     searching.set(true);
     stopped.set(false);
     searchedQuery.set(key);
@@ -244,7 +244,6 @@ export function SearchPage(props: SearchPageProps) {
 
   async function searchRss(key: string) {
     const seq = ++searchSeq;
-    hapticSelection();
     searching.set(true);
     stopped.set(false);
     searchedQuery.set(key);
@@ -295,7 +294,6 @@ export function SearchPage(props: SearchPageProps) {
 
   function selectKind(kind: SearchKind) {
     if (kindScope() === kind) return;
-    hapticSelection();
     kindScope.set(kind);
     searchSeq += 1;
     cancelSearch();
@@ -310,7 +308,6 @@ export function SearchPage(props: SearchPageProps) {
 
   function stopSearch() {
     if (!searching()) return;
-    hapticImpact();
     stopped.set(true);
     cancelSearch();
   }
@@ -327,34 +324,27 @@ export function SearchPage(props: SearchPageProps) {
 
   function handleHitAction(id: string, hit: SourceSearchHit) {
     if (id === "open") {
-      hapticImpact();
       props.onOpenDetail(hit);
     } else if (id === "copyTitle") {
-      hapticImpact();
       void Clipboard.writeText(hit.name).catch(() => {});
     } else if (id === "copyUrl") {
-      hapticImpact();
       void Clipboard.writeText(hit.bookUrl).catch(() => {});
     }
   }
 
   const toggleExact = () => {
-    hapticSelection();
     exactOnly.set(!exactOnly());
   };
 
   const setMatchScope = (scope: "all" | "title" | "author") => {
-    hapticSelection();
     matchScope.set(scope);
   };
 
   const toggleCoverOnly = () => {
-    hapticSelection();
     coverOnly.set(!coverOnly());
   };
 
   const toggleHideAdded = () => {
-    hapticSelection();
     hideAdded.set(!hideAdded());
   };
 
@@ -512,7 +502,6 @@ export function SearchPage(props: SearchPageProps) {
   );
 
   const openRssHit = (hit: RssSearchHit) => {
-    hapticImpact();
     rssSource.set(hit.source);
     rssTarget.set(hit.article);
     rssOpen.set(true);
@@ -524,11 +513,9 @@ export function SearchPage(props: SearchPageProps) {
       if (hit) openRssHit(hit);
     } else if (id === "openWeb") {
       if (!article.link) return;
-      hapticImpact();
       web.set({ url: article.link, title: article.title || "文章", note: "订阅文章" });
     } else if (id === "copyLink") {
       if (!article.link) return;
-      hapticImpact();
       void Clipboard.writeText(article.link).catch(() => {});
     }
   };
@@ -683,7 +670,6 @@ export function SearchPage(props: SearchPageProps) {
                   hit={hit()}
                   testID={`discover-result-${index()}`}
                   onPress={() => {
-                    hapticImpact();
                     props.onOpenDetail(hit());
                   }}
                   onAction={handleHitAction}

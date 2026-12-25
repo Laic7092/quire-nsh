@@ -193,11 +193,10 @@ export function MediaDetailPage(props: {
                 >
                   {(src) => (
                     <View
-                      class="overflow-hidden"
+                      class="overflow-hidden rounded-xs"
                       style={{
                         width: 64,
                         height: 90,
-                        borderRadius: 7,
                         backgroundColor: "transparent",
                         boxShadow: COVER_SHADOW,
                       }}

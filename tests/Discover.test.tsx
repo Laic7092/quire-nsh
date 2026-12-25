@@ -403,11 +403,13 @@ test("searches by content scope and opens the visible subscription entry", async
     },
   });
   await app.waitFor("id:library");
-  await app.press("id:tab-discover");
-  await app.waitFor("id:discover-page");
-  await app.press("id:discover-rss-open");
+  await app.press("id:tab-my");
+  await app.waitFor("id:my-page");
+  await app.press("id:my-rss");
   await app.waitFor("id:discover-rss-page");
   await app.press("id:discover-rss-back");
+  await app.waitFor("id:my-page");
+  await app.press("id:tab-discover");
   await app.waitFor("id:discover-page");
 
   await app.press("id:discover-search-open");

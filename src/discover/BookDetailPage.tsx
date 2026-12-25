@@ -36,7 +36,6 @@ import { COVER_SHADOW, messageOf } from "../theme";
 import { htmlSummary } from "../text";
 import type { BookMeta } from "../types";
 import { BookCover } from "../ui/BookCover";
-import { hapticImpact, hapticResult } from "../ui/haptics";
 import { LoadingBar } from "../ui/Loading";
 import { IconButton } from "../ui/IconButton";
 import { Page } from "../ui/Page";
@@ -107,7 +106,6 @@ export function BookDetailPage(props: {
     const hit = props.hit;
     const info = detail();
     if (!info || added() || busy()) return;
-    hapticImpact();
     const bookUrl = info.book.bookUrl || hit.bookUrl;
     const duplicate = findDuplicateBook(props.books(), {
       title: info.book.name || hit.name,
@@ -156,11 +154,9 @@ export function BookDetailPage(props: {
         ...(cover ? { cover } : {}),
       });
       added.set(true);
-      hapticResult(true);
       props.onAdded(book);
       showToast("已加入书架", { testID: "book-detail-added-note" });
     } catch (reason) {
-      hapticResult(false);
       error.set(messageOf(reason));
     }
     busy.set(false);
@@ -169,7 +165,6 @@ export function BookDetailPage(props: {
   async function downloadBook(option: SourceDownloadOption, index: number) {
     const info = detail();
     if (!info || busy()) return;
-    hapticImpact();
     const dir = process.dataDir;
     if (!dir) {
       error.set("当前环境没有可用的数据目录，无法保存下载文件");
@@ -190,11 +185,9 @@ export function BookDetailPage(props: {
         `${title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 80) || "book"}.txt`;
       const book = await importBookPath(filename, dest, props.books(), { title, author });
       added.set(true);
-      hapticResult(true);
       props.onAdded(book);
       showToast("已加入书架", { testID: "book-detail-added-note" });
     } catch (reason) {
-      hapticResult(false);
       if (reason instanceof DuplicateBookError) {
         added.set(true);
         error.set("这本书已经在书架里了");
@@ -209,14 +202,12 @@ export function BookDetailPage(props: {
   }
 
   function copyChapterTitle(title: string) {
-    hapticImpact();
     void Clipboard.writeText(title || "未命名章节").catch(() => {});
   }
 
   function openWeb() {
     const url = detail()?.book.bookUrl || props.hit.bookUrl;
     if (!url) return;
-    hapticImpact();
     web.set({
       url,
       title: detail()?.book.name || props.hit.name || "书源页面",
@@ -260,7 +251,6 @@ export function BookDetailPage(props: {
     const info = detail();
     const chapter = info?.chapters[index];
     if (!info || !chapter) return;
-    hapticImpact();
     props.onPreviewChapter({
       sourceId: props.hit.sourceId,
       book: info.book,
@@ -355,11 +345,10 @@ export function BookDetailPage(props: {
                 >
                   {(src) => (
                     <View
-                      class="overflow-hidden"
+                      class="overflow-hidden rounded-xs"
                       style={{
                         width: 64,
                         height: 90,
-                        borderRadius: 7,
                         backgroundColor: "transparent",
                         boxShadow: COVER_SHADOW,
                       }}

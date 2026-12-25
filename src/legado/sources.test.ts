@@ -136,9 +136,10 @@ test("parses downloadUrls and identifies file sources", () => {
   expect(sourceTypeOf(source({}))).toBe(0);
   expect(sourceKindOf(source({ bookSourceType: 1 }))).toBe("audio");
   expect(sourceKindOf(source({ bookSourceType: 4 }))).toBe("video");
-  expect(sourceKindOf(source({ bookSourceType: 2 }))).toBe("unsupported");
+  expect(sourceKindOf(source({ bookSourceType: 2 }))).toBe("comic");
   expect(sourceKindOf(source({ bookSourceType: 3 }))).toBe("text");
   expect(sourceKindLabel("audio")).toBe("音频");
+  expect(sourceKindLabel("comic")).toBe("漫画");
 });
 
 test("resolves the source login browser URL", () => {

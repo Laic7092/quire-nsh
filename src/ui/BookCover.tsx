@@ -9,6 +9,7 @@ export function BookCover(props: {
   titleSize: number;
   pad: number;
   radius?: number;
+  bottom?: boolean;
   imageTestID?: string;
 }) {
   const radius = () => props.radius ?? 2;
@@ -20,7 +21,7 @@ export function BookCover(props: {
 
   return (
     <View
-      class="items-center justify-center"
+      class={`items-center ${props.bottom ? "justify-end" : "justify-center"}`}
       style={{ width: props.width, height: props.height }}
     >
       <If

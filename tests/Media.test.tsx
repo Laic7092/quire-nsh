@@ -91,13 +91,15 @@ test("opens a video source from discover and plays an episode", async () => {
     },
   });
   await app.waitFor("id:library");
-  await app.press("id:tab-discover");
-  await app.waitFor("id:discover-page");
-  await app.press("id:discover-media-open");
+  await app.press("id:tab-my");
+  await app.waitFor("id:my-page");
+  await app.press("id:my-media");
   await app.waitFor("id:media-page");
   await app.waitFor("id:media-empty");
   expect(app.texts().join("\n")).toContain("还没有媒体");
   await app.press("id:media-back");
+  await app.waitFor("id:my-page");
+  await app.press("id:tab-discover");
   await app.waitFor("id:discover-page");
   await app.waitFor("id:discover-explore-result-0");
   await app.press("id:discover-explore-result-0");
@@ -114,7 +116,9 @@ test("opens a video source from discover and plays an episode", async () => {
   await app.waitFor("id:media-detail-page");
   await app.press("id:media-detail-back");
   await app.waitFor("id:discover-page");
-  await app.press("id:discover-media-open");
+  await app.press("id:tab-my");
+  await app.waitFor("id:my-page");
+  await app.press("id:my-media");
   await app.waitFor("id:media-page");
   await app.waitFor("text:测试视频");
 });
@@ -152,9 +156,9 @@ test("manages and deletes media entries from the media list", async () => {
     storage: { "quire.media": JSON.stringify(entries) },
   });
   await app.waitFor("id:library");
-  await app.press("id:tab-discover");
-  await app.waitFor("id:discover-page");
-  await app.press("id:discover-media-open");
+  await app.press("id:tab-my");
+  await app.waitFor("id:my-page");
+  await app.press("id:my-media");
   await app.waitFor("id:media-page");
   await app.waitFor("text:音频一");
   app.onDialog((dialog) => (dialog.buttons.includes("删除") ? "删除" : null));

@@ -717,12 +717,12 @@ export function sourceTypeOf(source: BookSourceEntry): number {
   return Number.isFinite(value) ? value : 0;
 }
 
-export type SourceKind = "text" | "audio" | "video" | "unsupported";
+export type SourceKind = "text" | "comic" | "audio" | "video" | "unsupported";
 
 export function sourceKindOfType(type: number): SourceKind {
   if (type === 1) return "audio";
+  if (type === 2) return "comic";
   if (type === 4) return "video";
-  if (type === 2) return "unsupported";
   return "text";
 }
 
@@ -732,6 +732,7 @@ export function sourceKindOf(source: BookSourceEntry): SourceKind {
 
 export function sourceKindLabel(kind: SourceKind): string {
   if (kind === "audio") return "音频";
+  if (kind === "comic") return "漫画";
   if (kind === "video") return "视频";
   if (kind === "unsupported") return "暂不支持";
   return "书籍";

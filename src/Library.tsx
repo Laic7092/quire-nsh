@@ -1,6 +1,5 @@
-import { computed, createAnimatedValue, effect, Image, List, platform, safeArea, signal, Text, token, untracked, View, windowSize, type Accessor, type ViewRef } from "nsh";
+import { computed, createAnimatedValue, effect, Image, List, safeArea, signal, Text, token, untracked, View, windowSize, type Accessor, type ViewRef } from "nsh";
 import { ContextMenu, Menu, MenuButton, MenuItem, MenuSeparator, type MenuButtonItem } from "nsh/base";
-import { Icon as TabBarIcon, TabBar, type TabBarItem } from "nsh/mobile";
 import checkIcon from "./icons/check.svg";
 import cloudIcon from "./icons/cloud.svg";
 import cloudOffIcon from "./icons/cloud-off.svg";
@@ -18,7 +17,8 @@ import { EmptyState } from "./ui/EmptyState";
 import { IconButton } from "./ui/IconButton";
 import { LargeTitleHeader, largeTitleHeaderHeight } from "./ui/LargeTitleHeader";
 import { Page } from "./ui/Page";
-import { glassSurface, isIOS, isMobile } from "./ui/surface";
+import { ToolBar } from "./ui/ToolBar";
+import { glassSurface, isMobile } from "./ui/surface";
 import { DELETE_TAB_SVG, DONE_TAB_SVG, SELECT_ALL_TAB_SVG } from "./ui/tabIcons";
 import { ICON_SIZE, TAB_BAR_INSET, TAB_PAGE_BOTTOM, touchRowClass, touchTargetSize } from "./ui/tokens";
 
@@ -440,6 +440,7 @@ function BookTile(props: BookCellProps) {
                 height={height()}
                 titleSize={props.titleSize}
                 pad={props.pad}
+                bottom
                 imageTestID={`cover-${props.book().id}`}
               />
             </View>
@@ -702,35 +703,6 @@ export function Library(props: LibraryProps) {
     onBackup: props.onBackup,
     onRelease: props.onRelease,
   });
-  const selectionTabItems = (): TabBarItem[] =>
-    isIOS()
-      ? [
-          {
-            title: allSelected() ? "取消全选" : "全选",
-            icon: (
-              <TabBarIcon
-                symbol={allSelected() ? "checkmark.circle.fill" : "checkmark.circle"}
-              />
-            ),
-          },
-          { title: "删除", icon: <TabBarIcon symbol="trash" /> },
-          { title: "完成", icon: <TabBarIcon symbol="checkmark" /> },
-        ]
-      : [
-          {
-            title: allSelected() ? "取消全选" : "全选",
-            icon: <TabBarIcon svg={SELECT_ALL_TAB_SVG} />,
-          },
-          { title: "删除", icon: <TabBarIcon svg={DELETE_TAB_SVG} /> },
-          { title: "完成", icon: <TabBarIcon svg={DONE_TAB_SVG} /> },
-        ];
-
-  function handleSelectionTab(event: { index: number }) {
-    if (event.index === 0) toggleAllSelected();
-    else if (event.index === 1) void deleteSelected();
-    else if (event.index === 2) toggleSelecting();
-  }
-
   const headerActions = (
     <If
       when={selecting()}
@@ -914,16 +886,28 @@ export function Library(props: LibraryProps) {
           )}
         </List>
         <If when={selecting() && isMobile()}>
-          <TabBar
+          <ToolBar
             testID="shelf-batch-bar"
-            items={selectionTabItems()}
-            selectedIndex={-1}
-            onChange={handleSelectionTab}
-            class={
-              platform.os === "android"
-                ? "absolute inset-x-0 bottom-0 bg-background"
-                : "absolute inset-x-0 bottom-0"
-            }
+            actions={[
+              {
+                title: allSelected() ? "取消全选" : "全选",
+                symbol: allSelected() ? "checkmark.circle.fill" : "checkmark.circle",
+                svg: SELECT_ALL_TAB_SVG,
+                onPress: toggleAllSelected,
+              },
+              {
+                title: "删除",
+                symbol: "trash",
+                svg: DELETE_TAB_SVG,
+                onPress: () => void deleteSelected(),
+              },
+              {
+                title: "完成",
+                symbol: "checkmark",
+                svg: DONE_TAB_SVG,
+                onPress: toggleSelecting,
+              },
+            ]}
           />
         </If>
       </View>

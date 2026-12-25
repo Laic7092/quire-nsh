@@ -52,10 +52,12 @@ import { messageOf } from "../theme";
 import { CheckMark } from "../ui/CheckMark";
 import { IconButton } from "../ui/IconButton";
 import { Page } from "../ui/Page";
+import { ToolBar } from "../ui/ToolBar";
 import { Sheet } from "../ui/Sheet";
 import { TextButton } from "../ui/TextButton";
-import { touchHitSlop } from "../ui/tokens";
+import { TAB_PAGE_BOTTOM, touchHitSlop } from "../ui/tokens";
 import { isMobile } from "../ui/surface";
+import { CHECK_CIRCLE_TAB_SVG, DELETE_TAB_SVG, FOLDER_TAB_SVG, MINUS_CIRCLE_TAB_SVG } from "../ui/tabIcons";
 import { showToast } from "../ui/toast";
 import { SourceImportDialog } from "./SourceImportDialog";
 import { SourceSessionDialog } from "./SourceSessionDialog";
@@ -597,7 +599,7 @@ function SourcePanel(input: { manager: SourceManager }) {
           else={<Text class="p-4 text-sm text-muted-foreground">{props.empty}</Text>}
         >
           <Scroll class="flex-1" keyboardDismissMode="interactive">
-            <View class="gap-3" style={{ paddingBottom: selecting() ? "calc(env(safe-area-inset-bottom) + 80px)" : "calc(env(safe-area-inset-bottom) + 16px)" }}>
+            <View class="gap-3" style={{ paddingBottom: selecting() ? `calc(env(safe-area-inset-bottom) + ${TAB_PAGE_BOTTOM + 64}px)` : `calc(env(safe-area-inset-bottom) + ${TAB_PAGE_BOTTOM}px)` }}>
               <Each of={groups()} key={(group) => group.name}>
                 {(group, groupIndex) => (
                   <View class="gap-1">
@@ -1039,7 +1041,6 @@ export function SourceManagePage(props: { onBack: () => void }) {
 
   const active = () => (tab() === "book" ? book : rss);
 
-
   const openOptions = (id: string, manager: SourceManager) => {
     if (id === `${manager.prefix}-select-toggle`) manager.toggleSelecting();
     else if (id === `${manager.prefix}-groups`) manager.groupsOpen.set(true);
@@ -1220,7 +1221,11 @@ export function SourceManagePage(props: { onBack: () => void }) {
 
   return (
     <Page
-      title="源管理"
+      title={
+        isMobile() && tab() !== "replace" && active().selecting()
+          ? `已选 ${active().selectedCount()}`
+          : "源管理"
+      }
       largeTitle={false}
       testID="source-manage-page"
       iosHeaderItems={iosHeaderItems()}
@@ -1229,7 +1234,7 @@ export function SourceManagePage(props: { onBack: () => void }) {
       style={{ flex: 1 }}
     >
       <View class="flex-1 bg-background">
-        <View testID="source-manage-body" class="flex-1 gap-2 p-4">
+        <View testID="source-manage-body" class="flex-1 gap-2" style={{ paddingTop: 16, paddingLeft: 16, paddingRight: 16 }}>
           <Tabs
             orientation="horizontal"
             class="flex-row rounded-xl border border-border bg-muted p-1"
@@ -1335,49 +1340,85 @@ export function SourceManagePage(props: { onBack: () => void }) {
           </View>
         </View>
         <If when={tab() !== "replace" && active().selecting()}>
-          <Toolbar
-            testID={`${active().prefix}-batch-bar`}
-            accessibilityLabel={`${active().itemLabel}批量操作`}
-            class="absolute bottom-0 left-0 right-0 z-20 flex-row items-center gap-2"
-            style={{
-              backgroundColor: "transparent",
-              paddingBottom: "calc(env(safe-area-inset-bottom) + 8px)",
-              paddingLeft: "calc(env(safe-area-inset-left) + 16px)",
-              paddingRight: "calc(env(safe-area-inset-right) + 16px)",
-            }}
-          >
-            <Text class="flex-1 text-xs text-muted-foreground">
-              {`已选 ${active().selectedCount()}`}
-            </Text>
-            <TextButton
-              testID={`${active().prefix}-batch-group`}
-              label="分组"
-              color={token("foreground")}
-              onPress={() =>
-                active().openAssignGroup(
-                  active().selectedItems().map((source) => source.id),
-                )
-              }
+          <If when={isMobile()}>
+            <ToolBar
+              testID={`${active().prefix}-batch-bar`}
+              actions={[
+                {
+                  title: "分组",
+                  symbol: "folder",
+                  svg: FOLDER_TAB_SVG,
+                  onPress: () =>
+                    active().openAssignGroup(
+                      active().selectedItems().map((source) => source.id),
+                    ),
+                },
+                {
+                  title: "启用",
+                  symbol: "checkmark.circle",
+                  svg: CHECK_CIRCLE_TAB_SVG,
+                  onPress: () => void active().setSelectedEnabled(true),
+                },
+                {
+                  title: "禁用",
+                  symbol: "minus.circle",
+                  svg: MINUS_CIRCLE_TAB_SVG,
+                  onPress: () => void active().setSelectedEnabled(false),
+                },
+                {
+                  title: "删除",
+                  symbol: "trash",
+                  svg: DELETE_TAB_SVG,
+                  onPress: () => void active().removeSelected(),
+                },
+              ]}
             />
-            <TextButton
-              testID={`${active().prefix}-batch-enable`}
-              label="启用"
-              color={token("foreground")}
-              onPress={() => void active().setSelectedEnabled(true)}
-            />
-            <TextButton
-              testID={`${active().prefix}-batch-disable`}
-              label="禁用"
-              color={token("foreground")}
-              onPress={() => void active().setSelectedEnabled(false)}
-            />
-            <TextButton
-              testID={`${active().prefix}-batch-delete`}
-              label="删除"
-              color={token("destructive")}
-              onPress={() => void active().removeSelected()}
-            />
-          </Toolbar>
+          </If>
+          <If when={!isMobile()}>
+            <Toolbar
+              testID={`${active().prefix}-batch-bar`}
+              accessibilityLabel={`${active().itemLabel}批量操作`}
+              class="absolute bottom-0 left-0 right-0 z-20 flex-row items-center gap-2 border-t border-border bg-background"
+              style={{
+                paddingTop: 8,
+                paddingBottom: 8,
+                paddingLeft: 16,
+                paddingRight: 16,
+              }}
+            >
+              <Text class="flex-1 text-xs text-muted-foreground">
+                {`已选 ${active().selectedCount()}`}
+              </Text>
+              <TextButton
+                testID={`${active().prefix}-batch-group`}
+                label="分组"
+                color={token("foreground")}
+                onPress={() =>
+                  active().openAssignGroup(
+                    active().selectedItems().map((source) => source.id),
+                  )
+                }
+              />
+              <TextButton
+                testID={`${active().prefix}-batch-enable`}
+                label="启用"
+                color={token("foreground")}
+                onPress={() => void active().setSelectedEnabled(true)}
+              />
+              <TextButton
+                testID={`${active().prefix}-batch-disable`}
+                label="禁用"
+                color={token("foreground")}
+                onPress={() => void active().setSelectedEnabled(false)}
+              />
+              <TextButton
+                testID={`${active().prefix}-batch-delete`}
+                label="删除"
+                color={token("destructive")}
+                onPress={() => void active().removeSelected()}
+              />
+            </Toolbar>
+          </If>
         </If>
         <SourceSessionDialog
           open={editOpen}

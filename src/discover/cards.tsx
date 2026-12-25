@@ -54,10 +54,10 @@ export function SearchHitCard(props: {
           accessibilityActions={items().map((item) => ({ name: item.id, label: item.label }))}
           onAccessibilityAction={(event) => run(event.actionName)}
           onPress={props.onPress}
-          class="w-full flex-row items-center gap-3 px-4 py-2 active:bg-muted"
+          class="w-full flex-row items-center gap-3 px-4 py-3 active:bg-muted"
         >
           <View
-            class="items-center justify-center overflow-hidden rounded-lg bg-muted"
+            class="items-center justify-center overflow-hidden rounded-xs bg-muted"
             style={{ width: 52, height: 72 }}
           >
             <If
@@ -80,8 +80,8 @@ export function SearchHitCard(props: {
               )}
             </If>
           </View>
-          <View class="flex-1">
-            <View>
+          <View class="flex-1 gap-1.5">
+            <View class="gap-0.5">
               <Text class="text-base font-medium text-foreground" style={{ numberOfLines: 1 }}>
                 {props.hit.name}
               </Text>
@@ -91,7 +91,7 @@ export function SearchHitCard(props: {
                 }
               </Text>
             </View>
-            <Text class="mt-0.5 text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>
+            <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>
               {htmlSummary(props.hit.intro || props.hit.lastChapter || "") || "没有简介"}
             </Text>
           </View>
@@ -158,7 +158,7 @@ export function RssArticleCard(props: {
               <Image
                 src={src()}
                 fadeDuration={0}
-                class="size-16 rounded-lg"
+                class="size-16 rounded-xs"
                 style={{ objectFit: "cover" }}
               />
             )}

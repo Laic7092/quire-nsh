@@ -9,7 +9,7 @@ import {
 } from "./engine";
 import { bodyToHtml } from "./body";
 import { loadReplaceRules } from "./replace";
-import { htmlSummary } from "../text";
+import { escapeHtml, htmlSummary } from "../text";
 import { loadSources, parseDownloadOptions, sourceKindOf, sourceTypeOf, type SourceKind } from "./sources";
 import type {
   EngineBook,
@@ -182,7 +182,22 @@ export async function fetchOnlineChapterHtml(
     ...(online.intro ? { intro: online.intro } : {}),
   };
   const chapter: EngineChapter = { title: chapterTitle, url: chapterUrl, index };
-  let raw = await fetchChapterText(source.json, book, chapter);
+  let raw: string;
+  if (sourceKindOf(source) === "comic") {
+    const content = await fetchMediaContent(source.json, book, chapter);
+    const urls = mediaUrlsOf(content);
+    raw =
+      urls.length > 0
+        ? urls
+            .map(
+              (url) =>
+                `<img src="${escapeHtml(url)}" style="display:block;width:100%;" />`,
+            )
+            .join("")
+        : bodyToHtml(content.text ?? "");
+  } else {
+    raw = await fetchChapterText(source.json, book, chapter);
+  }
   const rules = (await loadReplaceRules()).filter((rule) => rule.isEnabled);
   if (rules.length > 0) {
     raw = applyReplaceRules(

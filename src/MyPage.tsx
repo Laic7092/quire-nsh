@@ -17,6 +17,8 @@ import { Button } from "nsh/base";
 import { Sheet } from "./ui/Sheet";
 import arrowIcon from "./icons/arrow-forward.svg";
 import globeIcon from "./icons/globe.svg";
+import mediaIcon from "./icons/media.svg";
+import rssIcon from "./icons/rss.svg";
 import settingsIcon from "./icons/settings.svg";
 import statsIcon from "./icons/stats.svg";
 import syncIcon from "./icons/sync.svg";
@@ -41,6 +43,8 @@ export interface MyPageProps {
   onOpenStats: () => void;
   onOpenSync: () => void;
   onOpenSources: () => void;
+  onOpenRss: () => void;
+  onOpenMedia: () => void;
 }
 
 interface MyEntry {
@@ -117,11 +121,27 @@ export function MyPage(props: MyPageProps) {
     },
     {
       id: "sources",
-      label: "书源与订阅",
+      label: "书源管理",
       note: "书源、订阅源与净化规则",
       icon: globeIcon,
       testID: "my-sources",
       onPress: () => props.onOpenSources(),
+    },
+    {
+      id: "rss",
+      label: "订阅文章",
+      note: "RSS 订阅源与文章",
+      icon: rssIcon,
+      testID: "my-rss",
+      onPress: () => props.onOpenRss(),
+    },
+    {
+      id: "media",
+      label: "媒体",
+      note: "音频与视频内容",
+      icon: mediaIcon,
+      testID: "my-media",
+      onPress: () => props.onOpenMedia(),
     },
   ];
 
