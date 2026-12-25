@@ -23,6 +23,8 @@ pub mod api {
 }
 
 mod split {
+    use std::borrow::Cow;
+
     const MAX_TREE_DEPTH: usize = 160;
     const MAX_TREE_NODES: usize = 120_000;
 
@@ -97,7 +99,7 @@ mod split {
         let value = if decode {
             decode_entities(text)
         } else {
-            text.to_string()
+            Cow::Borrowed(text)
         };
         if value.is_empty() {
             return;
@@ -108,7 +110,7 @@ mod split {
             is_text: true,
             tag: String::new(),
             attrs: Vec::new(),
-            text: value,
+            text: value.into_owned(),
             children: Vec::new(),
             parent: Some(parent),
         });
@@ -245,7 +247,11 @@ mod split {
                     }
                 }
             }
-            let decoded = decode_entities(&value);
+            let decoded = if value.contains('&') {
+                decode_entities(&value).into_owned()
+            } else {
+                value
+            };
             if !attrs.iter().any(|(existing, _)| existing == &name) {
                 attrs.push((name, decoded));
             }
@@ -484,9 +490,9 @@ mod split {
         })
     }
 
-    fn decode_entities(text: &str) -> String {
+    fn decode_entities<'a>(text: &'a str) -> Cow<'a, str> {
         if !text.contains('&') {
-            return text.to_string();
+            return Cow::Borrowed(text);
         }
         let mut out = String::with_capacity(text.len());
         let mut i = 0usize;
@@ -495,7 +501,7 @@ mod split {
             out.push_str(&text[i..start]);
             let Some(rel_end) = text[start + 1..].find(';') else {
                 out.push_str(&text[start..]);
-                return out;
+                return Cow::Owned(out);
             };
             let end = start + 1 + rel_end;
             let name = &text[start + 1..end];
@@ -537,7 +543,7 @@ mod split {
         if i < text.len() {
             out.push_str(&text[i..]);
         }
-        out
+        Cow::Owned(out)
     }
 
     fn code_ok(ch: char) -> bool {
@@ -571,8 +577,7 @@ mod split {
                     Some(rel) => i + rel,
                     None => html.len(),
                 };
-                let slice = html[i..end].to_string();
-                append_text(&mut arena, &stack, &slice, true);
+                append_text(&mut arena, &stack, &html[i..end], true);
                 i = end;
                 continue;
             }
@@ -587,13 +592,11 @@ mod split {
                 match html[i + 9..].find("]]>") {
                     Some(rel) => {
                         let stop = i + 9 + rel;
-                        let slice = html[i + 9..stop].to_string();
-                        append_text(&mut arena, &stack, &slice, false);
+                        append_text(&mut arena, &stack, &html[i + 9..stop], false);
                         i = stop + 3;
                     }
                     None => {
-                        let slice = html[i + 9..].to_string();
-                        append_text(&mut arena, &stack, &slice, false);
+                        append_text(&mut arena, &stack, &html[i + 9..], false);
                         i = html.len();
                     }
                 }

@@ -35,7 +35,7 @@ struct Job {
 struct Active {
     job_id: u64,
     seq: u64,
-    items: Vec<MeasureItem>,
+    items: Rc<Vec<MeasureItem>>,
     expected: HashSet<String>,
     reports: HashMap<String, Report>,
 }
@@ -85,22 +85,27 @@ impl Queue {
                 job.next = job.requests.len();
                 continue;
             }
+            let rich = job.rich;
+            let job_id = job.id;
             let items: Vec<MeasureItem> = job.requests[start..end]
-                .iter()
-                .map(|request| MeasureItem {
-                    job_id: job.id,
-                    id: request
+                .iter_mut()
+                .map(|slot| {
+                    let id = slot
                         .get("id")
                         .and_then(Value::as_str)
                         .unwrap_or("")
-                        .to_string(),
-                    request: request.clone(),
-                    rich: job.rich,
+                        .to_string();
+                    MeasureItem {
+                        job_id,
+                        id,
+                        request: std::mem::take(slot),
+                        rich,
+                    }
                 })
                 .collect();
             let expected = items.iter().map(|item| item.id.clone()).collect();
+            let items = Rc::new(items);
             job.next = end;
-            let job_id = job.id;
             self.next_seq += 1;
             let seq = self.next_seq;
             self.active = Some(Active {
@@ -197,17 +202,19 @@ impl MeasureCoordinator {
     }
 
     pub fn enqueue(&self, request: Value) -> u64 {
-        let rich = request.get("rich").and_then(Value::as_bool).unwrap_or(false);
-        let styles = request
-            .get("styles")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let requests = request
-            .get("requests")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let mut map = match request {
+            Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        let rich = map.get("rich").and_then(Value::as_bool).unwrap_or(false);
+        let styles = match map.remove("styles") {
+            Some(Value::Array(items)) => items,
+            _ => Vec::new(),
+        };
+        let requests = match map.remove("requests") {
+            Some(Value::Array(items)) => items,
+            _ => Vec::new(),
+        };
         let mut queue = self.queue.borrow_mut();
         let id = queue.next_id;
         queue.next_id += 1;
@@ -313,7 +320,7 @@ impl MeasureCoordinator {
         }
     }
 
-    fn snapshot_batch(&self) -> Option<(Rc<Vec<Value>>, Vec<MeasureItem>)> {
+    fn snapshot_batch(&self) -> Option<(Rc<Vec<Value>>, Rc<Vec<MeasureItem>>)> {
         let queue = self.queue.borrow();
         let active = queue.active.as_ref()?;
         let job = queue.jobs.iter().find(|job| job.id == active.job_id)?;
@@ -385,7 +392,7 @@ impl MeasureCoordinator {
                 return layer.into_element();
             };
             let handlers = PageHandlers::noop();
-            for item in items {
+            for item in items.iter() {
                 let style_idx = item
                     .request
                     .get("style")
@@ -431,7 +438,7 @@ impl MeasureCoordinator {
                 let job_id = item.job_id;
                 let lines_id = item.id.clone();
                 let key = format!("{}-{}", job_id, item.id);
-                let height_id = item.id;
+                let height_id = item.id.clone();
                 el = el
                     .on_text_layout(move |geometry| {
                         let lines = geometry

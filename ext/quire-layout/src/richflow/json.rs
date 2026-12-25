@@ -64,7 +64,11 @@ pub(super) fn push_json_string(out: &mut String, text: &str) {
     out.push('"');
 }
 
-pub(super) fn style_json(style: &Style) -> String {
+pub(super) fn style_json(style: &Style) -> &str {
+    style.json_cache.get_or_init(|| build_style_json(style)).as_str()
+}
+
+fn build_style_json(style: &Style) -> String {
     let mut out = String::with_capacity(900);
     out.push_str("{\"display\":");
     push_json_string(&mut out, &style.display);

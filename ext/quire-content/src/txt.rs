@@ -406,6 +406,20 @@ pub fn parse_txt(bytes: &[u8], fallback_title: &str) -> Result<Meta, String> {
     })
 }
 
+pub fn txt_chapter_html_slice(bytes: &[u8], encoding: Option<&str>) -> String {
+    let encoding = encoding.map(Encoding::parse).unwrap_or(Encoding::Utf8);
+    let text = encoding.decode(bytes);
+    let mut parts = Vec::new();
+    for raw in text.split('\n') {
+        let line = raw.trim();
+        if line.is_empty() || is_banner_line(line) {
+            continue;
+        }
+        parts.push(format!("<p>{}</p>", escape_html(line)));
+    }
+    parts.join("\n")
+}
+
 pub fn txt_chapter_html(bytes: &[u8], meta: &Meta, chapter_index: usize) -> Result<String, String> {
     let chapter = meta
         .chapters
@@ -416,19 +430,8 @@ pub fn txt_chapter_html(bytes: &[u8], meta: &Meta, chapter_index: usize) -> Resu
     if start > bytes.len() || end > bytes.len() || start > end {
         return Err("章节区间无效".to_string());
     }
-    let encoding = meta
-        .encoding
-        .as_deref()
-        .map(Encoding::parse)
-        .unwrap_or(Encoding::Utf8);
-    let text = encoding.decode(&bytes[start..end]);
-    let mut parts = Vec::new();
-    for raw in text.split('\n') {
-        let line = raw.trim();
-        if line.is_empty() || is_banner_line(line) {
-            continue;
-        }
-        parts.push(format!("<p>{}</p>", escape_html(line)));
-    }
-    Ok(parts.join("\n"))
+    Ok(txt_chapter_html_slice(
+        &bytes[start..end],
+        meta.encoding.as_deref(),
+    ))
 }

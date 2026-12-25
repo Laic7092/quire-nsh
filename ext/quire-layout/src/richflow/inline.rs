@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::split::Arena;
 
 use super::css::NodeStyles;
@@ -38,7 +40,7 @@ pub(super) fn contains_block_child(arena: &Arena, node_styles: &NodeStyles, node
         if child_node.is_text {
             continue;
         }
-        if let Some(style) = &node_styles.styles[*child] {
+        if let Some(style) = node_styles.styles[*child].as_deref() {
             if style.display == "none" {
                 continue;
             }
@@ -68,16 +70,25 @@ pub(super) fn resolve_image_size(
 ) -> (f64, f64) {
     let numeric_attr = |value: Option<&str>| -> Option<f64> {
         let raw = value?.trim();
-        let lower = raw.to_ascii_lowercase();
+        let lower: Cow<'_, str> = if raw.as_bytes().iter().any(|byte| byte.is_ascii_uppercase()) {
+            Cow::Owned(raw.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(raw)
+        };
         let cleaned = lower.strip_suffix("px").unwrap_or(&lower);
         cleaned.parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0)
     };
     let attr_len = |value: Option<&str>, base: f64| -> Option<f64> {
-        let raw = value?.trim().to_ascii_lowercase();
-        if let Some(rest) = raw.strip_suffix('%') {
+        let raw = value?.trim();
+        let lower: Cow<'_, str> = if raw.as_bytes().iter().any(|byte| byte.is_ascii_uppercase()) {
+            Cow::Owned(raw.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(raw)
+        };
+        if let Some(rest) = lower.strip_suffix('%') {
             return rest.trim().parse::<f64>().ok().map(|n| n / 100.0 * base);
         }
-        numeric_attr(Some(&raw))
+        numeric_attr(Some(raw))
     };
     let resolve_height = |len: Len| -> f64 { len.px + len.pct * available_height };
     let attr_w = numeric_attr(get_attr(attrs, "width"));
@@ -145,7 +156,7 @@ pub(super) fn style_for_node<'a>(
     node_id: usize,
     fallback: &'a Style,
 ) -> &'a Style {
-    node_styles.styles[node_id].as_ref().unwrap_or(fallback)
+    node_styles.styles[node_id].as_deref().unwrap_or(fallback)
 }
 
 pub(super) fn inline_images_fit(
@@ -310,7 +321,7 @@ pub(super) fn visit_inline_node(
         append_text_node(&node.text, parent_style, parent_style_idx, out, ctx);
         return;
     }
-    let style = node_styles.styles[node_id].as_ref().unwrap_or(parent_style);
+    let style = node_styles.styles[node_id].as_deref().unwrap_or(parent_style);
     if style.display == "none" {
         return;
     }

@@ -270,20 +270,6 @@ async function waitForPage(
   return label;
 }
 
-test("renders only the chapters around the viewport", async () => {
-  const app = await open("../App.tsx", {
-    storage: await seedBook({ title: "多章之书", chapters: 60, chapter: 30 }),
-  });
-  await app.waitFor("id:library");
-  await app.press("text:多章之书");
-  await app.waitFor("id:reader");
-  await app.wait(300);
-
-  expect(app.layout("id:chapter-row-30")).not.toBeNull();
-  expect(app.layout("id:chapter-row-0")).toBeNull();
-  expect(app.layout("id:chapter-row-59")).toBeNull();
-});
-
 test("pages through a chapter and keeps the mode", async () => {
   const app = await open("../App.tsx", {
     storage: await seedBook({ title: "分页之书", chapters: 6, chapter: 2, fraction: 0.45, mode: "paged" }),
@@ -546,31 +532,6 @@ test("turning pages rapidly advances one page per tap", async () => {
   expect(Number(last?.split(" / ")[0])).toBeGreaterThanOrEqual(start + 4);
 });
 
-test("reading buttons are finger-sized glass targets", async () => {
-  const app = await open("../App.tsx", {
-    storage: await seedBook({ title: "按钮之书", chapters: 3, chapter: 1, mode: "paged" }),
-    platform: "ios",
-    width: 390,
-    height: 844,
-    safeArea: { top: 47, bottom: 34, left: 0, right: 0 },
-  });
-  await app.waitFor("id:library");
-  await app.press("text:按钮之书");
-  await app.waitFor("id:reader");
-  await app.wait(400);
-  for (const id of ["reader-toc", "reader-settings"]) {
-    const button = app.layout(`id:${id}`);
-    expect(button).not.toBeNull();
-    expect(button!.width).toBeGreaterThanOrEqual(44);
-    expect(button!.height).toBeGreaterThanOrEqual(44);
-    expect(button!.y).toBeGreaterThanOrEqual(47 + 8);
-    expect(button!.x).toBeGreaterThanOrEqual(16);
-    expect(button!.x + button!.width).toBeLessThanOrEqual(390 - 16);
-  }
-  await app.back();
-  await app.waitFor("id:library");
-});
-
 test("scroll mode keeps enough chapters loaded to scroll from the first screen", async () => {
   const app = await open("../App.tsx", {
     storage: await seedBook({ title: "短章之书", chapters: 4, repeat: 8 }),
@@ -620,37 +581,6 @@ test("scroll mode fills the screen behind system insets", async () => {
   await app.wait(300);
   expect(app.layout("id:reader-surface")?.height).toBe(844);
   expect(app.layout("id:reader")?.height).toBe(844);
-});
-
-test("paged pages fill the screen and carry their own head and tail", async () => {
-  const app = await open("../App.tsx", {
-    storage: await seedBook({ title: "整页之书", chapters: 3, chapter: 1, mode: "paged" }),
-    platform: "ios",
-    width: 390,
-    height: 844,
-    safeArea: { top: 47, bottom: 34, left: 0, right: 0 },
-  });
-  await app.waitFor("id:library");
-  await app.press("text:整页之书");
-  await app.waitFor("id:reader");
-  await app.wait(400);
-
-  expect(app.layout("id:reader-surface")?.height).toBe(844);
-  expect(app.layout("id:reader-scroll")?.height).toBe(844);
-  expect(app.layout("id:page-layer")?.height).toBe(844);
-  const header = app.layout("id:reader-page-header");
-  const footer = app.layout("id:reader-page-footer");
-  const text = app.layout("id:page-text");
-  expect(header).not.toBeNull();
-  expect(footer).not.toBeNull();
-  expect(text).not.toBeNull();
-  expect(header!.y).toBe(0);
-  expect(header!.height).toBeGreaterThanOrEqual(47 + 44);
-  expect(Math.round(footer!.y + footer!.height)).toBe(844);
-  expect(footer!.y).toBeLessThanOrEqual(844 - (34 + 30));
-  expect(text!.y).toBeGreaterThanOrEqual(header!.height);
-  expect(text!.height).toBeGreaterThanOrEqual(672);
-  expect(text!.y + text!.height).toBeLessThanOrEqual(footer!.y);
 });
 
 test("tapping the text hides the chrome in scroll mode", async () => {

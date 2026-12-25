@@ -134,12 +134,12 @@ impl Builder {
 
     pub(super) fn intern_style(&mut self, style: &Style) -> usize {
         let json = style_json(style);
-        if let Some(index) = self.style_map.get(&json) {
+        if let Some(index) = self.style_map.get(json) {
             return *index;
         }
         let index = self.styles.len();
-        self.styles.push(json.clone());
-        self.style_map.insert(json, index);
+        self.styles.push(json.to_string());
+        self.style_map.insert(json.to_string(), index);
         index
     }
 
@@ -346,10 +346,11 @@ pub(super) fn layout_children(
     builder: &mut Builder,
     mut marker: Option<MarkerSpec>,
 ) {
+    let fallback_style = base_style(settings);
     let parent_style = node_styles.styles[parent_id]
-        .clone()
-        .unwrap_or_else(|| base_style(settings));
-    let parent_style_idx = builder.intern_style(&parent_style);
+        .as_deref()
+        .unwrap_or(&fallback_style);
+    let parent_style_idx = builder.intern_style(parent_style);
     let mut inline_buffer: Vec<usize> = Vec::new();
     let children = arena.nodes[parent_id].children.clone();
     let is_list = matches!(arena.nodes[parent_id].tag.as_str(), "ul" | "ol" | "menu");
@@ -365,7 +366,7 @@ pub(super) fn layout_children(
         flush_inline_marked(
             &buffer,
             parent_id,
-            &parent_style,
+            parent_style,
             parent_style_idx,
             content_x,
             content_width,
@@ -385,8 +386,8 @@ pub(super) fn layout_children(
             continue;
         }
         let child_style = node_styles.styles[child_id]
-            .as_ref()
-            .unwrap_or_else(|| &parent_style);
+            .as_deref()
+            .unwrap_or(parent_style);
         if child_style.display == "none" {
             continue;
         }
@@ -477,7 +478,7 @@ pub(super) fn layout_children(
             continue;
         }
         let child_marker = if tag == "li" || display == "list-item" {
-            let marker_style = if is_list { &parent_style } else { child_style };
+            let marker_style = if is_list { parent_style } else { child_style };
             let created = if let Some(existing) = marker.take() {
                 Some(existing)
             } else {
@@ -552,6 +553,7 @@ pub(super) fn flush_inline_marked(
     if let Some(href) = link_href {
         if !nodes.is_empty() {
             let mut link_style = parent_style.clone();
+            link_style.json_cache = std::sync::OnceLock::new();
             link_style.background_color = None;
             link_style.padding_top = Len::default();
             link_style.padding_right = Len::default();

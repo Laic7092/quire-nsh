@@ -1,4 +1,6 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::split::{Arena, ArenaNode};
 
@@ -9,8 +11,9 @@ use super::style::{
 
 #[derive(Clone)]
 pub(super) struct Decl {
-    pub(super) name: String,
-    pub(super) value: String,
+    pub(super) name: Arc<str>,
+    pub(super) value: Arc<str>,
+    pub(super) lower: Arc<str>,
     pub(super) important: bool,
 }
 
@@ -89,7 +92,13 @@ pub(super) fn parse_decls(body: &str) -> Vec<Decl> {
             let cut = value.len() - "!important".len();
             value = value[..cut].trim().to_string();
         }
-        out.push(Decl { name, value, important });
+        let lower = if important { value.to_ascii_lowercase() } else { lower };
+        out.push(Decl {
+            name: name.into(),
+            value: value.into(),
+            lower: lower.into(),
+            important,
+        });
     }
     out
 }
@@ -241,8 +250,16 @@ pub(super) fn media_matches(media: &str, settings: &Settings) -> bool {
     })
 }
 
+fn lower_cow(text: &str) -> Cow<'_, str> {
+    if text.as_bytes().iter().any(|byte| byte.is_ascii_uppercase()) {
+        Cow::Owned(text.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 pub(super) fn parse_media_px(value: &str) -> f64 {
-    let trimmed = value.trim().to_ascii_lowercase();
+    let trimmed = lower_cow(value.trim());
     if let Some(rest) = trimmed.strip_suffix("em").or_else(|| trimmed.strip_suffix("rem")) {
         return rest.trim().parse::<f64>().unwrap_or(0.0) * 16.0;
     }
@@ -256,7 +273,7 @@ pub(super) fn parse_media_px(value: &str) -> f64 {
 }
 
 pub(super) fn parse_style_len(raw: &str, font_size: f64, root_font_size: f64, width: f64, height: f64) -> Option<Len> {
-    let text = raw.trim().to_ascii_lowercase();
+    let text = lower_cow(raw.trim());
     if text == "0" {
         return Some(Len::default());
     }
@@ -294,8 +311,8 @@ pub(super) fn parse_style_len(raw: &str, font_size: f64, root_font_size: f64, wi
 }
 
 pub(super) fn parse_font_size(raw: &str, parent_size: f64, settings: &Settings) -> Option<f64> {
-    let text = raw.trim().to_ascii_lowercase();
-    let keyword = match text.as_str() {
+    let text = lower_cow(raw.trim());
+    let keyword = match text.as_ref() {
         "xx-small" => 0.6,
         "x-small" => 0.7,
         "small" => 0.8,
@@ -361,7 +378,7 @@ pub(super) fn split_tokens(value: &str) -> Vec<String> {
 }
 
 pub(super) fn looks_like_color(token: &str) -> bool {
-    let lower = token.trim().to_ascii_lowercase();
+    let lower = lower_cow(token.trim());
     lower.starts_with('#')
         || lower.starts_with("rgb(")
         || lower.starts_with("rgba(")
@@ -371,16 +388,16 @@ pub(super) fn looks_like_color(token: &str) -> bool {
         || lower == "currentcolor"
         || lower == "inherit"
         || matches!(
-            lower.as_str(),
+            lower.as_ref(),
             "black" | "white" | "red" | "green" | "blue" | "gray" | "grey" | "yellow"
                 | "orange" | "purple" | "pink" | "brown" | "silver" | "navy" | "teal"
                 | "maroon" | "olive" | "lime" | "aqua" | "fuchsia" | "cyan" | "magenta"
         )
 }
 
-pub(super) fn resolve_vars(value: &str, vars: &HashMap<String, String>, depth: usize) -> String {
+pub(super) fn resolve_vars<'a>(value: &'a str, vars: &HashMap<String, String>, depth: usize) -> Cow<'a, str> {
     if depth > 8 || !value.contains("var(") {
-        return value.to_string();
+        return Cow::Borrowed(value);
     }
     let mut out = String::new();
     let mut rest = value;
@@ -407,11 +424,15 @@ pub(super) fn resolve_vars(value: &str, vars: &HashMap<String, String>, depth: u
         rest = if close + 1 <= after.len() { &after[close + 1..] } else { "" };
     }
     out.push_str(rest);
-    resolve_vars(&out, vars, depth + 1)
+    if out.contains("var(") {
+        Cow::Owned(resolve_vars(&out, vars, depth + 1).into_owned())
+    } else {
+        Cow::Owned(out)
+    }
 }
 
 pub(super) fn parse_border_width(token: &str, settings: &Settings) -> Option<f64> {
-    match token.trim().to_ascii_lowercase().as_str() {
+    match lower_cow(token.trim()).as_ref() {
         "thin" => Some(1.0),
         "medium" => Some(3.0),
         "thick" => Some(5.0),
@@ -421,7 +442,7 @@ pub(super) fn parse_border_width(token: &str, settings: &Settings) -> Option<f64
 }
 
 pub(super) fn color_value(token: &str, current: &str) -> Option<Option<String>> {
-    let lower = token.trim().to_ascii_lowercase();
+    let lower = lower_cow(token.trim());
     if lower == "inherit" || lower == "currentcolor" {
         return Some(Some(current.to_string()));
     }
@@ -451,24 +472,22 @@ pub(super) fn expand_four<T: Clone>(parts: &[T]) -> [T; 4] {
     }
 }
 
-pub(super) fn apply_decl(style: &mut Style, name: &str, raw: &str, parent: &Style, settings: &Settings) {
-    let value = raw.trim();
+pub(super) fn apply_decl(style: &mut Style, name: &str, value: &str, lower: &str, parent: &Style, settings: &Settings) {
     if value.is_empty() {
         return;
     }
-    let lower = value.to_ascii_lowercase();
     let font_size = style.font_size;
     let length = |text: &str| parse_style_len(text, font_size, settings.font_size, settings.width, settings.height);
     let parent_length = |text: &str| parse_style_len(text, parent.font_size, settings.font_size, settings.width, settings.height);
     match name {
         "display" => {
-            let mapped = match lower.as_str() {
+            let mapped = match lower {
                 "flex" | "grid" | "flow-root" | "inline-flex" | "inline-grid" => "block",
                 "inline-table" => "table",
                 "contents" => "inline",
                 "block" | "inline" | "inline-block" | "list-item" | "table" | "table-row"
                 | "table-cell" | "table-caption" | "none" | "table-row-group"
-                | "table-header-group" | "table-footer-group" => lower.as_str(),
+                | "table-header-group" | "table-footer-group" => lower,
                 _ => return,
             };
             style.display = mapped.to_string();
@@ -481,13 +500,13 @@ pub(super) fn apply_decl(style: &mut Style, name: &str, raw: &str, parent: &Styl
             }
         }
         "position" => {
-            if matches!(lower.as_str(), "static" | "relative" | "absolute" | "fixed") {
-                style.position = lower;
+            if matches!(lower, "static" | "relative" | "absolute" | "fixed") {
+                style.position = lower.to_string();
             }
         }
         "float" => {
-            if matches!(lower.as_str(), "left" | "right" | "none") {
-                style.float = lower;
+            if matches!(lower, "left" | "right" | "none") {
+                style.float = lower.to_string();
             }
         }
         "color" => {
@@ -501,7 +520,6 @@ pub(super) fn apply_decl(style: &mut Style, name: &str, raw: &str, parent: &Styl
             }
         }
         "background" => {
-            let lower = value.to_ascii_lowercase();
             if lower == "none" || lower == "transparent" {
                 style.background_color = None;
             } else if let Some(Some(color)) = color_value(value, &style.color) {
@@ -526,7 +544,7 @@ pub(super) fn apply_decl(style: &mut Style, name: &str, raw: &str, parent: &Styl
             }
         }
         "line-height" => {}
-        "font-weight" => match lower.as_str() {
+        "font-weight" => match lower {
             "normal" => style.font_weight = 400,
             "bold" => style.font_weight = 700,
             "bolder" => style.font_weight = if style.font_weight < 600 { 700 } else { 900 },
@@ -591,8 +609,8 @@ pub(super) fn apply_decl(style: &mut Style, name: &str, raw: &str, parent: &Styl
             }
         }
         "text-align" => {
-            if matches!(lower.as_str(), "center" | "right" | "left" | "justify" | "start" | "end") {
-                style.text_align = lower;
+            if matches!(lower, "center" | "right" | "left" | "justify" | "start" | "end") {
+                style.text_align = lower.to_string();
             }
         }
         "text-indent" => {
@@ -601,13 +619,13 @@ pub(super) fn apply_decl(style: &mut Style, name: &str, raw: &str, parent: &Styl
             }
         }
         "text-transform" => {
-            if matches!(lower.as_str(), "uppercase" | "lowercase" | "capitalize" | "none") {
-                style.text_transform = lower;
+            if matches!(lower, "uppercase" | "lowercase" | "capitalize" | "none") {
+                style.text_transform = lower.to_string();
             }
         }
         "white-space" => {
-            if matches!(lower.as_str(), "pre" | "pre-wrap" | "pre-line" | "nowrap" | "normal") {
-                style.white_space = lower;
+            if matches!(lower, "pre" | "pre-wrap" | "pre-line" | "nowrap" | "normal") {
+                style.white_space = lower.to_string();
             }
         }
         "text-decoration" | "text-decoration-line" => {
@@ -648,20 +666,20 @@ pub(super) fn apply_decl(style: &mut Style, name: &str, raw: &str, parent: &Styl
             }
         }
         "text-decoration-style" => {
-            if matches!(lower.as_str(), "solid" | "double" | "dotted" | "dashed" | "wavy") {
-                style.text_decoration_style = lower;
+            if matches!(lower, "solid" | "double" | "dotted" | "dashed" | "wavy") {
+                style.text_decoration_style = lower.to_string();
             }
         }
         "text-decoration-thickness" => {
             if lower == "auto" || lower == "from-font" {
-                style.text_decoration_thickness = lower;
+                style.text_decoration_thickness = lower.to_string();
             } else if let Some(len) = length(value) {
                 style.text_decoration_thickness = format!("{}", len.resolve(style.font_size));
             }
         }
         "text-underline-offset" => {
             if lower == "auto" {
-                style.text_underline_offset = lower;
+                style.text_underline_offset = lower.to_string();
             } else if let Some(len) = length(value) {
                 style.text_underline_offset = format!("{}", len.resolve(style.font_size));
             }
@@ -670,8 +688,8 @@ pub(super) fn apply_decl(style: &mut Style, name: &str, raw: &str, parent: &Styl
             style.text_shadow = if lower == "none" { None } else { Some(value.to_string()) };
         }
         "vertical-align" => {
-            if matches!(lower.as_str(), "baseline" | "super" | "sub" | "text-top" | "text-bottom" | "middle") {
-                style.vertical_align = lower;
+            if matches!(lower, "baseline" | "super" | "sub" | "text-top" | "text-bottom" | "middle") {
+                style.vertical_align = lower.to_string();
             } else if let Some(len) = length(value) {
                 style.vertical_align = format!("{}", len.resolve(style.line_height));
             }
@@ -824,7 +842,7 @@ pub(super) fn apply_decl(style: &mut Style, name: &str, raw: &str, parent: &Styl
             if let Some(w) = widths[3] { style.border_left_width = w; }
         }
         "border-style" => {
-            let tokens = split_tokens(&lower);
+            let tokens = split_tokens(lower);
             let expanded = expand_four(&tokens);
             style.border_top_style = expanded[0].clone();
             style.border_right_style = expanded[1].clone();
@@ -851,10 +869,10 @@ pub(super) fn apply_decl(style: &mut Style, name: &str, raw: &str, parent: &Styl
         }
         "border-top-style" | "border-right-style" | "border-bottom-style" | "border-left-style" => {
             match &name[7..name.len() - 6] {
-                "top" => style.border_top_style = lower,
-                "right" => style.border_right_style = lower,
-                "bottom" => style.border_bottom_style = lower,
-                _ => style.border_left_style = lower,
+                "top" => style.border_top_style = lower.to_string(),
+                "right" => style.border_right_style = lower.to_string(),
+                "bottom" => style.border_bottom_style = lower.to_string(),
+                _ => style.border_left_style = lower.to_string(),
             }
         }
         "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" => {
@@ -884,7 +902,7 @@ pub(super) fn apply_decl(style: &mut Style, name: &str, raw: &str, parent: &Styl
         "max-height" => style.max_height = if lower == "none" || lower == "auto" { None } else { length(value) },
         "box-sizing" => {
             if lower == "border-box" || lower == "content-box" {
-                style.box_sizing = lower;
+                style.box_sizing = lower.to_string();
             }
         }
         "list-style" | "list-style-type" | "list-style-position" => {
@@ -892,7 +910,7 @@ pub(super) fn apply_decl(style: &mut Style, name: &str, raw: &str, parent: &Styl
                 if lower == "inside" || lower == "outside" {
                 }
             } else {
-                for token in split_tokens(&lower) {
+                for token in split_tokens(lower) {
                     if !token.starts_with("url(") && (token == "none" || token.chars().all(|c| c.is_ascii_alphabetic() || c == '-')) {
                         style.list_style_type = token;
                     }
@@ -900,25 +918,25 @@ pub(super) fn apply_decl(style: &mut Style, name: &str, raw: &str, parent: &Styl
             }
         }
         "break-before" | "page-break-before" => {
-            if matches!(lower.as_str(), "page" | "always" | "left" | "right" | "avoid" | "auto" | "avoid-page") {
-                style.break_before = match lower.as_str() {
+            if matches!(lower, "page" | "always" | "left" | "right" | "avoid" | "auto" | "avoid-page") {
+                style.break_before = match lower {
                     "always" => "page".to_string(),
                     "avoid-page" => "avoid".to_string(),
-                    _ => lower,
+                    _ => lower.to_string(),
                 };
             }
         }
         "break-after" | "page-break-after" => {
-            if matches!(lower.as_str(), "page" | "always" | "left" | "right" | "avoid" | "auto" | "avoid-page") {
-                style.break_after = match lower.as_str() {
+            if matches!(lower, "page" | "always" | "left" | "right" | "avoid" | "auto" | "avoid-page") {
+                style.break_after = match lower {
                     "always" => "page".to_string(),
                     "avoid-page" => "avoid".to_string(),
-                    _ => lower,
+                    _ => lower.to_string(),
                 };
             }
         }
         "break-inside" | "page-break-inside" => {
-            if matches!(lower.as_str(), "auto" | "avoid" | "avoid-page" | "avoid-column") {
+            if matches!(lower, "auto" | "avoid" | "avoid-page" | "avoid-column") {
                 style.break_inside = if lower == "auto" { "auto".to_string() } else { "avoid".to_string() };
             }
         }
@@ -933,7 +951,7 @@ pub(super) fn apply_decl(style: &mut Style, name: &str, raw: &str, parent: &Styl
             }
         }
         "overflow" | "overflow-x" | "overflow-y" => {
-            if matches!(lower.as_str(), "hidden" | "clip" | "scroll" | "auto") {
+            if matches!(lower, "hidden" | "clip" | "scroll" | "auto") {
                 style.overflow = "hidden".to_string();
             } else if lower == "visible" {
                 style.overflow = "visible".to_string();
@@ -1101,7 +1119,7 @@ pub(super) fn finish_style(style: &mut Style, node: &ArenaNode, _parent: &Style,
 }
 
 pub(super) struct NodeStyles {
-    pub(super) styles: Vec<Option<Style>>,
+    pub(super) styles: Vec<Option<Arc<Style>>>,
     pub(super) before: Vec<Option<(Style, String)>>,
     pub(super) after: Vec<Option<(Style, String)>>,
 }
@@ -1116,7 +1134,7 @@ pub(super) fn local_vars(
     let mut vars = parent_vars.clone();
     for (_, _, _, decl) in entries {
         if decl.name.starts_with("--") {
-            vars.insert(decl.name.clone(), resolve_vars(&decl.value, &vars, 0));
+            vars.insert(decl.name.to_string(), resolve_vars(&decl.value, &vars, 0).into_owned());
         }
     }
     Some(vars)
@@ -1162,7 +1180,15 @@ pub(super) fn compute_styles(arena: &Arena, rules: &[Rule], settings: &Settings)
                     continue;
                 }
                 let value = resolve_vars(&decl.value, vars, 0);
-                apply_decl(&mut s, &decl.name, &value, parent_style, settings);
+                match &value {
+                    Cow::Borrowed(_) => {
+                        apply_decl(&mut s, &decl.name, &value, &decl.lower, parent_style, settings)
+                    }
+                    Cow::Owned(_) => {
+                        let lower = value.to_ascii_lowercase();
+                        apply_decl(&mut s, &decl.name, &value, &lower, parent_style, settings)
+                    }
+                }
             }
             finish_style(&mut s, node, parent_style, settings, false);
             if node.tag != "html" && node.tag != "body" {
@@ -1175,7 +1201,15 @@ pub(super) fn compute_styles(arena: &Arena, rules: &[Rule], settings: &Settings)
                     ps.display = "inline".to_string();
                     for (_, _, _, decl) in &entries {
                         let value = resolve_vars(&decl.value, vars, 0);
-                        apply_decl(&mut ps, &decl.name, &value, &s, settings);
+                        match &value {
+                            Cow::Borrowed(_) => {
+                                apply_decl(&mut ps, &decl.name, &value, &decl.lower, &s, settings)
+                            }
+                            Cow::Owned(_) => {
+                                let lower = value.to_ascii_lowercase();
+                                apply_decl(&mut ps, &decl.name, &value, &lower, &s, settings)
+                            }
+                        }
                     }
                     ps.line_height = (ps.font_size * settings.line_height).round().max(1.0);
                     let pseudo_content = ps.content.clone();
@@ -1192,6 +1226,7 @@ pub(super) fn compute_styles(arena: &Arena, rules: &[Rule], settings: &Settings)
             }
             style = s;
         }
+        let style = Arc::new(style);
         out.styles[node_id] = Some(style.clone());
         let vars = own_vars.as_ref().unwrap_or(parent_vars);
         for child in &node.children {

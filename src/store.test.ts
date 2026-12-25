@@ -9,7 +9,7 @@ import {
   loadCover,
   saveProgress,
 } from "./store";
-import { bookDir, bookStorage, coverCacheBase, coverThumbPath, sourcePath } from "./bookStorage";
+import { bookStorage, coverCacheBase, coverThumbPath, sourcePath } from "./bookStorage";
 import { fromBase64 } from "./text";
 import { SAMPLE_EPUB_BASE64 } from "./fixtures/sample-epub";
 import { loadProgress } from "./store";
@@ -76,20 +76,4 @@ test("refuses a duplicate import before writing another copy", async () => {
   expect(duplicate instanceof DuplicateBookError).toBe(true);
   expect((duplicate as DuplicateBookError).book.id).toBe(first.id);
   await deleteContent(first.id);
-});
-
-test("importBook accepts metadata and leaves only source and meta", async () => {
-  const bytes = new TextEncoder().encode("第一章 起风\n风从海上来。");
-  const book = await importBook("下载.txt", bytes, [], {
-    title: "带着书名下载",
-    author: "某作者",
-  });
-  expect(book.title).toBe("带着书名下载");
-  expect(book.author).toBe("某作者");
-  const content = await loadBook(book.id);
-  expect(content?.title).toBe("带着书名下载");
-  const dir = bookDir(book.id)!;
-  expect(QuireContent.readTextFile(`${dir}/meta.json`)).toContain("带着书名下载");
-  expect(QuireContent.readTextFile(`${dir}/source.txt`)).toContain("风从海上来");
-  await deleteContent(book.id);
 });

@@ -1,18 +1,18 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use nsh_core::prelude::blocking;
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
-use crate::epub::{parse_epub, read_epub_chapter, Archive};
+use crate::epub::{parse_epub, read_epub_chapter, Archive, ArchiveIndex};
 use crate::html::{data_url, strip_chapter_head};
-use crate::meta::{read_meta, write_meta, Meta};
+use crate::meta::{clear_meta_cache, read_meta, write_meta, Meta};
 use crate::pack::{pack_book, unpack_book};
-use crate::txt::{parse_txt, txt_chapter_html};
+use crate::txt::{parse_txt, txt_chapter_html_slice};
 
 pub fn available() -> bool {
     true
@@ -104,10 +104,14 @@ fn book_generation(book_dir: &str) -> u64 {
 }
 
 pub fn clear_book_cache(book_dir: &str) {
+    clear_meta_cache(book_dir);
     let prefix = book_dir.to_string();
     if let Ok(mut map) = book_generations().lock() {
         let slot = map.entry(prefix.clone()).or_insert(0);
         *slot = slot.wrapping_add(1);
+    }
+    if let Ok(mut cache) = zip_cache().lock() {
+        cache.remove(book_dir);
     }
     if let Ok(mut cache) = chapter_cache().lock() {
         cache.retain(|key| key.0 != prefix);
@@ -122,8 +126,40 @@ pub fn clear_book_cache(book_dir: &str) {
 
 struct ZipSource {
     archive: ZipArchive<File>,
-    names: Vec<String>,
+    index: Arc<ArchiveIndex>,
     cache_key: Option<String>,
+}
+
+static ZIP_CACHE: OnceLock<Mutex<HashMap<String, ZipSource>>> = OnceLock::new();
+
+fn zip_cache() -> &'static Mutex<HashMap<String, ZipSource>> {
+    ZIP_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn with_zip_source<R>(
+    book_dir: &str,
+    path: &Path,
+    run: impl FnOnce(&mut ZipSource) -> R,
+) -> Result<R, String> {
+    let generation = book_generation(book_dir);
+    let existing = zip_cache()
+        .lock()
+        .ok()
+        .and_then(|mut cache| cache.remove(book_dir));
+    let mut source = match existing {
+        Some(source) => source,
+        None => ZipSource::open(path, Some(book_dir.to_string()))?,
+    };
+    let result = run(&mut source);
+    if book_generation(book_dir) == generation {
+        if let Ok(mut cache) = zip_cache().lock() {
+            if cache.len() >= 4 {
+                cache.clear();
+            }
+            cache.insert(book_dir.to_string(), source);
+        }
+    }
+    Ok(result)
 }
 
 impl ZipSource {
@@ -133,9 +169,10 @@ impl ZipSource {
         let names: Vec<String> = (0..archive.len())
             .filter_map(|index| archive.name_for_index(index).map(str::to_string))
             .collect();
+        let index = Arc::new(ArchiveIndex::new(names));
         Ok(Self {
             archive,
-            names,
+            index,
             cache_key,
         })
     }
@@ -143,7 +180,7 @@ impl ZipSource {
 
 impl Archive for ZipSource {
     fn names(&self) -> Vec<String> {
-        self.names.clone()
+        self.index.all.clone()
     }
 
     fn read(&mut self, name: &str) -> Option<Vec<u8>> {
@@ -188,6 +225,9 @@ impl Archive for ZipSource {
             .map(|entry| entry.size() > 0)
             .unwrap_or(false)
     }
+    fn cached_index(&self) -> Option<Arc<ArchiveIndex>> {
+        Some(self.index.clone())
+    }
 }
 
 fn source_kind(book_dir: &str, meta: &Meta) -> &'static str {
@@ -210,13 +250,28 @@ fn read_chapter_internal(book_dir: &str, index: u32) -> Result<String, String> {
     match source_kind(book_dir, &meta) {
         "epub" => {
             let path = Path::new(book_dir).join("source.epub");
-            let mut archive = ZipSource::open(&path, Some(book_dir.to_string()))?;
-            read_epub_chapter(&mut archive, &meta, index as usize)
+            with_zip_source(book_dir, &path, |archive| {
+                read_epub_chapter(archive, &meta, index as usize)
+            })?
         }
         "txt" => {
+            let chapter = meta
+                .chapters
+                .get(index as usize)
+                .ok_or_else(|| "章节不存在".to_string())?;
+            let start = chapter.start.unwrap_or(0);
+            let end = chapter.end.unwrap_or(start);
+            if end < start {
+                return Err("章节区间无效".to_string());
+            }
             let path = Path::new(book_dir).join("source.txt");
-            let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-            let html = txt_chapter_html(&bytes, &meta, index as usize)?;
+            let mut file = File::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            file.seek(SeekFrom::Start(start))
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            let mut bytes = vec![0u8; (end - start) as usize];
+            file.read_exact(&mut bytes)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            let html = txt_chapter_html_slice(&bytes, meta.encoding.as_deref());
             serde_json::to_string(&serde_json::json!({ "html": html }))
                 .map_err(|error| error.to_string())
         }
@@ -301,21 +356,33 @@ fn search_chapter_internal(book_dir: &str, index: u32) -> String {
     let html = match source_kind(book_dir, &meta) {
         "epub" => {
             let path = Path::new(book_dir).join("source.epub");
-            let Ok(mut archive) = ZipSource::open(&path, Some(book_dir.to_string())) else {
-                return "null".to_string();
-            };
             let src = chapter.src.clone().unwrap_or_default();
-            let Some(bytes) = archive.read(&src) else {
+            let bytes = with_zip_source(book_dir, &path, |archive| archive.read(&src))
+                .ok()
+                .flatten();
+            let Some(bytes) = bytes else {
                 return "null".to_string();
             };
             strip_chapter_head(&String::from_utf8_lossy(&bytes))
         }
         "txt" => {
+            let start = chapter.start.unwrap_or(0);
+            let end = chapter.end.unwrap_or(start);
+            if end < start {
+                return "null".to_string();
+            }
             let path = Path::new(book_dir).join("source.txt");
-            let Ok(bytes) = fs::read(&path) else {
+            let Ok(mut file) = File::open(&path) else {
                 return "null".to_string();
             };
-            txt_chapter_html(&bytes, &meta, index as usize).unwrap_or_default()
+            if file.seek(SeekFrom::Start(start)).is_err() {
+                return "null".to_string();
+            }
+            let mut bytes = vec![0u8; (end - start) as usize];
+            if file.read_exact(&mut bytes).is_err() {
+                return "null".to_string();
+            }
+            txt_chapter_html_slice(&bytes, meta.encoding.as_deref())
         }
         _ => return "null".to_string(),
     };
@@ -391,7 +458,15 @@ pub fn sha256_file(path: String) -> Result<String, String> {
 
 pub fn write_text(path: String, text: String) -> Result<(), String> {
     ensure_parent(&path)?;
-    fs::write(&path, text.as_bytes()).map_err(|error| format!("{path}: {error}"))
+    let result = fs::write(&path, text.as_bytes()).map_err(|error| format!("{path}: {error}"));
+    if Path::new(&path).file_name().and_then(|name| name.to_str()) == Some("meta.json") {
+        if let Some(parent) = Path::new(&path).parent() {
+            if let Some(dir) = parent.to_str() {
+                clear_meta_cache(dir);
+            }
+        }
+    }
+    result
 }
 
 pub fn write_bytes(path: String, data: Vec<u8>) -> Result<(), String> {
@@ -746,8 +821,8 @@ pub fn read_font(book_dir: String, key: String) -> Result<Vec<u8>, String> {
     let font = meta.font_by_key(&key).ok_or_else(|| "字体不存在".to_string())?;
     let path = font.path.clone().ok_or_else(|| "字体没有源条目".to_string())?;
     let source = source_path_for(&book_dir, source_kind(&book_dir, &meta));
-    let mut archive = ZipSource::open(&source, Some(book_dir))?;
-    archive.read(&path).ok_or_else(|| "字体条目读不出来".to_string())
+    with_zip_source(&book_dir, &source, |archive| archive.read(&path))?
+        .ok_or_else(|| "字体条目读不出来".to_string())
 }
 
 pub fn normalize_search_html(html: String, _chapter_src: String, _meta_json: String) -> Result<String, String> {

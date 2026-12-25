@@ -100,8 +100,9 @@ fn run_layout(html: &str, options_json: &str, measure_mode: MeasureMode) -> Stri
                 None,
             );
         } else {
-            let base = node_styles.styles[0].clone().unwrap_or_else(|| base_style(settings));
-            let base_idx = builder.intern_style(&base);
+            let fallback = base_style(settings);
+            let base = node_styles.styles[0].as_deref().unwrap_or(&fallback);
+            let base_idx = builder.intern_style(base);
             layout_children(
                 0,
                 0.0,

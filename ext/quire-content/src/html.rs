@@ -1,4 +1,8 @@
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
 use base64_simd_free::encode as b64;
+use regex::Regex;
 
 pub mod base64_simd_free {
     pub fn encode(bytes: &[u8]) -> String {
@@ -116,32 +120,58 @@ pub fn decode_entities(text: &str) -> String {
     out
 }
 
+fn starts_with_ascii_ci(bytes: &[u8], needle: &[u8]) -> bool {
+    bytes.len() >= needle.len()
+        && bytes[..needle.len()]
+            .iter()
+            .zip(needle)
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
+fn find_ascii_ci(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    if haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window.iter().zip(needle).all(|(a, b)| a.eq_ignore_ascii_case(b)))
+}
+
 pub fn html_to_text(html: &str) -> String {
     let mut stripped = String::with_capacity(html.len());
-    let lower = html.to_ascii_lowercase();
     let bytes = html.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'<' {
-            if lower[i..].starts_with("<!--") {
-                if let Some(end) = lower[i + 4..].find("-->") {
+            let rest = &bytes[i..];
+            if starts_with_ascii_ci(rest, b"<!--") {
+                if let Some(end) = find_ascii_ci(&bytes[i + 4..], b"-->") {
                     stripped.push(' ');
                     i = i + 4 + end + 3;
                     continue;
                 }
             }
-            if lower[i..].starts_with("<script") || lower[i..].starts_with("<style") {
-                let tag = if lower[i..].starts_with("<script") { "script" } else { "style" };
-                if let Some(close_rel) = lower[i..].find(&format!("</{tag}")) {
-                    let after = i + close_rel + tag.len() + 2;
-                    if let Some(gt) = lower[after..].find('>') {
-                        stripped.push(' ');
-                        i = after + gt + 1;
-                        continue;
+            if starts_with_ascii_ci(rest, b"<script") || starts_with_ascii_ci(rest, b"<style") {
+                let (tag_len, close) = if starts_with_ascii_ci(rest, b"<script") {
+                    (6usize, b"</script".as_slice())
+                } else {
+                    (5usize, b"</style".as_slice())
+                };
+                if let Some(close_rel) = find_ascii_ci(&bytes[i..], close) {
+                    let after = i + close_rel + tag_len + 2;
+                    if after < bytes.len() {
+                        if let Some(gt) = bytes[after..].iter().position(|&b| b == b'>') {
+                            stripped.push(' ');
+                            i = after + gt + 1;
+                            continue;
+                        }
                     }
                 }
             }
-            if let Some(gt) = lower[i..].find('>') {
+            if let Some(gt) = bytes[i..].iter().position(|&b| b == b'>') {
                 stripped.push(' ');
                 i = i + gt + 1;
                 continue;
@@ -183,12 +213,15 @@ pub fn html_to_text(html: &str) -> String {
     out
 }
 
-pub fn attr(tag: &str, name: &str) -> Option<String> {
-    let lower = tag.to_ascii_lowercase();
-    let needle = name.to_ascii_lowercase();
+fn attr_span(tag: &str, name: &str) -> Option<(usize, usize)> {
     let bytes = tag.as_bytes();
+    let needle = name.as_bytes();
+    if needle.is_empty() {
+        return None;
+    }
     let mut from = 0usize;
-    while let Some(rel) = lower[from..].find(&needle) {
+    while from + needle.len() <= bytes.len() {
+        let rel = find_ascii_ci(&bytes[from..], needle)?;
         let at = from + rel;
         let before_ok = at == 0 || matches!(bytes[at - 1], b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'<');
         let after = at + needle.len();
@@ -206,7 +239,7 @@ pub fn attr(tag: &str, name: &str) -> Option<String> {
                 if quote == b'"' || quote == b'\'' {
                     let start = j + 1;
                     if let Some(end_rel) = tag[start..].find(quote as char) {
-                        return Some(decode_entities(&tag[start..start + end_rel]));
+                        return Some((start, start + end_rel));
                     }
                 } else {
                     let start = j;
@@ -216,13 +249,29 @@ pub fn attr(tag: &str, name: &str) -> Option<String> {
                     {
                         end += 1;
                     }
-                    return Some(decode_entities(&tag[start..end]));
+                    return Some((start, end));
                 }
             }
         }
         from = at + needle.len();
     }
     None
+}
+
+pub fn attr(tag: &str, name: &str) -> Option<String> {
+    attr_span(tag, name).map(|(start, end)| decode_entities(&tag[start..end]))
+}
+
+pub fn replace_attr_value(tag: &str, name: &str, value: &str) -> String {
+    if let Some((start, end)) = attr_span(tag, name) {
+        let mut out = String::with_capacity(tag.len() + value.len());
+        out.push_str(&tag[..start]);
+        out.push_str(value);
+        out.push_str(&tag[end..]);
+        out
+    } else {
+        tag.to_string()
+    }
 }
 
 pub fn decode_component(value: &str) -> String {
@@ -309,36 +358,39 @@ pub fn strip_fragment(href: &str) -> &str {
     href.split('#').next().unwrap_or(href)
 }
 
+static BODY_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<body\b[^>]*>(.*?)</body\s*>").unwrap());
+static HEAD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<head\b[^>]*>.*?</head\s*>").unwrap());
+static SCRIPT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<script\b[^>]*>.*?</script\s*>").unwrap());
+static SCRIPT_SELF_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<script\b[^>]*/>").unwrap());
+static STYLE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<style\b[^>]*>.*?</style\s*>").unwrap());
+static LINK_CSS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?is)<link\b[^>]*\brel\s*=\s*["'][^"']*\bstylesheet\b[^"']*["'][^>]*>"#).unwrap());
+static IMG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<img\b").unwrap());
+static HEADING_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<h[1-3]\b[^>]*>(.*?)</h[1-3]\s*>").unwrap());
+
 pub fn strip_chapter_head(xhtml: &str) -> String {
-    let mut out = xhtml.to_string();
-    if let Ok(re) = regex::Regex::new(r"(?is)<body\b[^>]*>(.*?)</body\s*>") {
-        if let Some(body) = re.captures(&out).and_then(|caps| caps.get(1)) {
-            out = body.as_str().to_string();
-        } else if let Ok(head) = regex::Regex::new(r"(?is)<head\b[^>]*>.*?</head\s*>") {
-            out = head.replace_all(&out, "").into_owned();
+    let mut out = Cow::Borrowed(xhtml);
+    if let Some(body) = BODY_RE.captures(xhtml).and_then(|caps| caps.get(1)) {
+        out = Cow::Owned(body.as_str().to_string());
+    } else if HEAD_RE.is_match(xhtml) {
+        out = Cow::Owned(HEAD_RE.replace_all(xhtml, "").into_owned());
+    }
+    for re in [&*SCRIPT_RE, &*SCRIPT_SELF_RE, &*STYLE_RE, &*LINK_CSS_RE] {
+        if re.is_match(&out) {
+            out = Cow::Owned(re.replace_all(&out, "").into_owned());
         }
     }
-    for pattern in [
-        r"(?is)<script\b[^>]*>.*?</script\s*>",
-        r"(?is)<script\b[^>]*/>",
-        r"(?is)<style\b[^>]*>.*?</style\s*>",
-        r#"(?is)<link\b[^>]*\brel\s*=\s*["'][^"']*\bstylesheet\b[^"']*["'][^>]*>"#,
-    ] {
-        if let Ok(re) = regex::Regex::new(pattern) {
-            out = re.replace_all(&out, "").into_owned();
-        }
-    }
-    out
+    out.into_owned()
 }
 
 pub fn chapter_has_content(cleaned: &str) -> bool {
-    let plain: String = html_to_text(cleaned).chars().filter(|c| !c.is_whitespace()).collect();
-    !plain.is_empty() || regex::Regex::new(r"(?i)<img\b").unwrap().is_match(cleaned)
+    let plain = html_to_text(cleaned);
+    plain.chars().any(|c| !c.is_whitespace()) || IMG_RE.is_match(cleaned)
 }
 
 pub fn first_heading(html: &str) -> String {
-    let re = regex::Regex::new(r"(?is)<h[1-3]\b[^>]*>(.*?)</h[1-3]\s*>").unwrap();
-    if let Some(caps) = re.captures(html) {
+    if let Some(caps) = HEADING_RE.captures(html) {
         let text = html_to_text(&caps[1]).split_whitespace().collect::<Vec<_>>().join(" ");
         if !text.is_empty() && text.chars().count() <= 80 {
             return text;

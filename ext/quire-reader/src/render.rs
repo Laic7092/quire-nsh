@@ -350,6 +350,40 @@ impl ChapterHighlights {
         palette: &Palette,
         raw: &Value,
     ) -> Self {
+        let highlight = if palette.dark { "#facc1555" } else { "#fde68a" };
+        let color =
+            Hsla::from_str(highlight).unwrap_or_else(|_| Hsla::from(rgb(0xfde68a)));
+        let Some(list) = annotations.as_array() else {
+            return Self {
+                ranges: HashMap::new(),
+                color,
+            };
+        };
+        let has_chapter_annotation = list.iter().any(|item| {
+            let ch = item
+                .get("chapter")
+                .and_then(Value::as_u64)
+                .unwrap_or(u64::MAX) as u32;
+            if ch != chapter {
+                return false;
+            }
+            let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
+            if kind != "highlight" && kind != "note" {
+                return false;
+            }
+            !item
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+        });
+        if !has_chapter_annotation {
+            return Self {
+                ranges: HashMap::new(),
+                color,
+            };
+        }
         let blocks = raw
             .get("blocks")
             .and_then(Value::as_array)
@@ -366,7 +400,7 @@ impl ChapterHighlights {
             entries.push((id, plain));
         }
         let mut ranges: HashMap<String, Vec<HighlightRange>> = HashMap::new();
-        if let Some(list) = annotations.as_array() {
+        {
             for item in list {
                 let ch = item
                     .get("chapter")
@@ -501,9 +535,6 @@ impl ChapterHighlights {
         for list in ranges.values_mut() {
             list.sort_by_key(|range| range.start);
         }
-        let highlight = if palette.dark { "#facc1555" } else { "#fde68a" };
-        let color =
-            Hsla::from_str(highlight).unwrap_or_else(|_| Hsla::from(rgb(0xfde68a)));
         Self { ranges, color }
     }
 
@@ -919,46 +950,37 @@ pub fn locate_selection(
     }
 }
 
-struct InlineParams {
+struct InlineParams<'a> {
     size: f32,
     line: f32,
     weight: u16,
     color: Option<Hsla>,
-    family: Option<String>,
+    family: Option<&'a str>,
     letter: f32,
-    align: String,
+    align: &'a str,
     italic: bool,
-    deco: String,
-    vertical: String,
+    deco: &'a str,
+    vertical: &'a str,
 }
 
-fn inline_style(style: &Value, palette: &Palette) -> InlineParams {
+fn inline_style<'a>(style: &'a Value, palette: &Palette) -> InlineParams<'a> {
     InlineParams {
         size: num(style, "fontSize", 18.0).max(1.0) as f32,
         line: num(style, "lineHeight", 27.0).max(1.0) as f32,
         weight: num(style, "fontWeight", 400.0).clamp(100.0, 900.0) as u16,
         color: color_of(style, "color", palette),
-        family: style
-            .get("fontFamily")
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        family: style.get("fontFamily").and_then(Value::as_str),
         letter: num(style, "letterSpacing", 0.0) as f32,
-        align: style
-            .get("textAlign")
-            .and_then(Value::as_str)
-            .unwrap_or("left")
-            .to_string(),
+        align: style.get("textAlign").and_then(Value::as_str).unwrap_or("left"),
         italic: style.get("fontStyle").and_then(Value::as_str) == Some("italic"),
         deco: style
             .get("textDecorationLine")
             .and_then(Value::as_str)
-            .unwrap_or("none")
-            .to_string(),
+            .unwrap_or("none"),
         vertical: style
             .get("verticalAlign")
             .and_then(Value::as_str)
-            .unwrap_or("baseline")
-            .to_string(),
+            .unwrap_or("baseline"),
     }
 }
 
@@ -970,16 +992,16 @@ fn apply_style(mut el: Text, p: &InlineParams, include_block: bool) -> Text {
     if let Some(c) = p.color {
         el = el.text_color(c);
     }
-    if let Some(f) = &p.family {
+    if let Some(f) = p.family {
         if !f.is_empty() {
-            el = el.font_family(f.clone());
+            el = el.font_family(f.to_string());
         }
     }
     if p.letter != 0.0 {
         el = el.letter_spacing(px(p.letter));
     }
     if include_block {
-        match p.align.as_str() {
+        match p.align {
             "center" => el = el.text_center(),
             "right" | "end" => el = el.text_right(),
             "justify" => el = el.text_justify(),
@@ -996,7 +1018,7 @@ fn apply_style(mut el: Text, p: &InlineParams, include_block: bool) -> Text {
     } else if p.deco.contains("line-through") {
         el = el.line_through();
     }
-    match p.vertical.as_str() {
+    match p.vertical {
         "super" => el = el.align_text_top(),
         "sub" => el = el.align_text_bottom(),
         "text-top" => el = el.align_text_top(),
@@ -1060,6 +1082,10 @@ fn render_inline(
                 let len = utf16_len(content);
                 let end = start + len;
                 *cursor = end;
+                if ranges.is_empty() {
+                    push_text_piece(&mut out, content, &params, base_highlight);
+                    continue;
+                }
                 let overlapping: Vec<&HighlightRange> = ranges
                     .iter()
                     .filter(|range| range.start < end && range.end > start)

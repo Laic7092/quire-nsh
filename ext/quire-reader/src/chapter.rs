@@ -21,37 +21,45 @@ fn escape_html(s: &str) -> String {
     out
 }
 
+fn find_ascii_ci(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if from >= haystack.len() || haystack.len() - from < needle.len() {
+        return None;
+    }
+    haystack[from..]
+        .windows(needle.len())
+        .position(|window| window.iter().zip(needle).all(|(a, b)| a.eq_ignore_ascii_case(b)))
+        .map(|rel| from + rel)
+}
+
 fn extract_inline_styles(html: &str) -> (String, Vec<String>) {
-    let lower = html.to_ascii_lowercase();
+    let bytes = html.as_bytes();
     let mut out = String::with_capacity(html.len());
     let mut sheets = Vec::new();
     let mut cursor = 0usize;
     loop {
-        let Some(rel_start) = lower[cursor..].find("<style") else {
+        let Some(start) = find_ascii_ci(bytes, b"<style", cursor) else {
             out.push_str(&html[cursor..]);
             break;
         };
-        let start = cursor + rel_start;
-        let Some(open_end_rel) = lower[start..].find('>') else {
+        let Some(open_end) = bytes[start..].iter().position(|&b| b == b'>').map(|rel| start + rel) else {
             out.push_str(&html[cursor..]);
             break;
         };
-        let content_start = start + open_end_rel + 1;
-        let Some(close_rel) = lower[content_start..].find("</style") else {
+        let content_start = open_end + 1;
+        let Some(content_end) = find_ascii_ci(bytes, b"</style", content_start) else {
             out.push_str(&html[cursor..]);
             break;
         };
-        let content_end = content_start + close_rel;
         out.push_str(&html[cursor..start]);
         let css = html[content_start..content_end].trim();
         if !css.is_empty() {
             sheets.push(css.to_string());
         }
-        let Some(close_end_rel) = lower[content_end..].find('>') else {
+        let Some(close_end) = bytes[content_end..].iter().position(|&b| b == b'>').map(|rel| content_end + rel) else {
             out.push_str(&html[cursor..]);
             break;
         };
-        cursor = content_end + close_end_rel + 1;
+        cursor = close_end + 1;
     }
     (out, sheets)
 }
@@ -181,7 +189,7 @@ pub(super) struct ChapterText {
 
 #[derive(Clone)]
 pub(super) struct LoadedChapter {
-    pub raw: ChapterText,
+    pub raw: Rc<ChapterText>,
     pub layout: Rc<Value>,
     pub index: Rc<RenderIndex>,
     pub pages: Vec<(f64, f64, f64)>,
@@ -191,7 +199,7 @@ pub(super) struct LoadedChapter {
 
 #[derive(Clone)]
 pub(super) struct PendingChapter {
-    pub raw: ChapterText,
+    pub raw: Rc<ChapterText>,
     pub html: String,
     pub options: String,
     pub job_id: u64,
@@ -199,7 +207,7 @@ pub(super) struct PendingChapter {
 }
 
 pub(super) struct ChapterStore {
-    pub texts: HashMap<u32, ChapterText>,
+    pub texts: HashMap<u32, Rc<ChapterText>>,
     pub layouts: HashMap<u32, LoadedChapter>,
     pub pending: HashMap<u32, PendingChapter>,
     pub image_sizes: HashMap<String, (f64, f64)>,
@@ -232,9 +240,15 @@ impl ChapterStore {
         if seq != 0 {
             self.last_chapter_seq = seq;
         }
-        if self.texts.get(&chapter).map(|old| *old == text).unwrap_or(false) {
+        if self
+            .texts
+            .get(&chapter)
+            .map(|old| old.as_ref() == &text)
+            .unwrap_or(false)
+        {
             return false;
         }
+        let text = Rc::new(text);
         self.texts.insert(chapter, text);
         let stale_layout = self
             .layouts
@@ -366,15 +380,25 @@ pub(super) fn ensure_chapter_loaded(
                 &measurements,
             );
             store.borrow_mut().pending.remove(&chapter);
-            install_layout(store, image_rev, chapter, raw, &pending.html, raw_layout);
+            install_layout(
+                store,
+                image_rev,
+                chapter,
+                raw,
+                &pending.html,
+                raw_layout,
+                Some(pending.sources),
+            );
             return EnsureOutcome::Ready;
         } else {
             return EnsureOutcome::Waiting;
         }
     }
     let (html, sheets) = chapter_html(format, &chapter_title(chapters, chapter), &raw);
-    let sizes = store.borrow().image_sizes.clone();
-    let options = layout_options(settings, width, height, &sheets, &sizes, paginate);
+    let options = {
+        let s = store.borrow();
+        layout_options(settings, width, height, &sheets, &s.image_sizes, paginate)
+    };
     let request_raw = quire_layout::api::measure_html(&html, &options);
     let request: Value = serde_json::from_str(&request_raw).unwrap_or(Value::Null);
     if request.get("ok").and_then(Value::as_bool) == Some(true) {
@@ -401,7 +425,7 @@ pub(super) fn ensure_chapter_loaded(
         }
     }
     let raw_layout = quire_layout::api::layout_html_measured(&html, &options, "{}");
-    install_layout(store, image_rev, chapter, raw, &html, raw_layout);
+    install_layout(store, image_rev, chapter, raw, &html, raw_layout, None);
     EnsureOutcome::Ready
 }
 
@@ -409,9 +433,10 @@ fn install_layout(
     store: &Rc<RefCell<ChapterStore>>,
     image_rev: Signal<u64>,
     chapter: u32,
-    raw: ChapterText,
+    raw: Rc<ChapterText>,
     html: &str,
     raw_layout: String,
+    sources: Option<Vec<String>>,
 ) {
     let parsed: Value = serde_json::from_str(&raw_layout).unwrap_or(Value::Null);
     if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
@@ -432,8 +457,10 @@ fn install_layout(
         .collect::<Vec<_>>();
     let height = num(&parsed, "height", 1.0).max(1.0);
     let index = Rc::new(RenderIndex::build(&parsed, &ranges));
-    let sources_raw = quire_layout::api::image_sources(html);
-    let sources: Vec<String> = serde_json::from_str(&sources_raw).unwrap_or_default();
+    let sources = sources.unwrap_or_else(|| {
+        let sources_raw = quire_layout::api::image_sources(html);
+        serde_json::from_str(&sources_raw).unwrap_or_default()
+    });
     let mut missing = Vec::new();
     {
         let mut s = store.borrow_mut();

@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::split::{Arena, ArenaNode};
 
 use super::style::get_attr;
@@ -400,15 +402,30 @@ pub(super) fn attribute_matches(node: &ArenaNode, test: &AttrTest) -> bool {
     if test.op == "exists" {
         return true;
     }
-    let left = if test.insensitive { actual.to_ascii_lowercase() } else { actual.to_string() };
-    let right = if test.insensitive { test.value.to_ascii_lowercase() } else { test.value.clone() };
+    let left: Cow<'_, str> = if test.insensitive {
+        Cow::Owned(actual.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(actual)
+    };
+    let right: Cow<'_, str> = if test.insensitive {
+        Cow::Owned(test.value.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(test.value.as_str())
+    };
+    let left = left.as_ref();
+    let right = right.as_ref();
     match test.op.as_str() {
         "=" => left == right,
         "~=" => left.split_whitespace().any(|part| part == right),
-        "|=" => left == right || left.starts_with(&format!("{right}-")),
-        "^=" => !right.is_empty() && left.starts_with(&right),
-        "$=" => !right.is_empty() && left.ends_with(&right),
-        "*=" => !right.is_empty() && left.contains(&right),
+        "|=" => {
+            left == right
+                || (left.len() > right.len()
+                    && left.starts_with(right)
+                    && left.as_bytes()[right.len()] == b'-')
+        }
+        "^=" => !right.is_empty() && left.starts_with(right),
+        "$=" => !right.is_empty() && left.ends_with(right),
+        "*=" => !right.is_empty() && left.contains(right),
         _ => false,
     }
 }

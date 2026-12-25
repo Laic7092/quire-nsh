@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use serde_json::Value;
 
@@ -87,6 +88,7 @@ pub(super) struct Style {
     pub(super) widows: u32,
     pub(super) overflow: String,
     pub(super) content: Option<String>,
+    pub(super) json_cache: OnceLock<String>,
 }
 
 #[derive(Clone)]
@@ -214,38 +216,81 @@ pub(super) fn base_style(settings: &Settings) -> Style {
         widows: 1,
         overflow: "visible".to_string(),
         content: None,
+        json_cache: OnceLock::new(),
     }
 }
 
-pub(super) fn inherit_style(parent: &Style, settings: &Settings) -> Style {
-    let mut style = base_style(settings);
-    style.display = "inline".to_string();
-    style.visibility = parent.visibility.clone();
-    style.color = parent.color.clone();
-    style.font_size = parent.font_size;
-    style.line_height = parent.line_height;
-    style.font_weight = parent.font_weight;
-    style.font_style = parent.font_style.clone();
-    style.font_family = parent.font_family.clone();
-    style.font_variant = parent.font_variant.clone();
-    style.font_feature_settings = parent.font_feature_settings.clone();
-    style.letter_spacing = parent.letter_spacing;
-    style.text_align = parent.text_align.clone();
-    style.text_indent = parent.text_indent;
-    style.text_transform = parent.text_transform.clone();
-    style.white_space = parent.white_space.clone();
-    style.text_decoration_line = parent.text_decoration_line.clone();
-    style.text_decoration_color = parent.text_decoration_color.clone();
-    style.text_decoration_style = parent.text_decoration_style.clone();
-    style.text_decoration_thickness = parent.text_decoration_thickness.clone();
-    style.text_underline_offset = parent.text_underline_offset.clone();
-    style.text_shadow = parent.text_shadow.clone();
-    style.list_style_type = parent.list_style_type.clone();
-    style.orphans = parent.orphans;
-    style.widows = parent.widows;
-    style
+pub(super) fn inherit_style(parent: &Style, _settings: &Settings) -> Style {
+    Style {
+        display: "inline".to_string(),
+        visibility: parent.visibility.clone(),
+        position: "static".to_string(),
+        float: "none".to_string(),
+        color: parent.color.clone(),
+        background_color: None,
+        opacity: 1.0,
+        font_size: parent.font_size,
+        line_height: parent.line_height,
+        font_weight: parent.font_weight,
+        font_style: parent.font_style.clone(),
+        font_family: parent.font_family.clone(),
+        font_variant: parent.font_variant.clone(),
+        font_feature_settings: parent.font_feature_settings.clone(),
+        letter_spacing: parent.letter_spacing,
+        text_align: parent.text_align.clone(),
+        text_indent: parent.text_indent,
+        text_transform: parent.text_transform.clone(),
+        white_space: parent.white_space.clone(),
+        text_decoration_line: parent.text_decoration_line.clone(),
+        text_decoration_color: parent.text_decoration_color.clone(),
+        text_decoration_style: parent.text_decoration_style.clone(),
+        text_decoration_thickness: parent.text_decoration_thickness.clone(),
+        text_underline_offset: parent.text_underline_offset.clone(),
+        text_shadow: parent.text_shadow.clone(),
+        vertical_align: "baseline".to_string(),
+        margin_top: Len::default(),
+        margin_right: Len::default(),
+        margin_bottom: Len::default(),
+        margin_left: Len::default(),
+        margin_top_auto: false,
+        margin_right_auto: false,
+        margin_bottom_auto: false,
+        margin_left_auto: false,
+        padding_top: Len::default(),
+        padding_right: Len::default(),
+        padding_bottom: Len::default(),
+        padding_left: Len::default(),
+        border_top_width: 0.0,
+        border_right_width: 0.0,
+        border_bottom_width: 0.0,
+        border_left_width: 0.0,
+        border_top_style: "none".to_string(),
+        border_right_style: "none".to_string(),
+        border_bottom_style: "none".to_string(),
+        border_left_style: "none".to_string(),
+        border_top_color: None,
+        border_right_color: None,
+        border_bottom_color: None,
+        border_left_color: None,
+        border_radius: 0.0,
+        width: None,
+        height: None,
+        min_width: None,
+        max_width: None,
+        min_height: None,
+        max_height: None,
+        box_sizing: "content-box".to_string(),
+        list_style_type: parent.list_style_type.clone(),
+        break_before: "auto".to_string(),
+        break_after: "auto".to_string(),
+        break_inside: "auto".to_string(),
+        orphans: parent.orphans,
+        widows: parent.widows,
+        overflow: "visible".to_string(),
+        content: None,
+        json_cache: OnceLock::new(),
+    }
 }
-
 pub(super) fn is_block_tag(tag: &str) -> bool {
     matches!(
         tag,
