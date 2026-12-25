@@ -572,6 +572,62 @@ export function sourceVariableOf(source: BookSourceEntry): string {
   return "";
 }
 
+function variableCommentHints(source: BookSourceEntry): Map<string, string> {
+  const hints = new Map<string, string>();
+  const comment = parseSourceJson(source.json).variableComment;
+  if (typeof comment !== "string") return hints;
+  for (const block of comment.matchAll(/\{([^{}]*)\}/g)) {
+    for (const item of block[1].split(",")) {
+      const separator = item.indexOf(":");
+      if (separator < 0) continue;
+      const key = item
+        .slice(0, separator)
+        .trim()
+        .replace(/^["']|["']$/g, "");
+      if (!/^[A-Za-z_][\w.-]*$/.test(key)) continue;
+      const placeholder = item
+        .slice(separator + 1)
+        .trim()
+        .replace(/^["']|["']$/g, "");
+      hints.set(key, placeholder);
+    }
+  }
+  return hints;
+}
+
+export function sourceVariableFields(
+  source: BookSourceEntry,
+): { key: string; value: string; placeholder?: string }[] {
+  const hints = variableCommentHints(source);
+  const raw = sourceVariableOf(source).trim();
+  if (raw) {
+    try {
+      const value = JSON.parse(raw) as unknown;
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        const entries = Object.entries(value as Record<string, unknown>);
+        if (entries.length > 0) {
+          return entries.map(([key, item]) => ({
+            key,
+            value: typeof item === "string" ? item : JSON.stringify(item),
+            ...(hints.has(key) ? { placeholder: hints.get(key) } : {}),
+          }));
+        }
+      }
+    } catch {
+    }
+  }
+  return [...hints].map(([key, placeholder]) => ({ key, value: "", placeholder }));
+}
+
+export function sourceRequirementLabels(source: BookSourceEntry): string[] {
+  const support = sourceSessionSupport(source);
+  const labels: string[] = [];
+  if (support.variable) labels.push("变量");
+  if (sourceLoginUrl(source)) labels.push("网页登录");
+  else if (support.cookie) labels.push("Cookie");
+  return labels;
+}
+
 export interface SourceSessionSupport {
   variable: boolean;
   cookie: boolean;
@@ -612,9 +668,9 @@ export async function seedSourceVariable(source: BookSourceEntry): Promise<void>
   const value = sourceVariableOf(source);
   if (!engineAvailable() || value === "") return;
   try {
-    const current = await getSourceVariable(source.json);
+    const current = await getSourceVariable(source.url);
     if (current !== "") return;
-    await setSourceVariable(source.json, value);
+    await setSourceVariable(source.url, value);
   } catch {
   }
 }
@@ -638,16 +694,16 @@ export async function saveSourceSession(
   if (engineAvailable()) {
     if (variable !== null) {
       try {
-        await setSourceVariable(updatedJson, variable.trim());
+        await setSourceVariable(updated.url, variable.trim());
       } catch {
       }
     }
     if (cookie !== null) {
       const value = cookie.trim();
       if (value === "") {
-        await clearSourceCookies(updatedJson);
+        await clearSourceCookies(updated.url);
       } else {
-        await setCookieHeader(updatedJson, updated.url, value);
+        await setCookieHeader(updated.url, updated.url, value);
       }
     }
   }

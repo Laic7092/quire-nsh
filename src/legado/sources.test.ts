@@ -9,6 +9,7 @@ import {
   sourceNeedsSession,
   sourceSessionSupport,
   sourceTypeOf,
+  sourceVariableFields,
 } from "./sources";
 import type { BookSourceEntry } from "./types";
 
@@ -88,6 +89,32 @@ test("only exposes variable and cookie editors when the source needs them", () =
       }),
     ),
   ).toBe(true);
+});
+
+test("reads variable fields from variableComment when variable is absent", () => {
+  expect(
+    sourceVariableFields(
+      source({
+        bookSourceName: "comment",
+        variableComment: '填写 {"user":"账号","pass":"密码"} 即可登录',
+      }),
+    ),
+  ).toEqual([
+    { key: "user", value: "", placeholder: "账号" },
+    { key: "pass", value: "", placeholder: "密码" },
+  ]);
+  expect(
+    sourceVariableFields(
+      source({
+        bookSourceName: "explicit",
+        variable: '{"user":"filled","pass":""}',
+        variableComment: '填写 {"user":"账号","pass":"密码"}',
+      }),
+    ),
+  ).toEqual([
+    { key: "user", value: "filled", placeholder: "账号" },
+    { key: "pass", value: "", placeholder: "密码" },
+  ]);
 });
 
 test("parses downloadUrls and identifies file sources", () => {

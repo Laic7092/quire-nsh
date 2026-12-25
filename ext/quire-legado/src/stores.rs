@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use rule_rt::{CookieStore, VariableStore};
-use serde_json::Value;
 
 fn read_map(path: &Option<PathBuf>) -> BTreeMap<String, String> {
     path.as_ref()
@@ -203,30 +202,6 @@ impl CookieBank {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.retain(|key, _| !key.starts_with(&prefix));
         write_map(&self.path, &guard);
-    }
-
-    pub fn records(&self, source: &str) -> Vec<Value> {
-        let prefix = Self::source_prefix(source);
-        self.entries
-            .lock()
-            .map(|entries| {
-                entries
-                    .iter()
-                    .filter_map(|(key, value)| {
-                        let rest = key.strip_prefix(&prefix)?;
-                        let (host, name) = rest.split_once('\n')?;
-                        Some(serde_json::json!({
-                            "name": name,
-                            "value": value,
-                            "domain": host,
-                            "path": "/",
-                            "secure": false,
-                            "httpOnly": false,
-                        }))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
     }
 }
 

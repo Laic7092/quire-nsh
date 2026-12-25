@@ -15,6 +15,7 @@ import { MediaDetailPage } from "./src/media/MediaDetailPage";
 import { MediaPlayerPage } from "./src/media/MediaPlayerPage";
 import { hitOfMediaEntry } from "./src/media/store";
 import { SourceBrowserHost } from "./src/discover/SourceBrowserHost";
+import { VerificationCodeHost } from "./src/discover/VerificationCodeHost";
 import type { EngineBook, EngineChapter, SourceSearchHit } from "./src/legado/types";
 import { pickImportBatch, readDroppedItems, readOpenedPaths } from "./src/importing";
 import { Library } from "./src/Library";
@@ -926,6 +927,7 @@ function App() {
         onSave={handleSaveBookMeta}
       />
       <SourceBrowserHost />
+      <VerificationCodeHost />
       <ToastHost />
     </View>
   );

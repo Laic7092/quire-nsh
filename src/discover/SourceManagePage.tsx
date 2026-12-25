@@ -46,6 +46,7 @@ import {
   setSourcesEnabled,
   setSourcesGroup,
   sourceNeedsSession,
+  sourceRequirementLabels,
   sourceTypeLabel,
   sourceTypeOf,
 } from "../legado/sources";
@@ -113,6 +114,7 @@ function ActionMenu(props: {
 }
 
 function SourceInfo(props: { source: Accessor<SourceEntry>; kindLabel?: () => string }) {
+  const labels = () => sourceRequirementLabels(props.source() as BookSourceEntry);
   return (
     <View class="flex-1 gap-0.5">
       <Text
@@ -127,7 +129,11 @@ function SourceInfo(props: { source: Accessor<SourceEntry>; kindLabel?: () => st
         {props.source().name}
       </Text>
       <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
-        {[props.source().group.trim() || "未分组", props.kindLabel?.() ?? ""]
+        {[
+          props.source().group.trim() || "未分组",
+          props.kindLabel?.() ?? "",
+          ...labels().map((label) => `需${label}`),
+        ]
           .filter(Boolean)
           .join(" · ")}
       </Text>
@@ -571,7 +577,7 @@ function SourcePanel(input: { manager: SourceManager }) {
   const rowMenuItems = (source: SourceEntry): MenuButtonItem[] => [
     { id: "group", label: "设置分组", icon: "folder" },
     ...(props.canEdit?.(source)
-      ? [{ id: "edit", label: "编辑", icon: "pencil" }]
+      ? [{ id: "edit", label: "登录 / 变量", icon: "pencil" }]
       : []),
     { id: "delete", label: "删除", icon: "trash", destructive: true },
   ];

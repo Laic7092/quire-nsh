@@ -26,14 +26,6 @@ impl Legado {
         imp::import(text).await
     }
 
-    pub fn sources(json: String) -> Result<String, String> {
-        imp::sources(json)
-    }
-
-    pub fn rss_sources(json: String) -> Result<String, String> {
-        imp::rss_sources(json)
-    }
-
     pub fn apply_replace(
         text: String,
         rules_json: String,
@@ -63,27 +55,20 @@ impl Legado {
         imp::cancel_task(task_id)
     }
 
-    pub async fn cookie_header(source_json: String, url: String) -> Result<String, String> {
-        imp::cookie_header(source_json, url).await
+    pub fn cookie_header(source_url: String, url: String) -> Result<String, String> {
+        imp::cookie_header(source_url, url)
     }
 
-    pub async fn set_cookie(
-        source_json: String,
-        url: String,
-        cookie: String,
-    ) -> Result<String, String> {
-        imp::set_cookie(source_json, url, cookie).await
+    pub fn set_cookie(source_url: String, url: String, cookie: String) -> Result<String, String> {
+        imp::set_cookie(source_url, url, cookie)
     }
 
-    pub async fn source_variable(source_json: String) -> Result<String, String> {
-        imp::source_variable(source_json).await
+    pub fn source_variable(source_url: String) -> Result<String, String> {
+        imp::source_variable(source_url)
     }
 
-    pub async fn set_source_variable(
-        source_json: String,
-        value: String,
-    ) -> Result<String, String> {
-        imp::set_source_variable(source_json, value).await
+    pub fn set_source_variable(source_url: String, value: String) -> Result<String, String> {
+        imp::set_source_variable(source_url, value)
     }
 
     pub async fn download(
@@ -94,12 +79,8 @@ impl Legado {
         imp::download(source_json, url, dest_path).await
     }
 
-    pub async fn cookies(source_json: String) -> Result<String, String> {
-        imp::cookies(source_json).await
-    }
-
-    pub async fn clear_cookies(source_json: String) -> Result<String, String> {
-        imp::clear_cookies(source_json).await
+    pub fn clear_cookies(source_url: String) -> Result<String, String> {
+        imp::clear_cookies(source_url)
     }
 }
 
@@ -528,15 +509,16 @@ mod imp {
         }
     }
 
-    fn build_compiled(state: &Arc<State>, raw: &str) -> Result<CompiledSource, String> {
-        let source = parse_book_source(raw)?;
-        let source_url = source.book_source_url.trim().to_string();
+    fn source_engine(
+        state: &Arc<State>,
+        source_url: &str,
+        login_url: Option<&str>,
+        login_check_js: Option<&str>,
+    ) -> Result<Engine, String> {
         let transport = Arc::new(ScopedTransport {
-            source_url: source_url.clone(),
-            login_url: source.login_url.clone(),
-            has_login_check: source
-                .login_check_js
-                .as_deref()
+            source_url: source_url.to_string(),
+            login_url: login_url.map(str::to_string),
+            has_login_check: login_check_js
                 .map(str::trim)
                 .is_some_and(|value| !value.is_empty()),
             broker: state.broker.clone(),
@@ -549,7 +531,7 @@ mod imp {
             .with_variable_store(state.variables.clone() as Arc<dyn VariableStore>)
             .with_cache_store(state.cache.clone() as Arc<dyn rule_rt::CacheStore>)
             .with_cookie_store(Arc::new(ScopedCookies {
-                source: source.book_source_url.clone(),
+                source: source_url.to_string(),
                 bank: state.cookies.clone(),
             }));
         let config = Config {
@@ -557,40 +539,28 @@ mod imp {
             ..Config::default()
         }
         .with_host(host);
-        let engine = Engine::new(config).map_err(|error| error.to_string())?;
+        Engine::new(config).map_err(|error| error.to_string())
+    }
+
+    fn build_compiled(state: &Arc<State>, raw: &str) -> Result<CompiledSource, String> {
+        let source = parse_book_source(raw)?;
+        let engine = source_engine(
+            state,
+            source.book_source_url.trim(),
+            source.login_url.as_deref(),
+            source.login_check_js.as_deref(),
+        )?;
         engine.compile(source).map_err(|error| error.to_string())
     }
 
     fn build_rss_compiled(state: &Arc<State>, raw: &str) -> Result<CompiledRssSource, String> {
         let source = parse_rss_source(raw)?;
-        let source_url = source.source_url.trim().to_string();
-        let transport = Arc::new(ScopedTransport {
-            source_url: source_url.clone(),
-            login_url: source.login_url.clone(),
-            has_login_check: source
-                .login_check_js
-                .as_deref()
-                .map(str::trim)
-                .is_some_and(|value| !value.is_empty()),
-            broker: state.broker.clone(),
-            cookies: state.cookies.clone(),
-            clients: state.clients.clone(),
-        });
-        let host = HostBridge::new()
-            .with_transport(transport)
-            .with_browser_broker(state.broker.clone())
-            .with_variable_store(state.variables.clone() as Arc<dyn VariableStore>)
-            .with_cache_store(state.cache.clone() as Arc<dyn rule_rt::CacheStore>)
-            .with_cookie_store(Arc::new(ScopedCookies {
-                source: source.source_url.clone(),
-                bank: state.cookies.clone(),
-            }));
-        let config = Config {
-            timeout: Duration::from_secs(30),
-            ..Config::default()
-        }
-        .with_host(host);
-        let engine = Engine::new(config).map_err(|error| error.to_string())?;
+        let engine = source_engine(
+            state,
+            source.source_url.trim(),
+            source.login_url.as_deref(),
+            source.login_check_js.as_deref(),
+        )?;
         engine.compile_rss(source).map_err(|error| error.to_string())
     }
 
@@ -743,86 +713,6 @@ mod imp {
         serde_json::to_string(&imported).map_err(|error| error.to_string())
     }
 
-    fn sources_sync(json_text: String) -> Result<String, String> {
-        let value: Value = serde_json::from_str(&json_text).map_err(|error| format!("source JSON: {error}"))?;
-        let values = match value {
-            Value::Array(values) => values,
-            other => vec![other],
-        };
-        let mut out = Vec::new();
-        for value in values {
-            let raw = value.to_string();
-            let source = parse_book_source(&raw)?;
-            let url = source.book_source_url.trim().to_string();
-            if url.is_empty() {
-                continue;
-            }
-            let has_js = source
-                .js_lib
-                .as_deref()
-                .is_some_and(|value| !value.trim().is_empty())
-                || raw.to_lowercase().contains("@js:")
-                || raw.to_lowercase().contains("<js>");
-            let explore_screen = source
-                .explore_screen
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(|screen| serde_json::from_str::<Value>(screen).unwrap_or_else(|_| json!(screen)));
-            out.push(json!({
-                "name": if source.book_source_name.trim().is_empty() { url.clone() } else { source.book_source_name.clone() },
-                "url": url,
-                "group": source.book_source_group.clone().unwrap_or_default(),
-                "kind": source.book_source_type.unwrap_or(0),
-                "enabled": source.enabled != Some(false),
-                "comment": source.book_source_comment.clone().unwrap_or_default(),
-                "searchUrl": source.search_url.clone().unwrap_or_default(),
-                "exploreUrl": source.explore_url.clone().unwrap_or_default(),
-                "exploreScreen": explore_screen,
-                "hasJs": has_js,
-            }));
-        }
-        if out.is_empty() {
-            return Err("this JSON has no book sources".to_string());
-        }
-        serde_json::to_string(&out).map_err(|error| error.to_string())
-    }
-
-    fn rss_sources_sync(json_text: String) -> Result<String, String> {
-        let value: Value = serde_json::from_str(&json_text).map_err(|error| format!("source JSON: {error}"))?;
-        let values = match value {
-            Value::Array(values) => values,
-            other => vec![other],
-        };
-        let mut out = Vec::new();
-        for value in values {
-            let raw = value.to_string();
-            let Ok(source) = parse_rss_source(&raw) else {
-                continue;
-            };
-            let url = source.source_url.trim().to_string();
-            if url.is_empty() {
-                continue;
-            }
-            let lower = raw.to_lowercase();
-            let has_js = lower.contains("@js:") || lower.contains("<js>");
-            out.push(json!({
-                "name": if source.source_name.trim().is_empty() { url.clone() } else { source.source_name.clone() },
-                "url": url,
-                "group": source.source_group.clone().unwrap_or_default(),
-                "enabled": source.enabled != Some(false),
-                "comment": source.source_comment.clone().unwrap_or_default(),
-                "sortUrl": source.sort_url.clone().unwrap_or_default(),
-                "singleUrl": source.single_url.unwrap_or(false),
-                "hasJs": has_js,
-            }));
-        }
-        if out.is_empty() {
-            return Err("this JSON has no RSS sources".to_string());
-        }
-        serde_json::to_string(&out).map_err(|error| error.to_string())
-    }
-
     fn apply_replace_sync(
         text: String,
         rules_json: String,
@@ -969,51 +859,35 @@ mod imp {
 
     fn cookie_header_sync(
         state: &Arc<State>,
-        source_json: String,
+        source_url: &str,
         url: String,
     ) -> Result<String, String> {
-        let source = parse_book_source(&source_json)?;
         url::Url::parse(&url).map_err(|error| format!("parse the cookie url {url}: {error}"))?;
-        Ok(state.cookies.header(source.book_source_url.trim(), &url))
+        Ok(state.cookies.header(source_url.trim(), &url))
     }
 
     fn set_cookie_sync(
         state: &Arc<State>,
-        source_json: String,
+        source_url: &str,
         url: String,
         cookie: String,
     ) -> Result<String, String> {
-        let source = parse_book_source(&source_json)?;
         url::Url::parse(&url).map_err(|error| format!("parse the cookie url {url}: {error}"))?;
-        state
-            .cookies
-            .set(source.book_source_url.trim(), &url, &cookie);
+        state.cookies.set(source_url.trim(), &url, &cookie);
         Ok(String::new())
     }
 
-    fn clear_cookies_sync(state: &Arc<State>, source_json: String) -> Result<String, String> {
-        let source = parse_book_source(&source_json)?;
-        state.cookies.clear_source(source.book_source_url.trim());
+    fn clear_cookies_sync(state: &Arc<State>, source_url: &str) -> Result<String, String> {
+        state.cookies.clear_source(source_url.trim());
         Ok(String::new())
-    }
-
-    fn cookies_sync(state: &Arc<State>, source_json: String) -> Result<String, String> {
-        let source = parse_book_source(&source_json)?;
-        let records = state.cookies.records(source.book_source_url.trim());
-        serde_json::to_string(&records).map_err(|error| error.to_string())
-    }
-
-    fn variable_namespace(source_url: &str) -> String {
-        format!("source:{}", source_url.trim())
     }
 
     fn source_variable_sync(
         state: &Arc<State>,
-        source_json: String,
+        source_url: &str,
         value: Option<String>,
     ) -> Result<String, String> {
-        let source = parse_book_source(&source_json)?;
-        let namespace = variable_namespace(&source.book_source_url);
+        let namespace = format!("source:{}", source_url.trim());
         match value {
             Some(value) => {
                 state
@@ -1112,14 +986,6 @@ mod imp {
         .await
     }
 
-    pub fn sources(json: String) -> Result<String, String> {
-        sources_sync(json)
-    }
-
-    pub fn rss_sources(json: String) -> Result<String, String> {
-        rss_sources_sync(json)
-    }
-
     pub fn apply_replace(
         text: String,
         rules_json: String,
@@ -1129,40 +995,24 @@ mod imp {
         apply_replace_sync(text, rules_json, context_json, target)
     }
 
-    pub async fn cookie_header(source_json: String, url: String) -> Result<String, String> {
-        run(move || {
-            let state = current_state()?;
-            cookie_header_sync(&state, source_json, url)
-        })
-        .await
+    pub fn cookie_header(source_url: String, url: String) -> Result<String, String> {
+        let state = current_state()?;
+        cookie_header_sync(&state, &source_url, url)
     }
 
-    pub async fn set_cookie(
-        source_json: String,
-        url: String,
-        cookie: String,
-    ) -> Result<String, String> {
-        run(move || {
-            let state = current_state()?;
-            set_cookie_sync(&state, source_json, url, cookie)
-        })
-        .await
+    pub fn set_cookie(source_url: String, url: String, cookie: String) -> Result<String, String> {
+        let state = current_state()?;
+        set_cookie_sync(&state, &source_url, url, cookie)
     }
 
-    pub async fn source_variable(source_json: String) -> Result<String, String> {
-        run(move || {
-            let state = current_state()?;
-            source_variable_sync(&state, source_json, None)
-        })
-        .await
+    pub fn source_variable(source_url: String) -> Result<String, String> {
+        let state = current_state()?;
+        source_variable_sync(&state, &source_url, None)
     }
 
-    pub async fn set_source_variable(source_json: String, value: String) -> Result<String, String> {
-        run(move || {
-            let state = current_state()?;
-            source_variable_sync(&state, source_json, Some(value))
-        })
-        .await
+    pub fn set_source_variable(source_url: String, value: String) -> Result<String, String> {
+        let state = current_state()?;
+        source_variable_sync(&state, &source_url, Some(value))
     }
 
     pub async fn download(
@@ -1177,20 +1027,9 @@ mod imp {
         .await
     }
 
-    pub async fn cookies(source_json: String) -> Result<String, String> {
-        run(move || {
-            let state = current_state()?;
-            cookies_sync(&state, source_json)
-        })
-        .await
-    }
-
-    pub async fn clear_cookies(source_json: String) -> Result<String, String> {
-        run(move || {
-            let state = current_state()?;
-            clear_cookies_sync(&state, source_json)
-        })
-        .await
+    pub fn clear_cookies(source_url: String) -> Result<String, String> {
+        let state = current_state()?;
+        clear_cookies_sync(&state, &source_url)
     }
 
     #[cfg(test)]
@@ -1258,14 +1097,6 @@ mod imp {
         err()
     }
 
-    pub fn sources(_json: String) -> Result<String, String> {
-        err()
-    }
-
-    pub fn rss_sources(_json: String) -> Result<String, String> {
-        err()
-    }
-
     pub fn apply_replace(
         _text: String,
         _rules_json: String,
@@ -1295,23 +1126,23 @@ mod imp {
         err()
     }
 
-    pub async fn cookie_header(_source_json: String, _url: String) -> Result<String, String> {
+    pub fn cookie_header(_source_url: String, _url: String) -> Result<String, String> {
         err()
     }
 
-    pub async fn set_cookie(
-        _source_json: String,
+    pub fn set_cookie(
+        _source_url: String,
         _url: String,
         _cookie: String,
     ) -> Result<String, String> {
         err()
     }
 
-    pub async fn source_variable(_source_json: String) -> Result<String, String> {
+    pub fn source_variable(_source_url: String) -> Result<String, String> {
         err()
     }
 
-    pub async fn set_source_variable(_source_json: String, _value: String) -> Result<String, String> {
+    pub fn set_source_variable(_source_url: String, _value: String) -> Result<String, String> {
         err()
     }
 
@@ -1323,11 +1154,7 @@ mod imp {
         err()
     }
 
-    pub async fn cookies(_source_json: String) -> Result<String, String> {
-        err()
-    }
-
-    pub async fn clear_cookies(_source_json: String) -> Result<String, String> {
+    pub fn clear_cookies(_source_url: String) -> Result<String, String> {
         err()
     }
 

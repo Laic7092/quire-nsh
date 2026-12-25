@@ -1,5 +1,6 @@
 import { Legado } from "quire-legado";
 import { requestSourceBrowser } from "./browser";
+import { requestVerificationCode } from "./verify";
 import { parseSourceJson } from "./sourceJson";
 import type {
   EngineBook,
@@ -52,6 +53,14 @@ function withTimeout<T>(task: Promise<T>, message: string, ms = CALL_TIMEOUT_MS)
 async function invoke<T>(task: Promise<T>): Promise<T> {
   try {
     return await task;
+  } catch (error) {
+    throw decodeLegadoError(error);
+  }
+}
+
+function invokeSync<T>(task: () => T): T {
+  try {
+    return task();
   } catch (error) {
     throw decodeLegadoError(error);
   }
@@ -172,10 +181,18 @@ async function answerTaskRequest(sourceJson: string, request: TaskRequestPayload
     return;
   }
   if (request.type === "verification_code") {
-    await completeTask(request.requestId, {
-      type: "verification_error",
-      message: "当前平台不支持验证码识别",
-    });
+    try {
+      const code = await requestVerificationCode(request.imageUrl ?? "");
+      await completeTask(request.requestId, {
+        type: "verification_code",
+        code,
+      });
+    } catch (error) {
+      await completeTask(request.requestId, {
+        type: "verification_error",
+        message: decodeLegadoError(error).message,
+      });
+    }
   }
 }
 
@@ -189,7 +206,7 @@ async function runTask<T>(
   const taskId = await invoke(
     Promise.resolve().then(() => Legado.startTask(sourceJson, action, JSON.stringify(args))),
   );
-  const deadline = Date.now() + CALL_TIMEOUT_MS;
+  let deadline = Date.now() + CALL_TIMEOUT_MS;
   try {
     while (true) {
       const remaining = deadline - Date.now();
@@ -200,6 +217,7 @@ async function runTask<T>(
       const reply = JSON.parse(raw) as TaskReply;
       if (reply.status === "request" && reply.request) {
         await answerTaskRequest(sourceJson, reply.request);
+        deadline = Date.now() + CALL_TIMEOUT_MS;
         continue;
       }
       if (reply.status === "done") return parse(reply.value ?? "");
@@ -365,37 +383,37 @@ export async function fetchRssContent(
   );
 }
 
-export async function getCookieHeader(sourceJson: string, url: string): Promise<string> {
+export async function getCookieHeader(sourceUrl: string, url: string): Promise<string> {
   await openEngine();
   try {
-    return await invoke(Legado.cookieHeader(sourceJson, url));
+    return invokeSync(() => Legado.cookieHeader(sourceUrl, url));
   } catch {
     return "";
   }
 }
 
 export async function setCookieHeader(
-  sourceJson: string,
+  sourceUrl: string,
   url: string,
   cookie: string,
 ): Promise<void> {
   await openEngine();
-  await invoke(Legado.setCookie(sourceJson, url, cookie));
+  invokeSync(() => Legado.setCookie(sourceUrl, url, cookie));
 }
 
-export async function clearSourceCookies(sourceJson: string): Promise<void> {
+export async function clearSourceCookies(sourceUrl: string): Promise<void> {
   await openEngine();
-  await invoke(Legado.clearCookies(sourceJson));
+  invokeSync(() => Legado.clearCookies(sourceUrl));
 }
 
-export async function getSourceVariable(sourceJson: string): Promise<string> {
+export async function getSourceVariable(sourceUrl: string): Promise<string> {
   await openEngine();
-  return invoke(Legado.sourceVariable(sourceJson));
+  return invokeSync(() => Legado.sourceVariable(sourceUrl));
 }
 
-export async function setSourceVariable(sourceJson: string, value: string): Promise<void> {
+export async function setSourceVariable(sourceUrl: string, value: string): Promise<void> {
   await openEngine();
-  await invoke(Legado.setSourceVariable(sourceJson, value));
+  invokeSync(() => Legado.setSourceVariable(sourceUrl, value));
 }
 
 export async function fetchInfo(sourceJson: string, bookUrl: string): Promise<EngineBook> {
@@ -474,17 +492,15 @@ export async function downloadSourceFile(
 }
 
 export async function importWebViewCapture(
-  sourceJson: string,
-  requestUrl: string,
+  sourceUrl: string,
   capture: WebViewCapture,
-  _cacheBody = false,
 ): Promise<void> {
   await openEngine();
-  const url = capture.url || requestUrl;
+  const url = capture.url || sourceUrl;
   const cookies = parseDocumentCookies(url, capture.cookie)
     .map((cookie) => `${cookie.name}=${cookie.value}`)
     .join("\n");
-  if (cookies) await invoke(Legado.setCookie(sourceJson, url, cookies));
+  if (cookies) invokeSync(() => Legado.setCookie(sourceUrl, url, cookies));
 }
 
 export async function probeSearchSource(

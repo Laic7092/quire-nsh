@@ -28,6 +28,8 @@ import {
   loadRssSources,
   loadSources,
   seedSourceVariable,
+  sourceNeedsSession,
+  sourceRequirementLabels,
   sourcesRevision,
 } from "./legado/sources";
 import type {
@@ -41,7 +43,9 @@ import { EmptyState } from "./ui/EmptyState";
 import { IconButton } from "./ui/IconButton";
 import { LoadingBar } from "./ui/Loading";
 import { Page } from "./ui/Page";
+import { TextButton } from "./ui/TextButton";
 import { ICON_SIZE, TAB_PAGE_BOTTOM, touchTargetSize } from "./ui/tokens";
+import { SourceSessionDialog } from "./discover/SourceSessionDialog";
 
 export interface DiscoverPageProps {
   onOpenDetail: (hit: SourceSearchHit) => void;
@@ -59,7 +63,10 @@ export function DiscoverPage(props: DiscoverPageProps) {
   const explorePage = signal(1);
   const exploreBusy = signal(false);
   const exploreNote = signal("");
+  const exploreError = signal("");
   const exploreHasMore = signal(true);
+  const sessionOpen = signal(false);
+  const sessionSource = signal<BookSourceEntry | null>(null);
   const refreshing = signal(false);
   let exploreSeq = 0;
   let cancelled = false;
@@ -79,6 +86,14 @@ export function DiscoverPage(props: DiscoverPageProps) {
     const category = exploreCategories().find((item) => item.url === exploreCategoryUrl());
     if (source && category) return `${source.name} · ${category.title}`;
     return "";
+  });
+  const sessionLabels = computed(() => {
+    const source = exploreSource();
+    return source ? sourceRequirementLabels(source) : [];
+  });
+  const exploreRequiresSession = computed(() => {
+    const source = exploreSource();
+    return !!source && sourceNeedsSession(source);
   });
 
   effect(() => {
@@ -103,6 +118,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
     const list = exploreSources();
     if (list.length === 0) {
       exploreHits.set([]);
+      exploreError.set("");
       exploreNote.set(
         sources().length === 0 ? "还没有书源" : "没有可用的书源",
       );
@@ -129,9 +145,11 @@ export function DiscoverPage(props: DiscoverPageProps) {
     const seq = ++exploreSeq;
     exploreBusy.set(true);
     exploreNote.set(`正在加载「${category.title}」…`);
+    if (page === 1) exploreError.set("");
     try {
       const list = await loadExplorePage(source, category, page);
       if (seq !== exploreSeq || cancelled) return;
+      exploreError.set("");
       explorePage.set(page);
       exploreHasMore.set(list.length > 0);
       exploreHits.set(page === 1 ? list : [...exploreHits(), ...list]);
@@ -144,7 +162,9 @@ export function DiscoverPage(props: DiscoverPageProps) {
       );
     } catch (error) {
       if (seq !== exploreSeq || cancelled) return;
-      exploreNote.set(messageOf(error));
+      if (page === 1) exploreHits.set([]);
+      exploreError.set(messageOf(error));
+      exploreNote.set("");
     } finally {
       if (seq === exploreSeq) exploreBusy.set(false);
     }
@@ -153,12 +173,14 @@ export function DiscoverPage(props: DiscoverPageProps) {
   function selectExploreSource(source: BookSourceEntry) {
     hapticSelection();
     exploreSourceId.set(source.id);
+    exploreError.set("");
     const category = categoriesFor(source)[0];
     if (!category) {
       exploreHits.set([]);
       exploreNote.set("这个书源没有分类");
       return;
     }
+    exploreHits.set([]);
     exploreCategoryUrl.set(category.url);
     void loadExplore(source, category, 1);
   }
@@ -167,7 +189,24 @@ export function DiscoverPage(props: DiscoverPageProps) {
     const source = exploreSource();
     if (!source) return;
     hapticSelection();
+    exploreHits.set([]);
     exploreCategoryUrl.set(category.url);
+    void loadExplore(source, category, 1);
+  }
+
+  function openSourceSession(source: BookSourceEntry | null) {
+    if (!source) return;
+    hapticSelection();
+    sessionSource.set(source);
+    sessionOpen.set(true);
+  }
+
+  function retryExplore() {
+    const source = exploreSource();
+    const category = exploreCategories().find((item) => item.url === exploreCategoryUrl());
+    if (!source || !category) return;
+    hapticImpact();
+    exploreHits.set([]);
     void loadExplore(source, category, 1);
   }
 
@@ -371,6 +410,25 @@ export function DiscoverPage(props: DiscoverPageProps) {
                   </View>
                 </Scroll>
               </View>
+              <If when={sessionLabels().length > 0}>
+                <View
+                  testID="discover-session-banner"
+                  class="mx-4 mb-1 flex-row items-center gap-2 rounded-xl border border-border bg-card px-3 py-2"
+                >
+                  <View class="flex-1 gap-0.5">
+                    <Text class="text-xs font-medium text-foreground">需要额外处理</Text>
+                    <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+                      {`此源需要：${sessionLabels().join(" / ")}`}
+                    </Text>
+                  </View>
+                  <TextButton
+                    testID="discover-session-configure"
+                    label="配置"
+                    color={token("primary")}
+                    onPress={() => openSourceSession(exploreSource())}
+                  />
+                </View>
+              </If>
               <ListNote
                 testID="discover-explore-note"
                 note={exploreNote}
@@ -388,21 +446,60 @@ export function DiscoverPage(props: DiscoverPageProps) {
             />
           }
           empty={
-            <EmptyState
-              testID="discover-explore-empty"
-              style={{ paddingVertical: 40 }}
-              action={
-                <If when={exploreBusy()}>
-                  <LoadingBar label="正在加载" width={140} />
-                </If>
+            <If
+              when={exploreError().length > 0}
+              else={
+                <EmptyState
+                  testID="discover-explore-empty"
+                  style={{ paddingVertical: 40 }}
+                  action={
+                    <If when={exploreBusy()}>
+                      <LoadingBar label="正在加载" width={140} />
+                    </If>
+                  }
+                  note={
+                    exploreBusy()
+                      ? exploreNote() || "正在加载…"
+                      : exploreNote() ||
+                        (exploreSources().length === 0 ? "没有可用的书源" : undefined)
+                  }
+                />
               }
-              note={
-                exploreBusy()
-                  ? exploreNote() || "正在加载…"
-                  : exploreNote() ||
-                    (exploreSources().length === 0 ? "没有可用的书源" : undefined)
-              }
-            />
+            >
+              <EmptyState
+                testID="discover-explore-empty"
+                style={{ paddingVertical: 32 }}
+                title={`${exploreSource()?.name || "书源"} 加载失败`}
+                note={exploreError()}
+                action={
+                  <View class="items-center gap-3 px-2">
+                    <If when={sessionLabels().length > 0}>
+                      <View class="rounded-xl border border-border bg-card px-3 py-2">
+                        <Text class="text-center text-xs text-muted-foreground">
+                          {`此源需要处理：${sessionLabels().join(" / ")}`}
+                        </Text>
+                      </View>
+                    </If>
+                    <View class="flex-row flex-wrap items-center justify-center gap-2">
+                      <If when={exploreRequiresSession()}>
+                        <TextButton
+                          testID="discover-explore-session"
+                          label="配置登录 / 变量"
+                          color={token("primary")}
+                          onPress={() => openSourceSession(exploreSource())}
+                        />
+                      </If>
+                      <TextButton
+                        testID="discover-explore-retry"
+                        label="重试"
+                        color={token("muted-foreground")}
+                        onPress={retryExplore}
+                      />
+                    </View>
+                  </View>
+                }
+              />
+            </If>
           }
         >
           {(hit, index) => (
@@ -417,6 +514,25 @@ export function DiscoverPage(props: DiscoverPageProps) {
             />
           )}
         </List>
+        <SourceSessionDialog
+          open={sessionOpen}
+          source={sessionSource}
+          onOpenChange={(open) => sessionOpen.set(open)}
+          onSaved={(list) => {
+            sources.set(list as BookSourceEntry[]);
+            const saved = list.find((item) => item.id === exploreSourceId());
+            if (saved && exploreError()) {
+              const source = saved as BookSourceEntry;
+              const category = categoriesFor(source).find(
+                (item) => item.url === exploreCategoryUrl(),
+              );
+              if (category) {
+                exploreHits.set([]);
+                void loadExplore(source, category, 1);
+              }
+            }
+          }}
+        />
       </View>
     </Page>
   );
