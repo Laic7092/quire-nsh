@@ -7,6 +7,7 @@ import {
   keymap,
   lifecycle,
   openUrl,
+  reduceMotion,
   setColorScheme,
   signal,
   untracked,
@@ -231,7 +232,12 @@ export function Reader(props: ReaderProps) {
   const pagedTapJson = computed(() => JSON.stringify(pagedTap()));
   const scrollByJson = computed(() => JSON.stringify(scrollBy()));
   const annotationsJson = computed(() => JSON.stringify(displayAnnotations()));
-  const settingsJson = computed(() => JSON.stringify(props.settings()));
+  const settingsJson = computed(() =>
+    JSON.stringify({
+      ...props.settings(),
+      pageAnimation: reduceMotion() ? "fade" : props.settings().pageAnimation,
+    }),
+  );
 
   let saveTimer: number | undefined;
 
@@ -870,6 +876,18 @@ export function Reader(props: ReaderProps) {
             ? "点按左侧上一页，点按右侧下一页，点按中间显示或隐藏控制栏"
             : "点按正文显示或隐藏控制栏"
         }
+        accessibilityActions={
+          mode() === "paged"
+            ? [
+                { name: "previous", label: "上一页" },
+                { name: "next", label: "下一页" },
+              ]
+            : undefined
+        }
+        onAccessibilityAction={(event) => {
+          if (event.actionName === "previous") turnPage(-1);
+          else if (event.actionName === "next") turnPage(1);
+        }}
         onLayout={(event) => {
           const width = event.bounds.size.width;
           if (Math.abs(width - surfaceWidth()) > 0.5) surfaceWidth.set(width);
@@ -974,7 +992,6 @@ export function Reader(props: ReaderProps) {
         closeTestID="settings-close"
         onClose={() => settingsOpen.set(false)}
         height="tall"
-        detents={["medium"]}
           background={palette().bar}
         foreground={palette().foreground}
         border={palette().border}

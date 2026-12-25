@@ -2,7 +2,6 @@ import {
   computed,
   effect,
   Image,
-  safeArea,
   Scroll,
   signal,
   Text,
@@ -12,16 +11,14 @@ import {
   type HeaderItem,
   type JSX,
 } from "nsh";
-import { Button, Input, Menu, MenuButton, MenuItem, Switch, Tab, Tabs, type MenuButtonItem } from "nsh/base";
-import boltIcon from "../icons/bolt.svg";
-import checkIcon from "../icons/check.svg";
+import { Button, Input, Menu, MenuButton, MenuItem, Switch, Tab, Tabs, Toolbar, type MenuButtonItem } from "nsh/base";
+import checkCircleIcon from "../icons/check-circle.svg";
 import closeIcon from "../icons/close.svg";
 import editIcon from "../icons/edit.svg";
-import folderIcon from "../icons/folder.svg";
-import minusIcon from "../icons/minus.svg";
 import moreIcon from "../icons/more.svg";
 import plusIcon from "../icons/plus.svg";
 import selectAllIcon from "../icons/select-all.svg";
+import trashIcon from "../icons/trash.svg";
 import { engineAvailable } from "../legado/engine";
 import {
   loadReplaceRules,
@@ -56,6 +53,7 @@ import { CheckMark } from "../ui/CheckMark";
 import { IconButton } from "../ui/IconButton";
 import { Page } from "../ui/Page";
 import { Sheet } from "../ui/Sheet";
+import { TextButton } from "../ui/TextButton";
 import { touchHitSlop } from "../ui/tokens";
 import { isMobile } from "../ui/surface";
 import { showToast } from "../ui/toast";
@@ -65,6 +63,7 @@ import { ReplaceRuleSheet, ReplaceRulesPanel } from "./ReplaceRulesPanel";
 
 function ActionMenu(props: {
   testID: string;
+  label?: string;
   items: MenuButtonItem[];
   onSelect: (id: string) => void;
   class?: string;
@@ -74,6 +73,7 @@ function ActionMenu(props: {
     return (
       <MenuButton
         testID={props.testID}
+        accessibilityLabel={props.label}
         items={props.items}
         onSelect={(event) => props.onSelect(event.id)}
         class={props.class ?? "flex-1 flex-row items-center active:bg-muted"}
@@ -87,6 +87,7 @@ function ActionMenu(props: {
       trigger={
         <View
           testID={props.testID}
+          accessibilityLabel={props.label}
           class={props.class ?? "flex-1 flex-row items-center active:bg-muted"}
         >
           {props.children}
@@ -97,7 +98,9 @@ function ActionMenu(props: {
       <Each of={props.items} key={(item) => item.id}>
         {(item) => (
           <MenuItem
+            testID={item().id}
             destructive={Boolean(item().destructive)}
+            disabled={Boolean(item().disabled)}
             onSelect={() => props.onSelect(item().id)}
             class={
               item().destructive
@@ -155,12 +158,11 @@ function ChipButton(props: {
       disabled={props.disabled ?? false}
       onPress={props.onPress}
       hitSlop={touchHitSlop(28, 4)}
-      class="h-7 items-center justify-center rounded-lg px-2 active:opacity-70 disabled:opacity-40"
+      class="h-7 items-center justify-center rounded-lg px-2 active:opacity-70 hover:opacity-85 disabled:opacity-40"
       style={{ backgroundColor: token("muted") }}
     >
       <Text
         class="text-xs font-medium"
-        allowFontScaling={false}
         style={{ color: props.color ?? token("foreground") }}
       >
         {props.label}
@@ -204,6 +206,7 @@ function GroupNameSheet(props: {
       >
         <Input
           testID={`${props.prefix}-group-input`}
+          accessibilityLabel="分组名称"
           value={props.draft()}
           placeholder="分组名称"
           onChange={(event: { value: string }) => props.onDraft(event.value)}
@@ -520,15 +523,11 @@ function SourcePanel(input: { manager: SourceManager }) {
     groupNameDraft,
     groupOptions,
     groups,
-    selectedItems,
-    selectedCount,
     toggleSelected,
     groupSelected,
     groupPartlySelected,
     toggleGroup,
     setItemsEnabled,
-    setSelectedEnabled,
-    removeSelected,
     openAssignGroup,
     openRenameGroup,
     createGroup,
@@ -540,11 +539,12 @@ function SourcePanel(input: { manager: SourceManager }) {
   const groupMenuItems = (): MenuButtonItem[] => [
     { id: "enable", label: "启用本组", icon: "checkmark.circle" },
     { id: "disable", label: "禁用本组", icon: "minus.circle" },
-    { id: "test", label: "测试连接", icon: "bolt" },
+    { id: "test", label: "测试连接", icon: "checkmark.circle" },
   ];
 
   const detailOpen = signal(false);
   const detailSource = signal<SourceEntry | null>(null);
+  const detailRulesOpen = signal(false);
   const detailJson = () => {
     const source = detailSource();
     if (!source) return "";
@@ -557,6 +557,7 @@ function SourcePanel(input: { manager: SourceManager }) {
 
   function openDetail(source: SourceEntry) {
     detailSource.set(source);
+    detailRulesOpen.set(false);
     detailOpen.set(true);
   }
 
@@ -726,56 +727,6 @@ function SourcePanel(input: { manager: SourceManager }) {
             </View>
           </Scroll>
         </If>
-        <If when={selecting()}>
-          <View
-            testID={`${props.prefix}-batch-bar`}
-            class="absolute bottom-0 left-0 right-0 z-20 flex-row items-center gap-2 border-t border-border bg-card px-4"
-            style={{ bottom: safeArea().bottom - 16, left: -16, right: -16, height: 56 }}
-          >
-            <Text class="flex-1 text-xs text-muted-foreground">
-              {`已选 ${selectedCount()}`}
-            </Text>
-            <IconButton
-              testID={`${props.prefix}-batch-group`}
-              icon={folderIcon}
-              label="分组"
-              size={32}
-              iconSize={16}
-              surface={{ backgroundColor: token("muted") }}
-              onPress={() =>
-                openAssignGroup(selectedItems().map((source) => source.id))
-              }
-            />
-            <IconButton
-              testID={`${props.prefix}-batch-enable`}
-              icon={checkIcon}
-              label="启用"
-              size={32}
-              iconSize={16}
-              surface={{ backgroundColor: token("muted") }}
-              onPress={() => void setSelectedEnabled(true)}
-            />
-            <IconButton
-              testID={`${props.prefix}-batch-disable`}
-              icon={minusIcon}
-              label="禁用"
-              size={32}
-              iconSize={16}
-              surface={{ backgroundColor: token("muted") }}
-              onPress={() => void setSelectedEnabled(false)}
-            />
-            <IconButton
-              testID={`${props.prefix}-batch-delete`}
-              icon={closeIcon}
-              label="删除"
-              color={token("destructive")}
-              size={32}
-              iconSize={16}
-              surface={{ backgroundColor: token("muted") }}
-              onPress={() => void removeSelected()}
-            />
-          </View>
-        </If>
       </View>
 
       <Sheet
@@ -841,7 +792,7 @@ function SourcePanel(input: { manager: SourceManager }) {
                         />
                         <IconButton
                           testID={`${props.prefix}-group-delete-${groupIndex()}`}
-                          icon={closeIcon}
+                          icon={trashIcon}
                           label={`删除分组 ${group().name}`}
                           tone="muted"
                           surface={{ backgroundColor: "transparent" }}
@@ -903,12 +854,22 @@ function SourcePanel(input: { manager: SourceManager }) {
               />
             </View>
             <Text class="text-xs text-muted-foreground">{detailSource()?.url}</Text>
-            <Text class="text-xs font-medium text-muted-foreground">规则内容</Text>
-            <View class="rounded-xl border border-border bg-card p-3">
-              <Text testID={`${props.prefix}-detail-json`} class="text-xs text-foreground">
-                {detailJson()}
-              </Text>
+            <View class="flex-row items-center justify-between">
+              <Text class="text-xs font-medium text-muted-foreground">规则内容</Text>
+              <TextButton
+                testID={`${props.prefix}-detail-rules-toggle`}
+                label={detailRulesOpen() ? "收起" : "查看"}
+                color={token("primary")}
+                onPress={() => detailRulesOpen.set(!detailRulesOpen())}
+              />
             </View>
+            <If when={detailRulesOpen()}>
+              <View class="rounded-xl border border-border bg-card p-3">
+                <Text testID={`${props.prefix}-detail-json`} class="text-xs text-foreground">
+                  {detailJson()}
+                </Text>
+              </View>
+            </If>
           </View>
         </Scroll>
       </Sheet>
@@ -1078,6 +1039,32 @@ export function SourceManagePage(props: { onBack: () => void }) {
 
   const active = () => (tab() === "book" ? book : rss);
 
+
+  const openOptions = (id: string, manager: SourceManager) => {
+    if (id === `${manager.prefix}-select-toggle`) manager.toggleSelecting();
+    else if (id === `${manager.prefix}-groups`) manager.groupsOpen.set(true);
+    else if (id === `${manager.prefix}-test-all`) void manager.testSources(manager.sources());
+  };
+
+  const optionsItems = (manager: SourceManager): MenuButtonItem[] => [
+    {
+      id: `${manager.prefix}-select-toggle`,
+      label: "选择",
+      icon: "checkmark.circle",
+    },
+    {
+      id: `${manager.prefix}-groups`,
+      label: "管理分组",
+      icon: "folder",
+    },
+    {
+      id: `${manager.prefix}-test-all`,
+      label: manager.testing() ? `正在测试${manager.itemLabel}` : `测试全部${manager.itemLabel}`,
+      icon: "checkmark.circle",
+      disabled: manager.testing() || manager.sources().length === 0,
+    },
+  ];
+
   const iosHeaderItems = (): HeaderItem[] => {
     if (tab() === "replace") {
       return [
@@ -1088,110 +1075,146 @@ export function SourceManagePage(props: { onBack: () => void }) {
           onPress: openNewRule,
         },
         {
-          key: "source-import-open",
-          symbol: "square.and.arrow.down",
-          label: "导入",
-          onPress: () => importOpen.set(true),
+          key: "replace-options",
+          symbol: "ellipsis.circle",
+          label: "更多",
+          menu: [
+            {
+              label: "导入",
+              symbol: "square.and.arrow.down",
+              onSelect: () => importOpen.set(true),
+            },
+          ],
         },
       ];
     }
     const manager = active();
-    const items: HeaderItem[] = [];
     if (manager.selecting()) {
-      items.push({
-        key: `${manager.prefix}-select-all`,
-        symbol: manager.allSelected() ? "checkmark.circle.fill" : "circle",
-        label: manager.allSelected() ? "取消全选" : "全选",
-        onPress: () => manager.toggleAllSelected(),
-      });
+      return [
+        {
+          key: `${manager.prefix}-select-all`,
+          symbol: manager.allSelected() ? "checkmark.circle.fill" : "circle",
+          label: manager.allSelected() ? "取消全选" : "全选",
+          onPress: () => manager.toggleAllSelected(),
+        },
+        {
+          key: `${manager.prefix}-select-toggle`,
+          symbol: "checkmark",
+          label: "完成选择",
+          onPress: () => manager.toggleSelecting(),
+        },
+      ];
     }
-    items.push({
-      key: `${manager.prefix}-select-toggle`,
-      symbol: manager.selecting() ? "checkmark" : "checkmark.circle",
-      label: manager.selecting() ? "完成选择" : "选择",
-      onPress: () => manager.toggleSelecting(),
-    });
-    if (!manager.selecting()) {
-      items.push({
-        key: `${manager.prefix}-groups`,
-        symbol: "folder",
-        label: "管理分组",
-        onPress: () => manager.groupsOpen.set(true),
-      });
-      items.push({
-        key: `${manager.prefix}-test-all`,
-        symbol: "bolt",
-        label: manager.testing() ? "正在测试书源" : "测试全部",
-        disabled: manager.testing() || manager.sources().length === 0,
-        onPress: () => void manager.testSources(manager.sources()),
-      });
-    }
-    items.push({
-      key: "source-import-open",
-      symbol: "square.and.arrow.down",
-      label: "导入",
-      onPress: () => importOpen.set(true),
-    });
-    return items;
+    return [
+      {
+        key: "source-import-open",
+        symbol: "plus",
+        label: "导入",
+        onPress: () => importOpen.set(true),
+      },
+      {
+        key: `${manager.prefix}-options`,
+        symbol: "ellipsis.circle",
+        label: "更多",
+        menu: [
+          {
+            label: "选择",
+            symbol: "checkmark.circle",
+            onSelect: () => manager.toggleSelecting(),
+          },
+          {
+            label: "管理分组",
+            symbol: "folder",
+            onSelect: () => manager.groupsOpen.set(true),
+          },
+          {
+            label: "测试全部",
+            symbol: "checkmark.circle",
+            disabled: manager.testing() || manager.sources().length === 0,
+            onSelect: () => void manager.testSources(manager.sources()),
+          },
+        ],
+      },
+    ];
   };
 
+  const replaceActions = (
+    <View class="flex-row items-center gap-1">
+      <IconButton
+        testID="replace-add"
+        icon={plusIcon}
+        label="新建净化规则"
+        onPress={openNewRule}
+      />
+      <ActionMenu
+        testID="replace-options"
+        label="更多"
+        items={[
+          { id: "source-import-open", label: "导入" },
+        ]}
+        onSelect={(id) => {
+          if (id === "source-import-open") importOpen.set(true);
+        }}
+        class="h-11 w-11 items-center justify-center rounded-full active:opacity-70"
+      >
+        <Image
+          src={moreIcon}
+          accessibilityElementsHidden
+          style={{ width: 20, height: 20, tintColor: token("foreground") }}
+          fadeDuration={0}
+        />
+      </ActionMenu>
+    </View>
+  );
+
+  const optionsMenu = (manager: SourceManager) => (
+    <ActionMenu
+      testID={`${manager.prefix}-options`}
+      label="更多"
+      items={optionsItems(manager)}
+      onSelect={(id) => openOptions(id, manager)}
+      class="h-11 w-11 items-center justify-center rounded-full active:opacity-70"
+    >
+      <Image
+        src={moreIcon}
+        accessibilityElementsHidden
+        style={{ width: 20, height: 20, tintColor: token("foreground") }}
+        fadeDuration={0}
+      />
+    </ActionMenu>
+  );
+
   const headerActions = (
-    <If
-      when={tab() === "replace"}
-      else={
+    <If when={tab() === "replace"} else={
+      <If when={active().selecting()} else={
         <View class="flex-row items-center gap-1">
-          <If when={active().selecting()}>
-            <IconButton
-              testID={`${active().prefix}-select-all`}
-              icon={selectAllIcon}
-              label={active().allSelected() ? "取消全选" : "全选"}
-              onPress={() => active().toggleAllSelected()}
-            />
-          </If>
-          <IconButton
-            testID={`${active().prefix}-select-toggle`}
-            icon={checkIcon}
-            label={active().selecting() ? "完成选择" : "选择"}
-            onPress={() => active().toggleSelecting()}
-          />
-          <If when={!active().selecting()}>
-            <IconButton
-              testID={`${active().prefix}-groups`}
-              icon={folderIcon}
-              label="管理分组"
-              onPress={() => active().groupsOpen.set(true)}
-            />
-            <IconButton
-              testID={`${active().prefix}-test-all`}
-              icon={boltIcon}
-              label={active().testing() ? "正在测试书源" : "测试全部"}
-              disabled={active().testing() || active().sources().length === 0}
-              onPress={() => void active().testSources(active().sources())}
-            />
-          </If>
           <IconButton
             testID="source-import-open"
             icon={plusIcon}
-            label="导入"
+            label={active().itemLabel ? `导入${active().itemLabel}` : "导入"}
             onPress={() => importOpen.set(true)}
           />
+          {optionsMenu(active())}
         </View>
-      }
-    >
-      <View class="flex-row items-center gap-1">
-        <IconButton
-          testID="replace-add"
-          icon={plusIcon}
-          label="新建净化规则"
-          onPress={openNewRule}
-        />
-        <IconButton
-          testID="source-import-open"
-          icon={folderIcon}
-          label="导入"
-          onPress={() => importOpen.set(true)}
-        />
-      </View>
+      }>
+        <View class="flex-row items-center gap-1">
+          <IconButton
+            testID={`${active().prefix}-select-all`}
+            icon={selectAllIcon}
+            label={active().allSelected() ? "取消全选" : "全选"}
+            onPress={() => active().toggleAllSelected()}
+          />
+          <IconButton
+            testID={`${active().prefix}-select-toggle`}
+            icon={checkCircleIcon}
+            label="完成选择"
+            tone="primary"
+            onPress={() => active().toggleSelecting()}
+          />
+        </View>
+      </If>
+    }>
+      {replaceActions}
     </If>
   );
 
@@ -1275,14 +1298,15 @@ export function SourceManagePage(props: { onBack: () => void }) {
                     }
                     accessibilityState={{ selected: statusFilter() === item() }}
                     onPress={() => statusFilter.set(item())}
-                    class="rounded-full px-3 py-1 active:opacity-70"
+                    hitSlop={touchHitSlop(32)}
+                    class="rounded-full px-3 py-1 active:opacity-70 hover:opacity-85"
                     style={{
                       backgroundColor:
                         statusFilter() === item() ? token("primary") : token("muted"),
                     }}
                   >
                     <Text
-                      class="text-xs font-medium"
+                      class={`text-xs ${statusFilter() === item() ? "font-semibold" : "font-medium"}`}
                       style={{
                         color:
                           statusFilter() === item()
@@ -1310,6 +1334,51 @@ export function SourceManagePage(props: { onBack: () => void }) {
             </If>
           </View>
         </View>
+        <If when={tab() !== "replace" && active().selecting()}>
+          <Toolbar
+            testID={`${active().prefix}-batch-bar`}
+            accessibilityLabel={`${active().itemLabel}批量操作`}
+            class="absolute bottom-0 left-0 right-0 z-20 flex-row items-center gap-2"
+            style={{
+              backgroundColor: "transparent",
+              paddingBottom: "calc(env(safe-area-inset-bottom) + 8px)",
+              paddingLeft: "calc(env(safe-area-inset-left) + 16px)",
+              paddingRight: "calc(env(safe-area-inset-right) + 16px)",
+            }}
+          >
+            <Text class="flex-1 text-xs text-muted-foreground">
+              {`已选 ${active().selectedCount()}`}
+            </Text>
+            <TextButton
+              testID={`${active().prefix}-batch-group`}
+              label="分组"
+              color={token("foreground")}
+              onPress={() =>
+                active().openAssignGroup(
+                  active().selectedItems().map((source) => source.id),
+                )
+              }
+            />
+            <TextButton
+              testID={`${active().prefix}-batch-enable`}
+              label="启用"
+              color={token("foreground")}
+              onPress={() => void active().setSelectedEnabled(true)}
+            />
+            <TextButton
+              testID={`${active().prefix}-batch-disable`}
+              label="禁用"
+              color={token("foreground")}
+              onPress={() => void active().setSelectedEnabled(false)}
+            />
+            <TextButton
+              testID={`${active().prefix}-batch-delete`}
+              label="删除"
+              color={token("destructive")}
+              onPress={() => void active().removeSelected()}
+            />
+          </Toolbar>
+        </If>
         <SourceSessionDialog
           open={editOpen}
           source={editSource}

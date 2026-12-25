@@ -22,7 +22,7 @@ import {
   type TrendPoint,
 } from "./statsModel";
 import { Card } from "./ui/Card";
-import { RADIUS_PX, STATS } from "./ui/tokens";
+import { RADIUS_PX, STATS, touchHitSlop } from "./ui/tokens";
 import {
   CardHeader,
   CHART_MOTION,
@@ -65,8 +65,10 @@ export function ActivityCard(props: {
                 testID={`stats-range-${days()}`}
                 role="button"
                 accessibilityLabel={days() === 7 ? "最近七天" : "最近三十天"}
+                accessibilityState={{ selected: props.range() === days() }}
+                hitSlop={touchHitSlop(STATS.size.rangeHeight)}
                 onPress={() => props.onRange(days())}
-                class="items-center justify-center px-2.5 active:opacity-75"
+                class="items-center justify-center px-2.5 active:opacity-75 hover:opacity-85"
                 style={{
                   height: STATS.size.rangeHeight,
                   borderRadius: RADIUS_PX.sm,

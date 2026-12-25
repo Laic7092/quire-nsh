@@ -162,7 +162,6 @@ test("manages and deletes media entries from the media list", async () => {
   await app.press("text:删除");
   await app.waitUntil(() => !app.texts().includes("音频一"));
   await app.press("id:media-actions");
-  await app.press("id:media-select");
   await app.waitFor("id:media-select-s1|u2");
   await app.press("id:media-item-s1|u2");
   await app.press("id:media-selection-menu");

@@ -1,4 +1,5 @@
 import { effect, Picker, Scroll, signal, token, untracked, View, type Accessor } from "nsh";
+import { AlertDialog } from "nsh/base";
 import { loadCover, type BookMetadataEdit } from "./store";
 import { messageOf } from "./theme";
 import { toBase64 } from "./text";
@@ -107,22 +108,49 @@ export function BookEditSheet(props: {
 
   const shownTitle = () => title().trim() || props.book()?.title || "书";
 
+  const dirty = () => {
+    const book = props.book();
+    if (!book) return false;
+    return (
+      title().trim() !== book.title ||
+      author().trim() !== (book.author ?? "").trim() ||
+      newCover() !== null ||
+      coverRemoved()
+    );
+  };
+
+  async function requestClose() {
+    if (busy()) return;
+    if (!dirty()) {
+      props.onClose();
+      return;
+    }
+    const result = await AlertDialog.show({
+      title: "放弃修改？",
+      description: "未保存的书名、作者或封面修改会丢失。",
+      actions: [
+        { id: "cancel", label: "继续编辑", role: "cancel" },
+        { id: "discard", label: "放弃修改", role: "destructive" },
+      ],
+    });
+    if (result.action === "discard") props.onClose();
+  }
+
   return (
     <Sheet
       open={props.book() !== null}
       onOpenChange={(open) => {
-        if (!open) props.onClose();
+        if (!open) void requestClose();
       }}
       title="编辑图书信息"
       closeLabel="取消"
       closeTestID="book-edit-close"
-      onClose={props.onClose}
+      onClose={() => void requestClose()}
       onConfirm={() => void save()}
       confirmLabel={busy() ? "正在保存" : "保存"}
       confirmTestID="book-edit-save"
       confirmDisabled={busy()}
       height="tall"
-      detents={["medium"]}
     >
       <Scroll class="flex-1" keyboardDismissMode="interactive" contentStyle={{ paddingBottom: "env(safe-area-inset-bottom)" }}>
       <View testID="book-edit-sheet" class="gap-4 p-4" onPress={() => {}}>

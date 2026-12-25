@@ -12,7 +12,7 @@ import {
   type HeaderItem,
 } from "nsh";
 import { MenuButton, type MenuButtonItem } from "nsh/base";
-import filterIcon from "../icons/filter.svg";
+import rssIcon from "../icons/rss.svg";
 import { loadRssArticles, rssCategoriesFor } from "../legado/rss";
 import { loadRssSources, sourcesRevision } from "../legado/sources";
 import type { RssArticle, RssSourceEntry } from "../legado/types";
@@ -21,7 +21,7 @@ import { EmptyState } from "../ui/EmptyState";
 import { hapticImpact, hapticSelection } from "../ui/haptics";
 import { LoadingBar } from "../ui/Loading";
 import { Page } from "../ui/Page";
-import { ICON_SIZE, touchTargetSize } from "../ui/tokens";
+import { ICON_SIZE, touchHitSlop, touchTargetSize } from "../ui/tokens";
 import { RssArticleCard } from "./cards";
 import { ListNote, LoadMoreFooter } from "./ListStatus";
 import { RssArticleSheet } from "./RssArticleSheet";
@@ -81,7 +81,7 @@ export function RssPage(props: RssPageProps) {
       style={{ width: touchTargetSize(), height: touchTargetSize() }}
     >
       <Image
-        src={filterIcon}
+        src={rssIcon}
         accessibilityElementsHidden
         style={{ width: ICON_SIZE.lg, height: ICON_SIZE.lg, tintColor: token("foreground") }}
         fadeDuration={0}
@@ -91,7 +91,7 @@ export function RssPage(props: RssPageProps) {
   const iosHeaderItems = (): HeaderItem[] => [
     {
       key: "rss-source-menu",
-      symbol: "line.3.horizontal.decrease",
+      symbol: "dot.radiowaves.left.and.right",
       label: rssSource() ? `订阅源：${rssSource()?.name ?? ""}` : "订阅源",
       disabled: activeRss().length === 0,
       menu: activeRss().map((source) => ({
@@ -254,7 +254,8 @@ export function RssPage(props: RssPageProps) {
                             selected: category().url === rssSortUrl(),
                           }}
                           onPress={() => selectRssSort(category().url)}
-                          class="rounded-full px-3 py-1.5 active:opacity-70"
+                          hitSlop={touchHitSlop(32)}
+                          class="rounded-full px-3 py-1.5 active:opacity-70 hover:opacity-85"
                           style={{
                             backgroundColor:
                               category().url === rssSortUrl()
@@ -263,7 +264,7 @@ export function RssPage(props: RssPageProps) {
                           }}
                         >
                           <Text
-                            class="text-sm font-medium"
+                            class={`text-sm ${category().url === rssSortUrl() ? "font-semibold" : "font-medium"}`}
                             style={{
                               color:
                                 category().url === rssSortUrl()

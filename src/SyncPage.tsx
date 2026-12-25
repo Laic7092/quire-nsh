@@ -1,6 +1,6 @@
-import { Scroll, signal, Text, token, View, type Accessor } from "nsh";
+import { Scroll, signal, Text, token, View, type Accessor, type HeaderItem } from "nsh";
 import { Progress, Switch } from "nsh/base";
-import boltIcon from "./icons/bolt.svg";
+import checkCircleIcon from "./icons/check-circle.svg";
 import stopIcon from "./icons/stop.svg";
 import syncIcon from "./icons/sync.svg";
 import {
@@ -74,10 +74,57 @@ export function SyncPage(props: SyncPageProps) {
   const canTest = () => syncConfigured(props.store().config);
   const canSync = () => props.supported && canTest();
 
+  const iosHeaderItems = (): HeaderItem[] =>
+    props.busy()
+      ? [
+          {
+            key: "sync-stop",
+            symbol: "stop.fill",
+            label: props.stopping() ? "正在停止" : "停止同步",
+            disabled: props.stopping(),
+            onPress: props.onStop,
+          },
+        ]
+      : [
+          {
+            key: "sync-now",
+            symbol: "arrow.triangle.2.circlepath",
+            label: "立即同步",
+            disabled: !canSync(),
+            onPress: props.onSync,
+          },
+        ];
+
+  const headerActions = (
+    <If
+      when={props.busy()}
+      else={
+        <IconButton
+          testID="sync-now"
+          icon={syncIcon}
+          label="立即同步"
+          tone="primary"
+          disabled={!canSync()}
+          onPress={props.onSync}
+        />
+      }
+    >
+      <IconButton
+        testID="sync-stop"
+        icon={stopIcon}
+        label={props.stopping() ? "正在停止" : "停止同步"}
+        disabled={props.stopping()}
+        onPress={props.onStop}
+      />
+    </If>
+  );
+
   return (
     <Page
       title="同步"
       largeTitle
+      iosHeaderItems={iosHeaderItems()}
+      actions={headerActions}
       desktopBack={{ label: "返回我的", testID: "sync-back", onPress: props.onBack }}
       style={{ flex: 1 }}
     >
@@ -110,6 +157,7 @@ export function SyncPage(props: SyncPageProps) {
               <If when={props.busy()}>
                 <View class="gap-2">
                   <Progress
+                    indeterminate={props.total() <= 0}
                     value={
                       props.total() > 0
                         ? Math.min(100, Math.round((props.done() / props.total()) * 100))
@@ -117,32 +165,12 @@ export function SyncPage(props: SyncPageProps) {
                     }
                     style={{ height: 4, width: "100%" }}
                     trackStyle={{ height: 4, borderRadius: 2, backgroundColor: token("border") }}
+                    indicatorClass={props.total() <= 0 ? "w-1/3 animate-pulse" : undefined}
                     indicatorStyle={{
                       height: 4,
                       borderRadius: 2,
                       backgroundColor: token("primary"),
                     }}
-                  />
-                  <View class="items-center">
-                    <IconButton
-                      testID="sync-stop"
-                      icon={stopIcon}
-                      label={props.stopping() ? "正在停止" : "停止同步"}
-                      disabled={props.stopping()}
-                      onPress={props.onStop}
-                    />
-                  </View>
-                </View>
-              </If>
-              <If when={!props.busy()}>
-                <View class="items-center">
-                  <IconButton
-                    testID="sync-now"
-                    icon={syncIcon}
-                    label="立即同步"
-                    tone="primary"
-                    disabled={!canSync()}
-                    onPress={props.onSync}
                   />
                 </View>
               </If>
@@ -167,7 +195,7 @@ export function SyncPage(props: SyncPageProps) {
                   <Text class="text-sm font-medium text-foreground">云端位置</Text>
                   <IconButton
                     testID="sync-test"
-                    icon={boltIcon}
+                    icon={checkCircleIcon}
                     label={testing() ? "正在测试连接" : "测试连接"}
                     size={36}
                     iconSize={18}
@@ -179,6 +207,9 @@ export function SyncPage(props: SyncPageProps) {
                 <Field
                   testID="sync-server"
                   label="服务器地址"
+                  keyboardType="url"
+                  autoCapitalize="none"
+                  autoCorrect={false}
                   value={props.store().config.server}
                   placeholder="https://dav.jianguoyun.com/dav/"
                   onChange={(value) => props.onConfig({ server: value })}
@@ -186,6 +217,8 @@ export function SyncPage(props: SyncPageProps) {
                 <Field
                   testID="sync-account"
                   label="账号"
+                  autoCapitalize="none"
+                  autoCorrect={false}
                   value={props.store().config.account}
                   placeholder="坚果云邮箱或 WebDAV 用户名"
                   onChange={(value) => props.onConfig({ account: value })}
@@ -194,6 +227,8 @@ export function SyncPage(props: SyncPageProps) {
                   testID="sync-password"
                   label="密码 / 应用密码"
                   masked
+                  autoCapitalize="none"
+                  autoCorrect={false}
                   value={props.store().config.password}
                   placeholder="WebDAV 应用密码"
                   onChange={(value) => props.onConfig({ password: value })}
@@ -201,6 +236,8 @@ export function SyncPage(props: SyncPageProps) {
                 <Field
                   testID="sync-folder"
                   label="文件夹"
+                  autoCapitalize="none"
+                  autoCorrect={false}
                   value={props.store().config.folder}
                   placeholder="quire-nsh"
                   onChange={(value) => props.onConfig({ folder: value })}

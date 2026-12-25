@@ -184,10 +184,10 @@ export function MediaDetailPage(props: {
                   else={
                     <BookCover
                       title={detail()?.book.name || props.hit.name || "媒体"}
-                      width={56}
-                      height={78}
-                      titleSize={9}
-                      pad={5}
+                      width={64}
+                      height={90}
+                      titleSize={10}
+                      pad={6}
                     />
                   }
                 >
@@ -195,9 +195,9 @@ export function MediaDetailPage(props: {
                     <View
                       class="overflow-hidden"
                       style={{
-                        width: 56,
-                        height: 78,
-                        borderRadius: 6,
+                        width: 64,
+                        height: 90,
+                        borderRadius: 7,
                         backgroundColor: "transparent",
                         boxShadow: COVER_SHADOW,
                       }}
@@ -207,8 +207,8 @@ export function MediaDetailPage(props: {
                         fadeDuration={0}
                         onError={() => failedCover.set(src())}
                         style={{
-                          width: 56,
-                          height: 78,
+                          width: 64,
+                          height: 90,
                           backgroundColor: "transparent",
                           objectFit: "cover",
                         }}

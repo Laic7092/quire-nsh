@@ -1,6 +1,7 @@
-import { computed, effect, Image, List, platform, safeArea, signal, Text, token, View, type Accessor, type HeaderItem } from "nsh";
-import { AlertDialog, ContextMenu, Menu, MenuButton, MenuItem, MenuSeparator, type MenuButtonItem } from "nsh/base";
+import { computed, effect, List, platform, safeArea, signal, Text, token, View, type Accessor, type HeaderItem } from "nsh";
+import { AlertDialog, ContextMenu, Menu, MenuItem, MenuSeparator, type MenuButtonItem } from "nsh/base";
 import { Icon as TabBarIcon, TabBar, type TabBarItem } from "nsh/mobile";
+import checkCircleIcon from "../icons/check-circle.svg";
 import moreIcon from "../icons/more.svg";
 import { BookCover } from "../ui/BookCover";
 import { CheckMark } from "../ui/CheckMark";
@@ -9,7 +10,8 @@ import { IconButton } from "../ui/IconButton";
 import { Page } from "../ui/Page";
 import { TextButton } from "../ui/TextButton";
 import { isIOS, isMobile } from "../ui/surface";
-import { ICON_SIZE, TAB_BAR_INSET, TAB_PAGE_BOTTOM, touchRowClass, touchTargetSize } from "../ui/tokens";
+import { DELETE_TAB_SVG, DONE_TAB_SVG, SELECT_ALL_TAB_SVG } from "../ui/tabIcons";
+import { TAB_BAR_INSET, TAB_PAGE_BOTTOM, touchRowClass } from "../ui/tokens";
 import {
   loadMedia,
   mediaRevision,
@@ -18,9 +20,6 @@ import {
 } from "./store";
 
 const MEDIA_MENU_POPUP = "min-w-40 rounded-xl border border-border bg-card p-1 shadow-lg";
-const SELECT_ALL_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5l1.5 1.5L7 5.5"/><path d="M3 12l1.5 1.5L7 11"/><path d="M3 17.5l1.5 1.5L7 16.5"/><path d="M10 6h11"/><path d="M10 12h11"/><path d="M10 18h11"/></svg>`;
-const DELETE_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`;
-const DONE_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>`;
 
 function progressText(entry: MediaEntry): string {
   const progress = entry.progress;
@@ -92,7 +91,7 @@ function MediaRow(props: {
             if (event.actionName === "delete") remove();
           }}
           onPress={press}
-          class="flex-row items-center gap-3 px-4 py-2.5 active:bg-muted"
+          class="flex-row items-center gap-3 px-4 py-1 active:bg-muted"
           style={{
             backgroundColor:
               props.selecting() && props.selected() ? token("card") : "transparent",
@@ -107,20 +106,22 @@ function MediaRow(props: {
           <BookCover
             title={props.entry().title}
             src={props.entry().coverUrl}
-            width={44}
-            height={60}
-            titleSize={8}
+            width={52}
+            height={72}
+            titleSize={9}
             pad={4}
-            radius={6}
+            radius={7}
           />
-          <View class="flex-1 gap-1">
-            <Text class="text-base font-medium text-foreground" style={{ numberOfLines: 1 }}>
-              {props.entry().title}
-            </Text>
-            <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
-              {props.entry().author || "佚名"} · {props.entry().sourceName}
-            </Text>
-            <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+          <View class="flex-1">
+            <View>
+              <Text class="text-base font-medium text-foreground" style={{ numberOfLines: 1 }}>
+                {props.entry().title}
+              </Text>
+              <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+                {props.entry().author || "佚名"} · {props.entry().sourceName}
+              </Text>
+            </View>
+            <Text class="mt-0.5 text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
               {progressText(props.entry())}
             </Text>
           </View>
@@ -227,14 +228,9 @@ export function MediaPage(props: {
       : [
           {
             key: "media-actions",
-            symbol: "ellipsis.circle",
-            label: "媒体操作",
-            menu: [
-              {
-                label: "选择",
-                onSelect: toggleSelecting,
-              },
-            ],
+            symbol: "checkmark.circle",
+            label: "选择",
+            onPress: toggleSelecting,
           },
         ];
 
@@ -277,54 +273,12 @@ export function MediaPage(props: {
         <If
           when={selecting()}
           else={
-            isMobile() ? (
-              <MenuButton
-                testID="media-actions"
-                items={[
-                  { id: "select", label: "选择", icon: "checkmark.circle" },
-                ]}
-                accessibilityLabel="媒体操作"
-                onSelect={(event) => {
-                  if (event.id === "select") toggleSelecting();
-                }}
-                class="items-center justify-center rounded-full active:opacity-70"
-                style={{
-                  width: touchTargetSize(),
-                  height: touchTargetSize(),
-                }}
-              >
-                <Image
-                  src={moreIcon}
-                  accessibilityElementsHidden
-                  style={{
-                    width: ICON_SIZE.lg,
-                    height: ICON_SIZE.lg,
-                    tintColor: token("primary"),
-                  }}
-                  fadeDuration={0}
-                />
-              </MenuButton>
-            ) : (
-              <Menu
-                trigger={
-                  <IconButton
-                    testID="media-actions"
-                    icon={moreIcon}
-                    label="媒体操作"
-                    onPress={() => {}}
-                  />
-                }
-                popupClass={MEDIA_MENU_POPUP}
-              >
-                <MenuItem
-                  testID="media-select"
-                  onSelect={toggleSelecting}
-                  class="rounded-lg px-3 py-2 active:bg-muted"
-                >
-                  <Text class="text-sm text-foreground">选择</Text>
-                </MenuItem>
-              </Menu>
-            )
+            <IconButton
+              testID="media-actions"
+              icon={checkCircleIcon}
+              label="选择"
+              onPress={toggleSelecting}
+            />
           }
         >
           <If when={!isMobile()}>
@@ -417,7 +371,7 @@ export function MediaPage(props: {
           <TabBar
             testID="media-batch-bar"
             items={selectionTabItems()}
-            selectedIndex={3}
+            selectedIndex={-1}
             onChange={handleSelectionTab}
             class={
               platform.os === "android"

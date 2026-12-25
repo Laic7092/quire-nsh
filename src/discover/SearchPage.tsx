@@ -605,7 +605,7 @@ export function SearchPage(props: SearchPageProps) {
                   selected={kindScope() === item().id}
                   accessibilityLabel={item().label}
                   onPress={() => selectKind(item().id)}
-                  class="items-center justify-center px-3 py-2"
+                  class="min-h-11 items-center justify-center px-3 py-2 hover:opacity-85"
                 >
                   <Text
                     class="text-sm font-medium"

@@ -1,6 +1,6 @@
 import { effect, List, safeArea, Scroll, signal, Text, View, type Accessor } from "nsh";
 import { Input, Switch } from "nsh/base";
-import closeIcon from "../icons/close.svg";
+import trashIcon from "../icons/trash.svg";
 import {
   removeReplaceRules,
   replaceRuleTitle,
@@ -10,6 +10,7 @@ import {
 import { EmptyState } from "../ui/EmptyState";
 import { IconButton } from "../ui/IconButton";
 import { Sheet } from "../ui/Sheet";
+import { touchHitSlop } from "../ui/tokens";
 
 export function ReplaceRulesPanel(props: {
   rules: Accessor<ReplaceRule[]>;
@@ -76,7 +77,7 @@ export function ReplaceRulesPanel(props: {
           </View>
           <IconButton
             testID={`replace-delete-${index()}`}
-            icon={closeIcon}
+            icon={trashIcon}
             label={`删除 ${replaceRuleTitle(rule())}`}
             tone="muted"
             surface={{ backgroundColor: "transparent" }}
@@ -159,6 +160,7 @@ export function ReplaceRuleSheet(props: {
             <Text class="text-xs font-medium text-muted-foreground">规则名称</Text>
             <Input
               testID="replace-rule-name"
+              accessibilityLabel="规则名称"
               value={name()}
               placeholder="例如：删除广告行"
               onChange={(event: { value: string }) => name.set(event.value)}
@@ -169,6 +171,7 @@ export function ReplaceRuleSheet(props: {
             <Text class="text-xs font-medium text-muted-foreground">匹配内容</Text>
             <Input
               testID="replace-rule-pattern"
+              accessibilityLabel="匹配内容"
               value={pattern()}
               placeholder="要匹配的文字或正则表达式"
               multiline
@@ -180,6 +183,7 @@ export function ReplaceRuleSheet(props: {
             <Text class="text-xs font-medium text-muted-foreground">替换为</Text>
             <Input
               testID="replace-rule-replacement"
+              accessibilityLabel="替换为"
               value={replacement()}
               placeholder="留空表示删除匹配内容"
               multiline
@@ -191,8 +195,10 @@ export function ReplaceRuleSheet(props: {
             testID="replace-rule-advanced-toggle"
             role="button"
             accessibilityLabel={showAdvanced() ? "收起高级设置" : "高级设置"}
+            accessibilityState={{ expanded: showAdvanced() }}
             onPress={() => showAdvanced.set(!showAdvanced())}
-            class="self-start text-sm font-medium text-primary"
+            hitSlop={touchHitSlop(24)}
+            class="min-h-11 self-start text-sm font-medium text-primary"
           >
             {showAdvanced() ? "收起高级设置" : "高级设置"}
           </Text>
@@ -201,6 +207,7 @@ export function ReplaceRuleSheet(props: {
               <Text class="text-xs font-medium text-muted-foreground">适用范围</Text>
               <Input
                 testID="replace-rule-scope"
+                accessibilityLabel="适用范围"
                 value={scope()}
                 placeholder="例如：book:某本书 / source:某来源"
                 onChange={(event: { value: string }) => scope.set(event.value)}
@@ -208,6 +215,7 @@ export function ReplaceRuleSheet(props: {
               />
               <Input
                 testID="replace-rule-exclude-scope"
+                accessibilityLabel="排除范围"
                 value={excludeScope()}
                 placeholder="排除范围，可选"
                 onChange={(event: { value: string }) => excludeScope.set(event.value)}

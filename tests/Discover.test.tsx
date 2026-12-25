@@ -123,6 +123,7 @@ test("manages sources by group and batch operations", async () => {
       .every((row) => row.enabled);
   });
 
+  await app.press("id:source-options");
   await app.press("id:source-select-toggle");
   await app.press("id:source-row-0");
   await app.press("id:source-row-2");
@@ -196,6 +197,7 @@ test("creates, assigns, renames and deletes source groups", async () => {
   const app = await open("../App.tsx", { platform: "linux", storage: sourceStorage() });
   await openManage(app);
 
+  await app.press("id:source-options");
   await app.press("id:source-groups");
   await app.waitFor("id:source-groups-sheet");
   await app.type("id:source-new-group-input", "C");
@@ -222,6 +224,7 @@ test("creates, assigns, renames and deletes source groups", async () => {
     return rows.find((row) => row.id === "s1")?.group === "新组" && saved.includes("新组");
   });
 
+  await app.press("id:source-options");
   await app.press("id:source-groups");
   await app.waitFor("id:source-groups-sheet");
   const groups = JSON.parse(app.storage()["quire.sourceGroups"] ?? "[]") as string[];

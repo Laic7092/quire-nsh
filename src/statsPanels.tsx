@@ -28,7 +28,7 @@ import {
 import type { BookMeta } from "./types";
 import { Card } from "./ui/Card";
 import { EmptyState } from "./ui/EmptyState";
-import { ICON_SIZE, RADIUS_PX, STATS } from "./ui/tokens";
+import { ICON_SIZE, RADIUS_PX, STATS, touchHitSlop } from "./ui/tokens";
 
 export const CHART_MOTION = {
   appear: { duration: 650, easing: Easing.out(Easing.cubic) },
@@ -231,8 +231,10 @@ export function ReportCard(props: {
                   testID={`stats-goal-${minutes()}`}
                   role="button"
                   accessibilityLabel={`每日目标 ${minutes()} 分钟`}
+                  accessibilityState={{ selected: props.stats().goalMinutes === minutes() }}
+                  hitSlop={touchHitSlop(STATS.size.goalOptionHeight)}
                   onPress={() => props.onGoal(minutes())}
-                  class="items-center justify-center px-2.5 active:opacity-75"
+                  class="items-center justify-center px-2.5 active:opacity-75 hover:opacity-85"
                   style={{
                     height: STATS.size.goalOptionHeight,
                     borderRadius: STATS.radius.option,

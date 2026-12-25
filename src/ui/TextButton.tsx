@@ -1,4 +1,4 @@
-import { Text, type ColorValue } from "nsh";
+import { Text, token, type ColorValue } from "nsh";
 import { Button } from "nsh/base";
 import { glassSurface, isApple } from "./surface";
 import { CONTROL_SIZE, touchHitSlop } from "./tokens";
@@ -10,6 +10,8 @@ export function TextButton(props: {
   onPress: () => void;
   disabled?: boolean;
   testID?: string;
+  primary?: boolean;
+  large?: boolean;
 }) {
   return (
     <Button
@@ -17,13 +19,20 @@ export function TextButton(props: {
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       disabled={props.disabled ?? false}
       onPress={props.onPress}
-      hitSlop={touchHitSlop(CONTROL_SIZE.textButton, 8)}
-      class="h-8 min-w-8 items-center justify-center rounded-xl px-2 transition-transform duration-150 ease-spring-[620,36] active:scale-[0.96] active:opacity-80 disabled:opacity-45 motion-reduce:active:scale-100"
+      hitSlop={touchHitSlop(props.large ? 44 : CONTROL_SIZE.textButton, 8)}
+      class={`${props.large ? "min-h-11 px-4" : "h-9 px-2.5"} min-w-9 items-center justify-center rounded-xl transition-transform duration-150 ease-spring-[620,36] active:scale-[0.96] active:opacity-80 hover:opacity-85 focus-visible:opacity-85 disabled:opacity-45 motion-reduce:active:scale-100`}
       style={{
-        ...(isApple() ? glassSurface(true) : { backgroundColor: "rgba(127, 127, 127, 0.12)" }),
+        ...(props.primary
+          ? { backgroundColor: token("primary") }
+          : isApple()
+            ? glassSurface(true)
+            : { backgroundColor: "rgba(127, 127, 127, 0.12)" }),
       }}
     >
-      <Text class="text-sm font-medium" allowFontScaling={false} style={{ color: props.color }}>
+      <Text
+        class="text-sm font-medium"
+        style={{ color: props.primary ? token("primary-foreground") : props.color }}
+      >
         {props.label}
       </Text>
     </Button>

@@ -1,7 +1,7 @@
-import { computed, effect, Image, mount, platform, resource, signal, Text, token, untracked, View } from "nsh";
+import { computed, effect, Image, keymap, mount, platform, resource, signal, Text, token, untracked, View } from "nsh";
 import { AlertDialog, createNavStack, Dialog, NavStack, Tab, Tabs } from "nsh/base";
 import { Icon as TabBarIcon, TabBar, type TabBarItem } from "nsh/mobile";
-import { Application } from "nsh/desktop";
+import { Application, Menu } from "nsh/desktop";
 import { ToastHost } from "./src/ui/toast";
 import { Page } from "./src/ui/Page";
 import { DiscoverPage } from "./src/DiscoverPage";
@@ -188,6 +188,7 @@ function App() {
   const settings = signal<ReaderSettings>({ ...DEFAULT_SETTINGS });
   const shelfView = signal<ShelfView>({ ...DEFAULT_SHELF_VIEW });
   const editingBook = signal<BookMeta | null>(null);
+  const appSettingsOpen = signal(false);
   const readerState = signal<ReaderState | null>(null);
   const busy = signal<string | null>(null);
   const sync = signal<SyncStore>(defaultSyncStore());
@@ -211,6 +212,61 @@ function App() {
     const tab = index === 1 ? "discover" : index === 2 ? "my" : "library";
     if (!mountedTabs()[tab]) mountedTabs.set({ ...mountedTabs(), [tab]: true });
     if (activeTab() !== index) activeTab.set(index);
+  }
+
+  function openAppSettings() {
+    selectTab(2);
+    appSettingsOpen.set(true);
+  }
+
+  keymap.bind({
+    "mod+1": () => selectTab(0),
+    "mod+2": () => selectTab(1),
+    "mod+3": () => selectTab(2),
+    "mod+,": () => openAppSettings(),
+  });
+
+  if (!mobile) {
+    Menu.setApplicationMenu([
+      {
+        label: "Quire",
+        submenu: [
+          { role: "about" },
+          { type: "separator" },
+          { label: "阅读设置…", shortcut: "mod+,", onSelect: () => openAppSettings() },
+          { type: "separator" },
+          { role: "hide" },
+          { role: "hideOthers" },
+          { role: "showAll" },
+          { type: "separator" },
+          { role: "quit" },
+        ],
+      },
+      {
+        label: "编辑",
+        submenu: [
+          { role: "undo" },
+          { role: "redo" },
+          { type: "separator" },
+          { role: "cut" },
+          { role: "copy" },
+          { role: "paste" },
+          { role: "selectAll" },
+        ],
+      },
+      {
+        label: "显示",
+        submenu: [
+          { label: "书架", shortcut: "mod+1", onSelect: () => selectTab(0) },
+          { label: "发现", shortcut: "mod+2", onSelect: () => selectTab(1) },
+          { label: "我的", shortcut: "mod+3", onSelect: () => selectTab(2) },
+          { type: "separator" },
+          { role: "minimize" },
+          { role: "zoom" },
+          { role: "toggleFullScreen" },
+        ],
+      },
+    ]);
   }
 
   function openDiscoverHit(hit: SourceSearchHit) {
@@ -849,6 +905,8 @@ function App() {
                         books={books}
                         settings={settings}
                         syncSupported={syncSupported}
+                        settingsOpen={appSettingsOpen}
+                        onSettingsOpen={(open) => appSettingsOpen.set(open)}
                         onSettings={handleSettings}
                         onOpenStats={() => myNav.push({ name: "stats" })}
                         onOpenSync={() => myNav.push({ name: "sync" })}

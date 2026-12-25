@@ -1,5 +1,5 @@
-import { Image, token, type ColorValue, type ImageAsset, type ViewRef, type ViewStyle } from "nsh";
-import { Button } from "nsh/base";
+import { Image, Text, token, type ColorValue, type ImageAsset, type ViewRef, type ViewStyle } from "nsh";
+import { Button, Tooltip } from "nsh/base";
 import { glassSurface, isApple } from "./surface";
 import { CONTROL_SIZE, touchHitSlop } from "./tokens";
 
@@ -42,6 +42,11 @@ export function IconButton(props: {
       ref={props.ref}
       testID={props.testID}
       accessibilityLabel={props.label}
+      tooltip={
+        <Tooltip class="rounded-md border border-border bg-card px-2 py-1">
+          <Text class="text-xs text-foreground">{props.label}</Text>
+        </Tooltip>
+      }
       disabled={props.disabled ?? false}
       onPress={props.onPress}
       hitSlop={props.hitSlop ?? touchHitSlop(size())}

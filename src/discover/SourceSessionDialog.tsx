@@ -1,6 +1,6 @@
 import { effect, Scroll, signal, Text, token, untracked, View, type Accessor } from "nsh";
 import { Input } from "nsh/base";
-import closeIcon from "../icons/close.svg";
+import trashIcon from "../icons/trash.svg";
 import {
   clearSourceCookies,
   getCookieHeader,
@@ -287,7 +287,6 @@ export function SourceSessionDialog(props: {
         confirmTestID="source-session-save"
         confirmDisabled={busy() || cookieLoading()}
         height="tall"
-        detents={["medium"]}
       >
         <View testID="source-session-sheet" class="flex-1" style={{ paddingBottom: KEYBOARD_INSET }}>
           <Scroll class="flex-1" keyboardDismissMode="interactive">
@@ -366,7 +365,7 @@ export function SourceSessionDialog(props: {
                                 />
                                 <IconButton
                                   testID={`source-variable-remove-${index()}`}
-                                  icon={closeIcon}
+                                  icon={trashIcon}
                                   label="删除这个变量"
                                   tone="muted"
                                   size={32}
@@ -501,7 +500,7 @@ export function SourceSessionDialog(props: {
                             />
                             <IconButton
                               testID={`source-cookie-remove-${index()}`}
-                              icon={closeIcon}
+                              icon={trashIcon}
                               label="删除这个 Cookie"
                               tone="muted"
                               size={32}

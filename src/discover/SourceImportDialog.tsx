@@ -62,7 +62,6 @@ export function SourceImportDialog(props: {
       confirmTestID="source-import-save"
       confirmDisabled={busy()}
       height="tall"
-      detents={["medium"]}
     >
       <Scroll class="flex-1" keyboardDismissMode="interactive" contentStyle={{ paddingBottom: KEYBOARD_INSET }}>
       <View testID="source-import-sheet" class="gap-3 p-4" onPress={() => Keyboard.dismiss()} style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 16px)" }}>
@@ -71,6 +70,8 @@ export function SourceImportDialog(props: {
           accessibilityLabel="书源或订阅源内容"
           value={text()}
           placeholder="粘贴书源/订阅源 JSON、链接或分享文本"
+          autoCapitalize="none"
+          autoCorrect={false}
           multiline
           onChange={(event: { value: string }) => text.set(event.value)}
           class="rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground"

@@ -14,6 +14,7 @@ import {
 import { Dialog, Input, Tab, Tabs } from "nsh/base";
 import searchIcon from "../icons/search.svg";
 import closeIcon from "../icons/close.svg";
+import trashIcon from "../icons/trash.svg";
 import type { BookAnnotation } from "../annotations";
 import type { SearchHit } from "../search";
 import { PALETTES, type Palette } from "../theme";
@@ -85,16 +86,13 @@ export function TocSheet(props: {
               role="button"
               accessibilityLabel={`跳转到 ${item().title}`}
               onPress={() => props.onSelect(item())}
-              class="flex-row items-center gap-3 border-b px-4 py-3.5 active:opacity-70"
+              class="flex-row items-center border-b px-4 py-3.5 active:opacity-70"
               style={{
                 borderColor: p().border,
                 backgroundColor:
                   item().chapter === props.chapter() ? `${p().accent}14` : "transparent",
               }}
             >
-              <Text class="text-xs" style={{ width: 34, textAlign: "right", color: p().muted }}>
-                {item().chapter + 1}
-              </Text>
               <Text
                 class="flex-1 text-sm"
                 style={{
@@ -241,7 +239,7 @@ export function AnnotationsSheet(props: {
                         </View>
                         <IconButton
                           testID={`annotation-delete-${item().id}`}
-                          icon={closeIcon}
+                          icon={trashIcon}
                           label="删除书签"
                           color={p().muted}
                           onPress={() => props.onRemove(item().id)}
@@ -300,7 +298,7 @@ export function AnnotationsSheet(props: {
                         </View>
                         <IconButton
                           testID={`annotation-delete-${item().id}`}
-                          icon={closeIcon}
+                          icon={trashIcon}
                           label="删除标注"
                           color={p().muted}
                           onPress={() => props.onRemove(item().id)}

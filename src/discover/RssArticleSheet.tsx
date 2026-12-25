@@ -1,11 +1,13 @@
-import { effect, signal, Scroll, Text, token, View, type Accessor } from "nsh";
+import { effect, fontScale, signal, Scroll, Text, token, View, type Accessor } from "nsh";
 import { TextView } from "nsh/base";
-import globeIcon from "../icons/globe.svg";
 import { loadRssArticleContent, rssContentHtml } from "../legado/rss";
 import type { RssArticle, RssSourceEntry } from "../legado/types";
 import { messageOf } from "../theme";
+import globeIcon from "../icons/globe.svg";
 import { IconButton } from "../ui/IconButton";
+import { LoadingBar } from "../ui/Loading";
 import { Sheet } from "../ui/Sheet";
+
 import { SourceWebView, type WebPage } from "./SourceWebView";
 
 export function RssArticleSheet(props: {
@@ -63,7 +65,10 @@ export function RssArticleSheet(props: {
       >
         <View testID="rss-article-sheet" class="flex-1">
           <If when={busy()}>
-            <Text class="p-4 text-sm text-muted-foreground">正在读取正文…</Text>
+            <View class="flex-row items-center gap-2 p-4">
+              <LoadingBar label="正在读取正文" width={96} />
+              <Text class="text-sm text-muted-foreground">正在读取正文…</Text>
+            </View>
           </If>
           <If when={error().length > 0}>
             <Text testID="rss-article-error" class="p-4 text-sm text-destructive">
@@ -84,8 +89,8 @@ export function RssArticleSheet(props: {
                   links="open"
                   styles={{
                     root: {
-                      fontSize: 15,
-                      lineHeight: 25,
+                      fontSize: 16 * fontScale(),
+                      lineHeight: 26 * fontScale(),
                       color: token("foreground"),
                     },
                   }}

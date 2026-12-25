@@ -13,6 +13,7 @@ import {
   type Accessor,
   type ImageAsset,
 } from "nsh";
+import { Button } from "nsh/base";
 import { Sheet } from "./ui/Sheet";
 import arrowIcon from "./icons/arrow-forward.svg";
 import globeIcon from "./icons/globe.svg";
@@ -34,6 +35,8 @@ export interface MyPageProps {
   books: Accessor<BookMeta[]>;
   settings: Accessor<ReaderSettings>;
   syncSupported: boolean;
+  settingsOpen: Accessor<boolean>;
+  onSettingsOpen: (open: boolean) => void;
   onSettings: (settings: ReaderSettings) => void;
   onOpenStats: () => void;
   onOpenSync: () => void;
@@ -57,7 +60,7 @@ function durationLabel(seconds: number): string {
 export function MyPage(props: MyPageProps) {
   const scroll = createAnimatedValue(0);
   const headerHeight = computed(() => largeTitleHeaderHeight() + safeArea().top);
-  const settingsOpen = signal(false);
+  const settingsOpen = () => props.settingsOpen();
   const stats = signal(peekStats() ?? emptyStats());
   const palette = computed(() =>
     PALETTES[resolveReaderTheme(props.settings().theme, colorScheme())],
@@ -99,7 +102,7 @@ export function MyPage(props: MyPageProps) {
       note: "字体、主题与翻页方式",
       icon: settingsIcon,
       testID: "my-settings",
-      onPress: () => settingsOpen.set(true),
+      onPress: () => props.onSettingsOpen(true),
     },
   ];
 
@@ -133,12 +136,11 @@ export function MyPage(props: MyPageProps) {
                 <If when={index() > 0}>
                   <View class="mx-4 h-px bg-border" />
                 </If>
-                <View
+                <Button
                   testID={item().testID}
-                  role="button"
                   accessibilityLabel={item().label}
                   onPress={item().onPress}
-                  class="flex-row items-center gap-3 px-4 py-3 active:bg-muted"
+                  class="flex-row items-center gap-3 px-4 py-3 active:bg-muted hover:bg-muted focus-visible:bg-muted"
                 >
                   <View
                     class="items-center justify-center"
@@ -179,7 +181,7 @@ export function MyPage(props: MyPageProps) {
                     }}
                     fadeDuration={0}
                   />
-                </View>
+                </Button>
               </View>
             )}
           </Each>
@@ -257,14 +259,13 @@ export function MyPage(props: MyPageProps) {
 
         <Sheet
           open={settingsOpen()}
-          onOpenChange={(open) => settingsOpen.set(open)}
+          onOpenChange={(open) => props.onSettingsOpen(open)}
           title="阅读设置"
           closeLabel="关闭设置"
           closeTestID="my-settings-close"
-          onClose={() => settingsOpen.set(false)}
+          onClose={() => props.onSettingsOpen(false)}
           height="tall"
-          detents={["medium"]}
-          background={palette().bar}
+            background={palette().bar}
           foreground={palette().foreground}
           border={palette().border}
           overlay={palette().overlay}

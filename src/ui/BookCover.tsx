@@ -12,10 +12,15 @@ export function BookCover(props: {
   imageTestID?: string;
 }) {
   const radius = () => props.radius ?? 2;
+  const fit = () => {
+    const ratio = 3 / 4;
+    const width = Math.min(props.width, props.height * ratio);
+    return { width, height: width / ratio };
+  };
 
   return (
     <View
-      class="items-center justify-end"
+      class="items-center justify-center"
       style={{ width: props.width, height: props.height }}
     >
       <If
@@ -24,8 +29,8 @@ export function BookCover(props: {
           <View
             class="items-center justify-center overflow-hidden"
             style={{
-              width: props.width,
-              height: props.height,
+              width: fit().width,
+              height: fit().height,
               padding: props.pad,
               borderRadius: radius(),
               backgroundColor: coverColor(props.title),

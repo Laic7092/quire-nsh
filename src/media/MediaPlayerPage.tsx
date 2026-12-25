@@ -15,6 +15,7 @@ import { htmlToText } from "../text";
 import { messageOf, PALETTES } from "../theme";
 import { IconButton } from "../ui/IconButton";
 import { LoadingBar } from "../ui/Loading";
+import { touchHitSlop } from "../ui/tokens";
 import { Page } from "../ui/Page";
 import { glassSurface } from "../ui/surface";
 import { mediaEntryId, saveMediaProgress } from "./store";
@@ -258,8 +259,10 @@ export function MediaPlayerPage(props: {
                     testID={`media-url-${index()}`}
                     role="button"
                     accessibilityLabel={`线路 ${index() + 1}`}
+                    accessibilityState={{ selected: index() === urlIndex() }}
                     onPress={() => urlIndex.set(index())}
-                    class="rounded-full px-3 py-1.5 active:opacity-75"
+                    hitSlop={touchHitSlop(32)}
+                    class="rounded-full px-3 py-1.5 active:opacity-75 hover:opacity-85"
                     style={{
                       backgroundColor:
                         index() === urlIndex() ? "#ffffff" : "rgba(255, 255, 255, 0.12)",
@@ -269,7 +272,7 @@ export function MediaPlayerPage(props: {
                       class="text-xs font-medium"
                       style={{ color: index() === urlIndex() ? "#000000" : "#ffffff" }}
                     >
-                      {`线路 ${index() + 1}`}
+                      {index() === urlIndex() ? `✓ 线路 ${index() + 1}` : `线路 ${index() + 1}`}
                     </Text>
                   </View>
                 )}

@@ -14,7 +14,7 @@ import {
 import { AlertDialog } from "nsh/base";
 import { Haptics } from "nsh/mobile";
 import backIcon from "./icons/back.svg";
-import refreshIcon from "./icons/refresh.svg";
+import resetIcon from "./icons/reset.svg";
 import { loadCover } from "./store";
 import {
   emptyStats,
@@ -162,9 +162,9 @@ export function StatsPage(props: StatsPageProps) {
     <If when={hasStats()}>
       <IconButton
         testID="stats-reset"
-        icon={refreshIcon}
+        icon={resetIcon}
         label="重置阅读统计"
-        tone="muted"
+        color={token("destructive")}
         onPress={() => void confirmReset()}
       />
     </If>

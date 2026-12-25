@@ -62,8 +62,9 @@ function SegmentedControl<T extends string>(props: {
               testID={`${props.testIDPrefix}-${entry().value}`}
               role="button"
               accessibilityLabel={`${props.label} ${entry().label}`}
+              accessibilityState={{ selected: props.value === entry().value }}
               onPress={() => props.onChange(entry().value)}
-              class="flex-1 items-center justify-center transition-transform duration-150 ease-spring-[620,36] active:scale-[0.97] active:opacity-80 motion-reduce:active:scale-100"
+              class="flex-1 items-center justify-center transition-transform duration-150 ease-spring-[620,36] active:scale-[0.97] active:opacity-80 hover:opacity-90 motion-reduce:active:scale-100"
               hitSlop={touchHitSlop(36)}
               style={{
                 backgroundColor:
@@ -71,7 +72,7 @@ function SegmentedControl<T extends string>(props: {
               }}
             >
               <Text
-                class="text-sm"
+                class={`text-sm ${props.value === entry().value ? "font-semibold" : ""}`}
                 style={{
                   color:
                     props.value === entry().value
@@ -249,8 +250,9 @@ export function ReaderSettingsPanel(props: {
                   testID={`theme-${entry().theme}`}
                   role="button"
                   accessibilityLabel={`背景 ${entry().label}`}
+                  accessibilityState={{ selected: settings().theme === entry().theme }}
                   onPress={() => change({ theme: entry().theme })}
-                  class="h-10 flex-1 flex-row items-center justify-center gap-1.5 rounded-[10px] border transition-transform duration-150 ease-spring-[620,36] active:scale-[0.96] active:opacity-80 motion-reduce:active:scale-100"
+                  class="h-10 flex-1 flex-row items-center justify-center gap-1.5 rounded-[10px] border transition-transform duration-150 ease-spring-[620,36] active:scale-[0.96] active:opacity-80 hover:opacity-90 motion-reduce:active:scale-100"
                   hitSlop={touchHitSlop(40)}
                   style={{
                     borderColor:
@@ -280,7 +282,7 @@ export function ReaderSettingsPanel(props: {
                     />
                   </View>
                   <Text
-                    class="text-xs"
+                    class={`text-xs ${settings().theme === entry().theme ? "font-semibold" : ""}`}
                     style={{
                       color:
                         settings().theme === entry().theme

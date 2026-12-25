@@ -9,6 +9,7 @@ import {
   token,
   View,
   type Accessor,
+  type HeaderItem,
 } from "nsh";
 import {
   ContextMenu,
@@ -35,11 +36,11 @@ import { COVER_SHADOW, messageOf } from "../theme";
 import { htmlSummary } from "../text";
 import type { BookMeta } from "../types";
 import { BookCover } from "../ui/BookCover";
-import { IconButton } from "../ui/IconButton";
-import { glassSurface } from "../ui/surface";
 import { hapticImpact, hapticResult } from "../ui/haptics";
 import { LoadingBar } from "../ui/Loading";
+import { IconButton } from "../ui/IconButton";
 import { Page } from "../ui/Page";
+import { glassSurface } from "../ui/surface";
 import { TextButton } from "../ui/TextButton";
 import { showToast } from "../ui/toast";
 import { SourceWebView, type WebPage } from "./SourceWebView";
@@ -282,11 +283,37 @@ export function BookDetailPage(props: {
       (detail()?.chapters.length ?? 0) === 0 &&
       (detail()?.downloads.length ?? 0) === 0);
 
+  const iosHeaderItems = (): HeaderItem[] =>
+    needsWeb()
+      ? [
+          {
+            key: "book-detail-web",
+            symbol: "safari",
+            label: "在网页中打开",
+            onPress: openWeb,
+          },
+        ]
+      : [];
+
+  const headerActions = (
+    <If when={needsWeb()}>
+      <IconButton
+        testID="book-detail-web"
+        icon={globeIcon}
+        label="在网页中打开"
+        tone="muted"
+        onPress={openWeb}
+      />
+    </If>
+  );
+
   return (
     <Page
       title={detail()?.book.name || props.hit.name || "书籍详情"}
       largeTitle={false}
       testID="book-detail-page"
+      iosHeaderItems={iosHeaderItems()}
+      actions={headerActions}
       desktopBack={{ label: "返回发现", testID: "book-detail-back", onPress: props.onBack }}
       style={{ flex: 1 }}
     >
@@ -319,10 +346,10 @@ export function BookDetailPage(props: {
                   else={
                     <BookCover
                       title={detail()?.book.name || props.hit.name || "书"}
-                      width={56}
-                      height={78}
-                      titleSize={9}
-                      pad={5}
+                      width={64}
+                      height={90}
+                      titleSize={10}
+                      pad={6}
                     />
                   }
                 >
@@ -330,9 +357,9 @@ export function BookDetailPage(props: {
                     <View
                       class="overflow-hidden"
                       style={{
-                        width: 56,
-                        height: 78,
-                        borderRadius: 6,
+                        width: 64,
+                        height: 90,
+                        borderRadius: 7,
                         backgroundColor: "transparent",
                         boxShadow: COVER_SHADOW,
                       }}
@@ -343,8 +370,8 @@ export function BookDetailPage(props: {
                         fadeDuration={0}
                         onError={() => failedCover.set(src())}
                         style={{
-                          width: 56,
-                          height: 78,
+                          width: 64,
+                          height: 90,
                           backgroundColor: "transparent",
                           objectFit: "cover",
                         }}
@@ -413,7 +440,9 @@ export function BookDetailPage(props: {
                   <Text
                     testID="book-detail-intro-toggle"
                     role="button"
-                    class="self-start text-xs font-medium"
+                    accessibilityLabel={introExpanded() ? "收起简介" : "展开简介"}
+                    accessibilityState={{ expanded: introExpanded() }}
+                    class="min-h-11 self-start text-sm font-medium"
                     style={{ color: token("primary") }}
                     onPress={() => introExpanded.set(!introExpanded())}
                   >
@@ -482,7 +511,6 @@ export function BookDetailPage(props: {
                     onPress={() => previewChapter(index())}
                     class="flex-row items-center gap-2 px-4 py-2.5 active:bg-muted"
                   >
-                    <Text class="w-8 text-xs text-muted-foreground">{index() + 1}</Text>
                     <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
                       {chapter().title || "未命名章节"}
                     </Text>
@@ -516,17 +544,6 @@ export function BookDetailPage(props: {
             gap: 12,
           }}
         >
-          <If when={needsWeb()}>
-            <IconButton
-              testID="book-detail-web"
-              icon={globeIcon}
-              label="在网页中打开"
-              tone="muted"
-              size={48}
-              iconSize={22}
-              onPress={openWeb}
-            />
-          </If>
           <If
             when={
               detail() !== null &&

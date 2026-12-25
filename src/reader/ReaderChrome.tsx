@@ -170,7 +170,6 @@ export function ReaderBottomChrome(props: {
                   >
                     <Text
                       class="text-xs"
-                      allowFontScaling={false}
                       style={{ color: p().muted, flexShrink: 1, numberOfLines: 1 }}
                     >
                       {props.title()}
@@ -178,7 +177,6 @@ export function ReaderBottomChrome(props: {
                     <Text
                       testID="reader-percent"
                       class="text-xs"
-                      allowFontScaling={false}
                       style={{ color: p().muted }}
                     >
                       {props.percent()}%

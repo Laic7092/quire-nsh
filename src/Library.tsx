@@ -6,6 +6,7 @@ import cloudIcon from "./icons/cloud.svg";
 import cloudOffIcon from "./icons/cloud-off.svg";
 import moreIcon from "./icons/more.svg";
 import plusIcon from "./icons/plus.svg";
+import shelfIcon from "./icons/shelf.svg";
 import { sortShelfBooks } from "./shelf";
 import { consumePrefetchedCovers, loadCover } from "./store";
 import { hasCloudCopy } from "./sync";
@@ -18,9 +19,10 @@ import { IconButton } from "./ui/IconButton";
 import { LargeTitleHeader, largeTitleHeaderHeight } from "./ui/LargeTitleHeader";
 import { Page } from "./ui/Page";
 import { glassSurface, isIOS, isMobile } from "./ui/surface";
+import { DELETE_TAB_SVG, DONE_TAB_SVG, SELECT_ALL_TAB_SVG } from "./ui/tabIcons";
 import { ICON_SIZE, TAB_BAR_INSET, TAB_PAGE_BOTTOM, touchRowClass, touchTargetSize } from "./ui/tokens";
 
-const GRID_TILE_PAD_X = 12;
+const GRID_TILE_PAD_X = 13;
 const GRID_TILE_PAD_Y = 10;
 const GRID_TILE_GAP = 6;
 
@@ -103,9 +105,6 @@ function fileName(uri: string): string {
 }
 
 const BOOK_MENU_POPUP = "min-w-40 rounded-xl border border-border bg-card p-1 shadow-lg";
-const SELECT_ALL_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5l1.5 1.5L7 5.5"/><path d="M3 12l1.5 1.5L7 11"/><path d="M3 17.5l1.5 1.5L7 16.5"/><path d="M10 6h11"/><path d="M10 12h11"/><path d="M10 18h11"/></svg>`;
-const DELETE_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`;
-const DONE_TAB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>`;
 
 interface DisplayChoice {
   id: string;
@@ -467,7 +466,7 @@ function BookTile(props: BookCellProps) {
 
 function BookRow(props: BookCellProps) {
   const cover = () => props.covers()[props.book().id];
-  const rowCoverHeight = 44 / 0.68;
+  const rowCoverHeight = 52 / 0.68;
   const press = () => {
     if (props.selecting()) props.onToggleSelect(props.book().id);
     else props.onOpen(props.book());
@@ -500,7 +499,7 @@ function BookRow(props: BookCellProps) {
           class="w-full flex-row items-center active:opacity-75"
           style={{
             gap: 14,
-            paddingVertical: 15,
+            paddingVertical: 10,
             paddingLeft: 20,
             paddingRight: 20,
             backgroundColor:
@@ -516,14 +515,14 @@ function BookRow(props: BookCellProps) {
           <BookCover
             title={props.book().title}
             src={cover()}
-            width={44}
+            width={52}
             height={rowCoverHeight}
-            titleSize={9}
-            pad={3}
+            titleSize={10}
+            pad={4}
             imageTestID={`cover-${props.book().id}`}
           />
-          <View class="flex-1" style={{ gap: 6 }}>
-            <View style={{ gap: 2 }}>
+          <View class="flex-1" style={{ gap: 3 }}>
+            <View>
               <Text class="text-base font-medium text-foreground" style={{ numberOfLines: 2 }}>
                 {props.book().title}
               </Text>
@@ -621,7 +620,7 @@ export function Library(props: LibraryProps) {
     if (width >= 300) return 2;
     return 1;
   });
-  const gridPad = Math.max(0, 20 - GRID_TILE_PAD_X);
+  const gridPad = Math.max(0, 28 - GRID_TILE_PAD_X);
   const tileCoverWidth = computed(() => {
     const cell = Math.max(
       60,
@@ -798,7 +797,7 @@ export function Library(props: LibraryProps) {
           keyExtractor={(row) => row[0].id}
           numColumns={1}
           estimatedItemSize={
-            props.view().layout === "list" ? 96 : Math.round(tileCoverHeight() + 48)
+            props.view().layout === "list" ? 108 : Math.round(tileCoverHeight() + 48)
           }
           scrollValue={scroll}
           scrollbarInset={{
@@ -840,7 +839,19 @@ export function Library(props: LibraryProps) {
           empty={
             <EmptyState
               style={{ minHeight: Math.max(320, windowSize().height - 180), gap: 20 }}
-              icon={<Text class="text-6xl">📖</Text>}
+              icon={
+                <View
+                  class="items-center justify-center"
+                  style={{ width: 56, height: 56, borderRadius: 16, backgroundColor: token("muted") }}
+                >
+                  <Image
+                    src={shelfIcon}
+                    accessibilityElementsHidden
+                    style={{ width: 28, height: 28, tintColor: token("muted-foreground") }}
+                    fadeDuration={0}
+                  />
+                </View>
+              }
               title="书架还是空的"
               action={
                 <View class="items-center gap-4">
@@ -906,7 +917,7 @@ export function Library(props: LibraryProps) {
           <TabBar
             testID="shelf-batch-bar"
             items={selectionTabItems()}
-            selectedIndex={3}
+            selectedIndex={-1}
             onChange={handleSelectionTab}
             class={
               platform.os === "android"

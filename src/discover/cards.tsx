@@ -54,11 +54,11 @@ export function SearchHitCard(props: {
           accessibilityActions={items().map((item) => ({ name: item.id, label: item.label }))}
           onAccessibilityAction={(event) => run(event.actionName)}
           onPress={props.onPress}
-          class="w-full flex-row items-center gap-3 px-4 py-2.5 active:bg-muted"
+          class="w-full flex-row items-center gap-3 px-4 py-2 active:bg-muted"
         >
           <View
             class="items-center justify-center overflow-hidden rounded-lg bg-muted"
-            style={{ width: 44, height: 60 }}
+            style={{ width: 52, height: 72 }}
           >
             <If
               when={coverSrc()}
@@ -75,21 +75,23 @@ export function SearchHitCard(props: {
                   src={src()}
                   fadeDuration={0}
                   onError={() => failedCover.set(src())}
-                  style={{ width: 44, height: 60, objectFit: "cover" }}
+                  style={{ width: 52, height: 72, objectFit: "cover" }}
                 />
               )}
             </If>
           </View>
-          <View class="flex-1 gap-1">
-            <Text class="text-base font-medium text-foreground" style={{ numberOfLines: 1 }}>
-              {props.hit.name}
-            </Text>
-            <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
-              {props.hit.author || "佚名"} · {sourceTypeLabel(props.hit.sourceType)} · {
-                props.hit.sourceName
-              }
-            </Text>
-            <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>
+          <View class="flex-1">
+            <View>
+              <Text class="text-base font-medium text-foreground" style={{ numberOfLines: 1 }}>
+                {props.hit.name}
+              </Text>
+              <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+                {props.hit.author || "佚名"} · {sourceTypeLabel(props.hit.sourceType)} · {
+                  props.hit.sourceName
+                }
+              </Text>
+            </View>
+            <Text class="mt-0.5 text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>
               {htmlSummary(props.hit.intro || props.hit.lastChapter || "") || "没有简介"}
             </Text>
           </View>
@@ -132,18 +134,20 @@ export function RssArticleCard(props: {
           accessibilityActions={items().map((item) => ({ name: item.id, label: item.label }))}
           onAccessibilityAction={(event) => run(event.actionName)}
           onPress={props.onPress}
-          class="w-full flex-row gap-3 px-4 py-2.5 active:bg-muted"
+          class="w-full flex-row gap-3 px-4 py-2 active:bg-muted"
         >
-          <View class="flex-1 gap-1">
-            <Text class="text-base font-medium text-foreground" style={{ numberOfLines: 2 }}>
-              {props.article.title || "未命名文章"}
-            </Text>
-            <If when={(props.article.description ?? "").length > 0}>
-              <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>
-                {props.article.description ?? ""}
+          <View class="flex-1">
+            <View>
+              <Text class="text-base font-medium text-foreground" style={{ numberOfLines: 2 }}>
+                {props.article.title || "未命名文章"}
               </Text>
-            </If>
-            <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+              <If when={(props.article.description ?? "").length > 0}>
+                <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>
+                  {props.article.description ?? ""}
+                </Text>
+              </If>
+            </View>
+            <Text class="mt-1 text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
               {[props.article.pubDate || props.article.sort || "订阅文章", props.sourceName]
                 .filter(Boolean)
                 .join(" · ")}
@@ -154,7 +158,7 @@ export function RssArticleCard(props: {
               <Image
                 src={src()}
                 fadeDuration={0}
-                class="size-14 rounded-lg"
+                class="size-16 rounded-lg"
                 style={{ objectFit: "cover" }}
               />
             )}

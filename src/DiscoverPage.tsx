@@ -16,8 +16,9 @@ import {
   MenuButton,
   type MenuButtonItem,
 } from "nsh/base";
-import filterIcon from "./icons/filter.svg";
+
 import mediaIcon from "./icons/media.svg";
+import pagesIcon from "./icons/pages.svg";
 import rssIcon from "./icons/rss.svg";
 import searchIcon from "./icons/search.svg";
 import { SearchHitCard } from "./discover/cards";
@@ -44,7 +45,7 @@ import { IconButton } from "./ui/IconButton";
 import { LoadingBar } from "./ui/Loading";
 import { Page } from "./ui/Page";
 import { TextButton } from "./ui/TextButton";
-import { ICON_SIZE, TAB_PAGE_BOTTOM, touchTargetSize } from "./ui/tokens";
+import { ICON_SIZE, TAB_PAGE_BOTTOM, touchHitSlop, touchTargetSize } from "./ui/tokens";
 import { SourceSessionDialog } from "./discover/SourceSessionDialog";
 
 export interface DiscoverPageProps {
@@ -323,7 +324,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
       style={{ width: touchTargetSize(), height: touchTargetSize() }}
     >
       <Image
-        src={filterIcon}
+        src={pagesIcon}
         accessibilityElementsHidden
         style={{ width: ICON_SIZE.lg, height: ICON_SIZE.lg, tintColor: token("foreground") }}
         fadeDuration={0}
@@ -334,7 +335,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
   const iosHeaderLeftItems = (): HeaderItem[] => [
     {
       key: "explore-source-menu",
-      symbol: "line.3.horizontal.decrease",
+      symbol: "books.vertical",
       label: exploreSource() ? `选择书源：${exploreSource()?.name ?? ""}` : "选择书源",
       disabled: exploreSources().length === 0,
       menu: exploreSources().map((source) => ({
@@ -385,7 +386,8 @@ export function DiscoverPage(props: DiscoverPageProps) {
                             selected: category().url === exploreCategoryUrl(),
                           }}
                           onPress={() => selectExploreCategory(category())}
-                          class="rounded-full px-3 py-1.5 active:opacity-70"
+                          hitSlop={touchHitSlop(32)}
+                          class="rounded-full px-3 py-1.5 active:opacity-70 hover:opacity-85"
                           style={{
                             backgroundColor:
                               category().url === exploreCategoryUrl()
@@ -394,7 +396,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
                           }}
                         >
                           <Text
-                            class="text-sm font-medium"
+                            class={`text-sm ${category().url === exploreCategoryUrl() ? "font-semibold" : "font-medium"}`}
                             style={{
                               color:
                                 category().url === exploreCategoryUrl()

@@ -52,7 +52,7 @@ export const STATS = {
     circle: 19,
   },
   text: {
-    micro: 10,
+    micro: 11,
     caption: 11,
     captionSpacing: 1.1,
     small: 12,
