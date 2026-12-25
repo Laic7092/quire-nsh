@@ -200,7 +200,6 @@ pub(super) struct InlineCtx {
     pub(super) last_break: bool,
     pub(super) plain: String,
     pub(super) anchors: Vec<(String, usize)>,
-    pub(super) settings: Settings,
 }
 
 pub(super) fn append_plain_and_text(
@@ -312,6 +311,7 @@ pub(super) fn visit_inline_node(
     link_href: Option<&str>,
     arena: &Arena,
     node_styles: &NodeStyles,
+    settings: &Settings,
     builder: &mut Builder,
     ctx: &mut InlineCtx,
     out: &mut Vec<InlineOut>,
@@ -338,12 +338,12 @@ pub(super) fn visit_inline_node(
     if tag == "img" || (tag == "svg" && get_attr(&node.attrs, "src").is_some()) {
         if let Some(src) = get_attr(&node.attrs, "src") {
             let (width, height) = resolve_image_size(
-                &ctx.settings,
+                settings,
                 src,
                 &node.attrs,
                 style,
                 builder.current_width,
-                ctx.settings.height,
+                settings.height,
             );
             let alt = get_attr(&node.attrs, "alt").unwrap_or("").to_string();
             if let Some(id) = get_attr(&node.attrs, "id").or_else(|| get_attr(&node.attrs, "name")) {
@@ -382,10 +382,10 @@ pub(super) fn visit_inline_node(
             if !child_node.is_text && child_node.tag == "rp" {
                 continue;
             }
-            visit_inline_node(*child, style, style_idx, link_href, arena, node_styles, builder, ctx, &mut base);
+            visit_inline_node(*child, style, style_idx, link_href, arena, node_styles, settings, builder, ctx, &mut base);
         }
-        out.push(InlineOut::Ruby { base, rt: rt.clone(), style: style_idx });
         ctx.plain.push_str(&rt);
+        out.push(InlineOut::Ruby { base, rt, style: style_idx });
         ctx.has_content = true;
         return;
     }
@@ -413,6 +413,7 @@ pub(super) fn visit_inline_node(
             href.as_deref().or(link_href),
             arena,
             node_styles,
+            settings,
             builder,
             ctx,
             &mut children,

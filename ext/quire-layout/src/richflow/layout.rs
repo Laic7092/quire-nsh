@@ -20,9 +20,10 @@ pub(super) enum MeasureMode {
 }
 
 pub(super) struct Builder {
-    pub(super) styles: Vec<String>,
+    pub(super) styles: Vec<Style>,
     pub(super) style_map: HashMap<String, usize>,
     pub(super) blocks: Vec<BlockOut>,
+    pub(super) block_seq: usize,
     pub(super) boxes: Vec<BoxOut>,
     pub(super) images: Vec<ImageOut>,
     pub(super) anchors: Vec<(String, f64)>,
@@ -39,6 +40,7 @@ impl Builder {
             styles: Vec::new(),
             style_map: HashMap::new(),
             blocks: Vec::new(),
+            block_seq: 0,
             boxes: Vec::new(),
             images: Vec::new(),
             anchors: Vec::new(),
@@ -138,9 +140,13 @@ impl Builder {
             return *index;
         }
         let index = self.styles.len();
-        self.styles.push(json.to_string());
+        self.styles.push(style.clone());
         self.style_map.insert(json.to_string(), index);
         index
+    }
+
+    pub(super) fn collecting(&self) -> bool {
+        matches!(self.measure_mode, MeasureMode::Collect)
     }
 
     pub(super) fn note_bottom(&mut self, y: f64, height: f64) {
@@ -352,7 +358,7 @@ pub(super) fn layout_children(
         .unwrap_or(&fallback_style);
     let parent_style_idx = builder.intern_style(parent_style);
     let mut inline_buffer: Vec<usize> = Vec::new();
-    let children = arena.nodes[parent_id].children.clone();
+    let children = &arena.nodes[parent_id].children;
     let is_list = matches!(arena.nodes[parent_id].tag.as_str(), "ul" | "ol" | "menu");
     let mut list_index = 0usize;
     let flush = |inline_buffer: &mut Vec<usize>,
@@ -379,7 +385,7 @@ pub(super) fn layout_children(
             marker,
         );
     };
-    for child_id in children {
+    for &child_id in children.iter() {
         let child = &arena.nodes[child_id];
         if child.is_text {
             inline_buffer.push(child_id);
@@ -534,7 +540,6 @@ pub(super) fn flush_inline_marked(
         last_break: false,
         plain: String::new(),
         anchors: Vec::new(),
-        settings: settings.clone(),
     };
     let mut nodes = Vec::new();
     for node_id in buffer {
@@ -545,6 +550,7 @@ pub(super) fn flush_inline_marked(
             link_href,
             arena,
             node_styles,
+            settings,
             builder,
             &mut ctx,
             &mut nodes,
@@ -573,8 +579,26 @@ pub(super) fn flush_inline_marked(
     if plain.is_empty() && !has_inline_image(&nodes) {
         return;
     }
-    let block_index = builder.blocks.len();
+    let block_index = builder.block_seq;
     let id = format!("b{}", block_index + 1);
+    if matches!(builder.measure_mode, MeasureMode::Collect) {
+        let _ = pending_marker.take();
+        let line_height = parent_style.line_height.max(1.0);
+        builder.requests.push(RequestOut {
+            id,
+            width,
+            style: parent_style_idx,
+            plain,
+            nodes,
+        });
+        builder.block_seq += 1;
+        let block_y = cursor.y;
+        builder.note_bottom(block_y, line_height);
+        cursor.y = block_y + line_height;
+        cursor.prev_margin_bottom = 0.0;
+        return;
+    }
+    builder.block_seq += 1;
     let Some((lines, height)) = builder.resolve_lines(
         &id,
         &plain,
@@ -685,14 +709,14 @@ pub(super) fn layout_box(
 ) {
     let node = &arena.nodes[node_id];
     let style = match &node_styles.styles[node_id] {
-        Some(style) => style.clone(),
+        Some(style) => style,
         None => return,
     };
     if style.display == "none" {
         return;
     }
-    let attrs = node.attrs.clone();
-    let metrics = box_metrics(&style, &attrs, parent_width, node.tag == "body");
+    let attrs = &node.attrs;
+    let metrics = box_metrics(style, attrs, parent_width, node.tag == "body");
     let mut box_x = parent_x + metrics.margin_left;
     let width = metrics.width;
     if style.width.is_some() || get_attr(&attrs, "width").is_some() {
@@ -713,8 +737,9 @@ pub(super) fn layout_box(
         y: content_y,
         prev_margin_bottom: 0.0,
     };
-    let box_index = if has_box_decoration(&style) {
-        let style_idx = builder.intern_style(&style);
+    let collecting = builder.collecting();
+    let box_index = if has_box_decoration(style) && !collecting {
+        let style_idx = builder.intern_style(style);
         let index = builder.boxes.len();
         builder.boxes.push(BoxOut {
             x: box_x,
@@ -728,9 +753,11 @@ pub(super) fn layout_box(
     } else {
         None
     };
-    if let Some(id) = get_attr(&attrs, "id").or_else(|| get_attr(&attrs, "name")) {
-        if !id.is_empty() {
-            builder.anchors.push((id.to_string(), box_y));
+    if !collecting {
+        if let Some(id) = get_attr(attrs, "id").or_else(|| get_attr(attrs, "name")) {
+            if !id.is_empty() {
+                builder.anchors.push((id.to_string(), box_y));
+            }
         }
     }
     layout_children(
@@ -765,7 +792,7 @@ pub(super) fn layout_box(
     if let Some(index) = box_index {
         builder.boxes[index].height = box_height;
     }
-    if node.children.is_empty() && box_height > 0.5 {
+    if node.children.is_empty() && box_height > 0.5 && !collecting {
         let avoid_group = if style.break_inside == "avoid" {
             Some(1_000_000 + builder.units.len())
         } else {
@@ -807,20 +834,20 @@ pub(super) fn layout_block_image(
 ) {
     let node = &arena.nodes[node_id];
     let style = match &node_styles.styles[node_id] {
-        Some(style) => style.clone(),
+        Some(style) => style,
         None => return,
     };
     let Some(src) = get_attr(&node.attrs, "src") else {
         return;
     };
-    let attrs = node.attrs.clone();
-    let metrics = box_metrics(&style, &attrs, parent_width, false);
+    let attrs = &node.attrs;
+    let metrics = box_metrics(style, attrs, parent_width, false);
     let size_width = (parent_width - metrics.margin_left - metrics.margin_right - metrics.padding_left - metrics.padding_right).max(1.0);
     let (image_width, image_height) = resolve_image_size(
         settings,
         src,
-        &attrs,
-        &style,
+        attrs,
+        style,
         size_width,
         settings.height,
     );
@@ -846,8 +873,9 @@ pub(super) fn layout_block_image(
         + metrics.padding_bottom
         + metrics.border_top
         + metrics.border_bottom;
-    let style_idx = builder.intern_style(&style);
-    if has_box_decoration(&style) {
+    let collecting = builder.collecting();
+    let style_idx = builder.intern_style(style);
+    if has_box_decoration(style) && !collecting {
         builder.boxes.push(BoxOut {
             x: box_x,
             y,
@@ -857,34 +885,37 @@ pub(super) fn layout_block_image(
             hidden: style.visibility == "hidden",
         });
     }
-    let id = get_attr(&attrs, "id")
-        .or_else(|| get_attr(&attrs, "name"))
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| format!("img{}", builder.images.len() + 1));
-    if let Some(anchor_id) = get_attr(&attrs, "id").or_else(|| get_attr(&attrs, "name")) {
-        if !anchor_id.is_empty() {
-            builder.anchors.push((anchor_id.to_string(), y));
+    if !collecting {
+        let id = get_attr(attrs, "id")
+            .or_else(|| get_attr(attrs, "name"))
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("img{}", builder.images.len() + 1));
+        if let Some(anchor_id) = get_attr(attrs, "id").or_else(|| get_attr(attrs, "name")) {
+            if !anchor_id.is_empty() {
+                builder.anchors.push((anchor_id.to_string(), y));
+            }
         }
+        let alt = get_attr(attrs, "alt").unwrap_or("").to_string();
+        builder.images.push(ImageOut {
+            id,
+            x: draw_x,
+            y: draw_y,
+            width: image_width,
+            height: image_height,
+            src: src.to_string(),
+            alt,
+            href: link_href.map(|s| s.to_string()),
+            style: style_idx,
+            hidden: style.visibility == "hidden",
+        });
     }
-    let alt = get_attr(&attrs, "alt").unwrap_or("").to_string();
-    builder.images.push(ImageOut {
-        id,
-        x: draw_x,
-        y: draw_y,
-        width: image_width,
-        height: image_height,
-        src: src.to_string(),
-        alt,
-        href: link_href.map(|s| s.to_string()),
-        style: style_idx,
-        hidden: style.visibility == "hidden",
-    });
     let avoid_group = if style.break_inside == "avoid" {
         Some(1_000_000 + builder.units.len())
     } else {
         None
     };
-    builder.units.push(Unit {
+    if !collecting {
+        builder.units.push(Unit {
         line: false,
         y,
         height: draw_height,
@@ -899,7 +930,8 @@ pub(super) fn layout_block_image(
         orphans: 1,
         widows: 1,
         avoid_group,
-    });
+        });
+    }
     builder.note_bottom(y, draw_height);
     cursor.y = y + draw_height;
     cursor.prev_margin_bottom = metrics.margin_bottom;
@@ -918,11 +950,11 @@ pub(super) fn layout_rule(
 ) {
     let node = &arena.nodes[node_id];
     let style = match &node_styles.styles[node_id] {
-        Some(style) => style.clone(),
+        Some(style) => style,
         None => return,
     };
-    let attrs = node.attrs.clone();
-    let metrics = box_metrics(&style, &attrs, parent_width, false);
+    let attrs = &node.attrs;
+    let metrics = box_metrics(style, attrs, parent_width, false);
     let top_margin = cursor.prev_margin_bottom.max(metrics.margin_top);
     let y = cursor.y + top_margin;
     let height = style
@@ -930,36 +962,38 @@ pub(super) fn layout_rule(
         .max(style.height.map(|len| len.resolve(parent_width)).unwrap_or(0.0))
         .max(1.0);
     let width = (metrics.width - metrics.margin_left - metrics.margin_right).max(1.0);
-    let style_idx = builder.intern_style(&style);
-    builder.boxes.push(BoxOut {
-        x: parent_x + metrics.margin_left,
-        y,
-        width,
-        height,
-        style: style_idx,
-        hidden: style.visibility == "hidden",
-    });
-    let avoid_group = if style.break_inside == "avoid" {
-        Some(1_000_000 + builder.units.len())
-    } else {
-        None
-    };
-    builder.units.push(Unit {
-        line: false,
-        y,
-        height,
-        block: usize::MAX,
-        line_index: 0,
-        line_count: 0,
-        char_start: 0,
-        char_end: 0,
-        break_before: style.break_before.clone(),
-        break_after: style.break_after.clone(),
-        keep_with_next: false,
-        orphans: 1,
-        widows: 1,
-        avoid_group,
-    });
+    if !builder.collecting() {
+        let style_idx = builder.intern_style(style);
+        builder.boxes.push(BoxOut {
+            x: parent_x + metrics.margin_left,
+            y,
+            width,
+            height,
+            style: style_idx,
+            hidden: style.visibility == "hidden",
+        });
+        let avoid_group = if style.break_inside == "avoid" {
+            Some(1_000_000 + builder.units.len())
+        } else {
+            None
+        };
+        builder.units.push(Unit {
+            line: false,
+            y,
+            height,
+            block: usize::MAX,
+            line_index: 0,
+            line_count: 0,
+            char_start: 0,
+            char_end: 0,
+            break_before: style.break_before.clone(),
+            break_after: style.break_after.clone(),
+            keep_with_next: false,
+            orphans: 1,
+            widows: 1,
+            avoid_group,
+        });
+    }
     builder.note_bottom(y, height);
     cursor.y = y + height;
     cursor.prev_margin_bottom = metrics.margin_bottom;

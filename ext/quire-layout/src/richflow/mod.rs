@@ -10,7 +10,7 @@ use super::split::parse_html;
 
 use self::css::{compute_styles, css_owned, parse_rules_into, NodeStyles};
 use self::layout::{layout_box, layout_children, Builder, MeasureMode};
-use self::types::Cursor;
+use self::types::{Cursor, LayoutOutput, MeasureOutput, PageOut};
 use self::output::{find_body, paginate_units, serialize_output, serialize_requests};
 use self::style::{base_style, parse_settings, Settings};
 
@@ -21,8 +21,8 @@ mod json;
 mod layout;
 mod output;
 mod selector;
-mod style;
-mod types;
+pub mod style;
+pub mod types;
 
 pub(super) use introspect::{extract_search_text, image_sources};
 
@@ -77,62 +77,106 @@ fn prepare_chapter(html: &str, options_json: &str) -> Option<Arc<PreparedChapter
     Some(prepared)
 }
 
-fn run_layout(html: &str, options_json: &str, measure_mode: MeasureMode) -> String {
-    let result = (|| -> Option<String> {
-        let prepared = prepare_chapter(html, options_json)?;
-        let settings = &prepared.settings;
-        let arena = &prepared.arena;
-        let node_styles = &prepared.node_styles;
-        let mut builder = Builder::new(settings.width, measure_mode);
-        let body_id = find_body(arena).unwrap_or(0);
-        let mut cursor = Cursor { y: 0.0, prev_margin_bottom: 0.0 };
-        if body_id != 0 {
-            layout_box(
-                body_id,
-                0.0,
-                settings.width,
-                &mut cursor,
-                None,
-                arena,
-                node_styles,
-                settings,
-                &mut builder,
-                None,
-            );
-        } else {
-            let fallback = base_style(settings);
-            let base = node_styles.styles[0].as_deref().unwrap_or(&fallback);
-            let base_idx = builder.intern_style(base);
-            layout_children(
-                0,
-                0.0,
-                settings.width,
-                &mut cursor,
-                None,
-                arena,
-                node_styles,
-                settings,
-                &mut builder,
-                None,
-            );
-            let _ = base_idx;
+enum RunOutput {
+    Requests(MeasureOutput),
+    Layout(LayoutOutput),
+}
+
+fn run_layout(html: &str, options_json: &str, measure_mode: MeasureMode) -> Option<RunOutput> {
+    let prepared = prepare_chapter(html, options_json)?;
+    let settings = &prepared.settings;
+    let arena = &prepared.arena;
+    let node_styles = &prepared.node_styles;
+    let mut builder = Builder::new(settings.width, measure_mode);
+    let body_id = find_body(arena).unwrap_or(0);
+    let mut cursor = Cursor { y: 0.0, prev_margin_bottom: 0.0 };
+    if body_id != 0 {
+        layout_box(
+            body_id,
+            0.0,
+            settings.width,
+            &mut cursor,
+            None,
+            arena,
+            node_styles,
+            settings,
+            &mut builder,
+            None,
+        );
+    } else {
+        let fallback = base_style(settings);
+        let base = node_styles.styles[0].as_deref().unwrap_or(&fallback);
+        let base_idx = builder.intern_style(base);
+        layout_children(
+            0,
+            0.0,
+            settings.width,
+            &mut cursor,
+            None,
+            arena,
+            node_styles,
+            settings,
+            &mut builder,
+            None,
+        );
+        let _ = base_idx;
+    }
+    let height = builder.max_bottom.max(1.0);
+    let width = settings.width;
+    let paginate = settings.paginate;
+    let page_height = settings.height;
+    match builder.measure_mode {
+        MeasureMode::Collect => Some(RunOutput::Requests(MeasureOutput {
+            rich: true,
+            width,
+            height,
+            styles: builder.styles,
+            requests: builder.requests,
+        })),
+        MeasureMode::Measured(_) => {
+            let pages: Vec<PageOut> = if paginate {
+                paginate_units(&builder.units, &builder.blocks, page_height)
+            } else {
+                Vec::new()
+            };
+            Some(RunOutput::Layout(LayoutOutput {
+                width,
+                height,
+                styles: builder.styles,
+                blocks: builder.blocks,
+                boxes: builder.boxes,
+                images: builder.images,
+                anchors: builder.anchors,
+                pages,
+                paginate,
+            }))
         }
-        let height = builder.max_bottom.max(1.0);
-        if matches!(builder.measure_mode, MeasureMode::Collect) {
-            return Some(serialize_requests(settings, &builder, settings.width, height));
-        }
-        let pages = if settings.paginate {
-            paginate_units(&builder.units, &builder.blocks, settings.height)
-        } else {
-            Vec::new()
-        };
-        Some(serialize_output(settings, &builder, settings.width, height, &pages))
-    })();
-    result.unwrap_or_else(|| "{\"ok\":false}".to_string())
+    }
+}
+
+pub(super) fn measure_requests_typed(html: &str, options_json: &str) -> Option<MeasureOutput> {
+    match run_layout(html, options_json, MeasureMode::Collect)? {
+        RunOutput::Requests(output) => Some(output),
+        RunOutput::Layout(_) => None,
+    }
 }
 
 pub(super) fn measure_requests(html: &str, options_json: &str) -> String {
-    run_layout(html, options_json, MeasureMode::Collect)
+    match measure_requests_typed(html, options_json) {
+        Some(output) => serialize_requests(&output),
+        None => "{\"ok\":false}".to_string(),
+    }
+}
+
+pub(super) fn layout_measured_typed(
+    html: &str,
+    options_json: &str,
+    measurements: HashMap<String, measure::MeasuredBlock>,
+) -> Option<LayoutOutput> {
+    match run_layout(html, options_json, MeasureMode::Measured(measurements))? {
+        RunOutput::Layout(layout) => Some(layout),
+        RunOutput::Requests(_) => None,
+    }
 }
 
 pub(super) fn layout_html_measured(
@@ -140,9 +184,9 @@ pub(super) fn layout_html_measured(
     options_json: &str,
     measurements_json: &str,
 ) -> String {
-    run_layout(
-        html,
-        options_json,
-        MeasureMode::Measured(measure::parse_measurements(measurements_json)),
-    )
+    let measurements = measure::parse_measurements(measurements_json);
+    match layout_measured_typed(html, options_json, measurements) {
+        Some(layout) => serialize_output(&layout),
+        None => "{\"ok\":false}".to_string(),
+    }
 }

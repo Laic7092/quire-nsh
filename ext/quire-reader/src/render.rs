@@ -4,6 +4,7 @@ use nsh_base::{context_menu, menu, menu_button, menu_item, submenu, MenuButtonIt
 use nsh_core::prelude::*;
 use nsh_core::platform::Os;
 use nsh_core::AccessibilityActionDef;
+use quire_layout::model::{BlockOut, InlineOut, LayoutOutput, Style};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -251,12 +252,9 @@ fn parse_color(raw: &str, palette: &Palette) -> Option<Hsla> {
     }
 }
 
-fn color_of(v: &Value, key: &str, palette: &Palette) -> Option<Hsla> {
-    let raw = v.get(key).and_then(Value::as_str)?;
-    if key == "backgroundColor"
-        && palette.dark
-        && matches!(raw.to_ascii_lowercase().as_str(), "#fff" | "#ffffff" | "white")
-    {
+fn background_color(style: &Style, palette: &Palette) -> Option<Hsla> {
+    let raw = style.background_color.as_deref()?;
+    if palette.dark && matches!(raw.to_ascii_lowercase().as_str(), "#fff" | "#ffffff" | "white") {
         return Some(palette.card);
     }
     parse_color(raw, palette)
@@ -348,7 +346,7 @@ impl ChapterHighlights {
         annotations: &Value,
         chapter: u32,
         palette: &Palette,
-        raw: &Value,
+        layout: &LayoutOutput,
     ) -> Self {
         let highlight = if palette.dark { "#facc1555" } else { "#fde68a" };
         let color =
@@ -384,16 +382,12 @@ impl ChapterHighlights {
                 color,
             };
         }
-        let blocks = raw
-            .get("blocks")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
+        let blocks = &layout.blocks;
         let mut entries: Vec<(&str, &str)> = Vec::with_capacity(blocks.len());
         let mut block_index: HashMap<String, usize> = HashMap::new();
         for (index, block) in blocks.iter().enumerate() {
-            let id = block.get("id").and_then(Value::as_str).unwrap_or("");
-            let plain = block.get("plain").and_then(Value::as_str).unwrap_or("");
+            let id = block.id.as_str();
+            let plain = block.plain.as_str();
             if !id.is_empty() {
                 block_index.insert(id.to_string(), index);
             }
@@ -599,56 +593,41 @@ fn push_rendered_text(
 }
 
 fn collect_rendered(
-    nodes: &[Value],
+    nodes: &[InlineOut],
     out: &mut Vec<u16>,
     map: &mut Vec<usize>,
     plain_offset: &mut usize,
 ) {
     for node in nodes {
-        match node.get("type").and_then(Value::as_str).unwrap_or("text") {
-            "text" => {
-                let content = node.get("text").and_then(Value::as_str).unwrap_or("");
-                push_rendered_text(content, out, map, plain_offset);
-            }
-            "br" => {
+        match node {
+            InlineOut::Text { text, .. } => push_rendered_text(text, out, map, plain_offset),
+            InlineOut::Br { .. } => {
                 out.push('\n' as u16);
                 map.push(*plain_offset);
                 *plain_offset += 1;
             }
-            "image" => {
+            InlineOut::Image { .. } => {
                 *plain_offset += 1;
             }
-            "ruby" => {
-                let base = node
-                    .get("base")
-                    .and_then(Value::as_array)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
+            InlineOut::Ruby { base, rt, .. } => {
                 collect_rendered(base, out, map, plain_offset);
-                let rt = node.get("rt").and_then(Value::as_str).unwrap_or("");
                 push_rendered_text(rt, out, map, plain_offset);
             }
-            "group" => {
-                let children = node
-                    .get("children")
-                    .and_then(Value::as_array)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
+            InlineOut::Group { children, .. } => {
                 collect_rendered(children, out, map, plain_offset);
             }
-            _ => {}
         }
     }
 }
 
-fn rendered_block_units(block: &Value, plain: &str) -> (Vec<u16>, Vec<usize>) {
+fn rendered_block_units(block: &BlockOut, plain: &str) -> (Vec<u16>, Vec<usize>) {
     let mut rendered = Vec::new();
     let mut map = Vec::new();
     let mut plain_offset = 0usize;
-    if let Some(nodes) = block.get("nodes").and_then(Value::as_array) {
-        collect_rendered(nodes, &mut rendered, &mut map, &mut plain_offset);
-    } else {
+    if block.nodes.is_empty() {
         push_rendered_text(plain, &mut rendered, &mut map, &mut plain_offset);
+    } else {
+        collect_rendered(&block.nodes, &mut rendered, &mut map, &mut plain_offset);
     }
     (rendered, map)
 }
@@ -698,7 +677,7 @@ pub struct SelectionPayload {
 }
 
 pub fn selection_payload(
-    layout: &Value,
+    layout: &LayoutOutput,
     block_indices: &[usize],
     event: &TextSelectionEvent,
 ) -> SelectionPayload {
@@ -740,36 +719,27 @@ impl VisibleBlock {
     }
 }
 
-fn collect_visible_blocks(raw: &Value, block_indices: &[usize]) -> Vec<VisibleBlock> {
-    let blocks = raw
-        .get("blocks")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+fn collect_visible_blocks(layout: &LayoutOutput, block_indices: &[usize]) -> Vec<VisibleBlock> {
+    let blocks = &layout.blocks;
     let mut out = Vec::new();
     for &index in block_indices {
         let Some(block) = blocks.get(index) else {
             continue;
         };
-        let id = block.get("id").and_then(Value::as_str).unwrap_or("");
-        if id.is_empty() {
+        if block.id.is_empty() {
             continue;
         }
-        let plain = block
-            .get("plain")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        let plain = block.plain.clone();
         let plain_units: Vec<u16> = plain.encode_utf16().collect();
         let (rendered, map) = rendered_block_units(block, &plain);
         out.push(VisibleBlock {
-            id: id.to_string(),
+            id: block.id.clone(),
             plain,
             plain_units,
             rendered,
             map,
-            y: num(block, "y", 0.0),
-            height: num(block, "height", 0.0),
+            y: block.y,
+            height: block.height,
         });
     }
     out
@@ -796,7 +766,7 @@ fn push_unique_anchor(candidates: &mut Vec<(SelectionAnchor, usize)>, anchor: Se
 }
 
 pub fn locate_selection(
-    raw: &Value,
+    layout: &LayoutOutput,
     block_indices: &[usize],
     start: Option<usize>,
     text: &str,
@@ -804,7 +774,7 @@ pub fn locate_selection(
     if text.is_empty() {
         return None;
     }
-    let blocks = collect_visible_blocks(raw, block_indices);
+    let blocks = collect_visible_blocks(layout, block_indices);
     if blocks.is_empty() {
         return None;
     }
@@ -963,24 +933,22 @@ struct InlineParams<'a> {
     vertical: &'a str,
 }
 
-fn inline_style<'a>(style: &'a Value, palette: &Palette) -> InlineParams<'a> {
+fn inline_style<'a>(style: &'a Style, palette: &Palette) -> InlineParams<'a> {
     InlineParams {
-        size: num(style, "fontSize", 18.0).max(1.0) as f32,
-        line: num(style, "lineHeight", 27.0).max(1.0) as f32,
-        weight: num(style, "fontWeight", 400.0).clamp(100.0, 900.0) as u16,
-        color: color_of(style, "color", palette),
-        family: style.get("fontFamily").and_then(Value::as_str),
-        letter: num(style, "letterSpacing", 0.0) as f32,
-        align: style.get("textAlign").and_then(Value::as_str).unwrap_or("left"),
-        italic: style.get("fontStyle").and_then(Value::as_str) == Some("italic"),
-        deco: style
-            .get("textDecorationLine")
-            .and_then(Value::as_str)
-            .unwrap_or("none"),
-        vertical: style
-            .get("verticalAlign")
-            .and_then(Value::as_str)
-            .unwrap_or("baseline"),
+        size: style.font_size.max(1.0) as f32,
+        line: style.line_height.max(1.0) as f32,
+        weight: style.font_weight.clamp(100, 900) as u16,
+        color: parse_color(&style.color, palette),
+        family: if style.font_family.is_empty() {
+            None
+        } else {
+            Some(style.font_family.as_str())
+        },
+        letter: style.letter_spacing as f32,
+        align: &style.text_align,
+        italic: style.font_style == "italic",
+        deco: &style.text_decoration_line,
+        vertical: &style.vertical_align,
     }
 }
 
@@ -1047,8 +1015,8 @@ fn push_text_piece(
 
 #[allow(clippy::too_many_arguments)]
 fn render_inline(
-    nodes: &[Value],
-    styles: &[Value],
+    nodes: &[InlineOut],
+    styles: &[Style],
     link: Option<&str>,
     handlers: &PageHandlers,
     chapter: u32,
@@ -1060,21 +1028,16 @@ fn render_inline(
 ) -> Vec<AnyElement> {
     let mut out: Vec<AnyElement> = Vec::new();
     for node in nodes {
-        let kind = node.get("type").and_then(Value::as_str).unwrap_or("text");
-        let style_value = node
-            .get("style")
-            .and_then(Value::as_u64)
-            .and_then(|i| styles.get(i as usize))
-            .unwrap_or(&Value::Null);
-        let params = inline_style(style_value, palette);
-        let node_highlight = node
-            .get("highlight")
-            .and_then(Value::as_str)
-            .and_then(|raw| parse_color(raw, palette));
-        let base_highlight = node_highlight.or(inherited);
-        match kind {
-            "text" => {
-                let content = node.get("text").and_then(Value::as_str).unwrap_or("");
+        match node {
+            InlineOut::Text { text: content, style, highlight } => {
+                let Some(style_value) = styles.get(*style) else {
+                    continue;
+                };
+                let params = inline_style(style_value, palette);
+                let node_highlight = highlight
+                    .as_deref()
+                    .and_then(|raw| parse_color(raw, palette));
+                let base_highlight = node_highlight.or(inherited);
                 if content.is_empty() {
                     continue;
                 }
@@ -1119,21 +1082,21 @@ fn render_inline(
                     push_text_piece(&mut out, &piece, &params, base_highlight);
                 }
             }
-            "br" => {
+            InlineOut::Br { .. } => {
                 *cursor += 1;
                 out.push(text("\n").into_element());
             }
-            "group" => {
-                let href = node
-                    .get("href")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty());
+            InlineOut::Group { style, href, highlight, children } => {
+                let Some(style_value) = styles.get(*style) else {
+                    continue;
+                };
+                let params = inline_style(style_value, palette);
+                let node_highlight = highlight
+                    .as_deref()
+                    .and_then(|raw| parse_color(raw, palette));
+                let base_highlight = node_highlight.or(inherited);
+                let href = href.as_deref().filter(|s| !s.is_empty());
                 let active = href.or(link);
-                let children = node
-                    .get("children")
-                    .and_then(Value::as_array)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
                 let kids = render_inline(
                     children,
                     styles,
@@ -1165,12 +1128,15 @@ fn render_inline(
                     out.push(el.into_element());
                 }
             }
-            "image" => {
+            InlineOut::Image { src, alt, width, height, style } => {
+                if styles.get(*style).is_none() {
+                    continue;
+                }
                 *cursor += 1;
-                let src = node.get("src").and_then(Value::as_str).unwrap_or("").to_string();
-                let alt = node.get("alt").and_then(Value::as_str).unwrap_or("").to_string();
-                let width = num(node, "width", 1.0).max(1.0) as f32;
-                let height = num(node, "height", 1.0).max(1.0) as f32;
+                let src = src.clone();
+                let alt = alt.clone();
+                let width = width.max(1.0) as f32;
+                let height = height.max(1.0) as f32;
                 let mut el = image(src.clone())
                     .w(px(width))
                     .h(px(height))
@@ -1178,7 +1144,7 @@ fn render_inline(
                 if !alt.is_empty() {
                     el = el.label(alt.clone());
                 }
-                if let Some(h) = link.or(href_of(node)) {
+                if let Some(h) = link {
                     let url = h.to_string();
                     let press_url = url.clone();
                     let h1 = handlers.clone();
@@ -1195,15 +1161,14 @@ fn render_inline(
                 }
                 out.push(el.into_element());
             }
-            "ruby" => {
-                let base_nodes = node
-                    .get("base")
-                    .and_then(Value::as_array)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                let rt = node.get("rt").and_then(Value::as_str).unwrap_or("");
+            InlineOut::Ruby { base, rt, style } => {
+                let Some(style_value) = styles.get(*style) else {
+                    continue;
+                };
+                let params = inline_style(style_value, palette);
+                let base_highlight = inherited;
                 let base = render_inline(
-                    base_nodes,
+                    base,
                     styles,
                     link,
                     handlers,
@@ -1238,32 +1203,20 @@ fn render_inline(
                         .into_element(),
                 );
             }
-            _ => {}
         }
     }
     out
 }
 
-fn href_of(node: &Value) -> Option<&str> {
-    node.get("href")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-}
-
-fn block_indent(style: &Value, width: f64) -> f64 {
-    let Some(indent) = style.get("textIndent") else {
-        return 0.0;
-    };
-    let px_value = num(indent, "px", 0.0);
-    let pct = num(indent, "pct", 0.0);
-    (px_value + pct * width).max(0.0)
+fn block_indent(style: &Style, width: f64) -> f64 {
+    (style.text_indent.px + style.text_indent.pct * width).max(0.0)
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_text_block(
-    style: &Value,
-    styles: &[Value],
-    nodes: Option<&[Value]>,
+    style: &Style,
+    styles: &[Style],
+    nodes: Option<&[InlineOut]>,
     plain: &str,
     width: f64,
     handlers: &PageHandlers,
@@ -1303,7 +1256,7 @@ pub(crate) fn build_text_block(
 }
 
 fn box_view(
-    style: &Value,
+    style: &Style,
     palette: &Palette,
     x: f64,
     y: f64,
@@ -1316,10 +1269,10 @@ fn box_view(
         .top(px(y as f32))
         .w(px(w.max(1.0) as f32))
         .h(px(h.max(1.0) as f32));
-    if let Some(c) = color_of(style, "backgroundColor", palette) {
+    if let Some(c) = background_color(style, palette) {
         el = el.bg(c);
     }
-    let radius = num(style, "borderRadius", 0.0) as f32;
+    let radius = style.border_radius as f32;
     if radius > 0.0 {
         el = el.rounded(px(radius));
     }
@@ -1347,19 +1300,18 @@ struct PrimitiveIndex {
 }
 
 impl PrimitiveIndex {
-    fn build(raw: &Value, key: &str) -> Self {
-        let mut entries = Vec::new();
-        if let Some(items) = raw.get(key).and_then(Value::as_array) {
-            for (index, item) in items.iter().enumerate() {
-                let y = num(item, "y", 0.0);
-                let h = num(item, "height", 0.0).max(0.0);
-                entries.push(IndexEntry {
+    fn build(items: impl Iterator<Item = (f64, f64)>) -> Self {
+        let mut entries: Vec<IndexEntry> = items
+            .enumerate()
+            .map(|(index, (y, h))| {
+                let height = h.max(0.0);
+                IndexEntry {
                     index,
                     y,
-                    bottom: y + h,
-                });
-            }
-        }
+                    bottom: y + height,
+                }
+            })
+            .collect();
         entries.sort_by(|a, b| a.y.total_cmp(&b.y));
         let mut prefix_max_bottom = Vec::with_capacity(entries.len());
         let mut max_bottom = f64::NEG_INFINITY;
@@ -1403,10 +1355,10 @@ pub struct RenderIndex {
 }
 
 impl RenderIndex {
-    pub fn build(raw: &Value, pages: &[(f64, f64)]) -> Self {
-        let boxes = PrimitiveIndex::build(raw, "boxes");
-        let images = PrimitiveIndex::build(raw, "images");
-        let blocks = PrimitiveIndex::build(raw, "blocks");
+    pub fn build(layout: &LayoutOutput, pages: &[(f64, f64)]) -> Self {
+        let boxes = PrimitiveIndex::build(layout.boxes.iter().map(|b| (b.y, b.height)));
+        let images = PrimitiveIndex::build(layout.images.iter().map(|im| (im.y, im.height)));
+        let blocks = PrimitiveIndex::build(layout.blocks.iter().map(|b| (b.y, b.height)));
         let page_buckets = pages
             .iter()
             .map(|(start, end)| VisiblePrimitives {
@@ -1442,7 +1394,7 @@ impl RenderIndex {
 
 #[allow(clippy::too_many_arguments)]
 pub fn render_page_content(
-    raw: &Value,
+    layout: &LayoutOutput,
     visible: &VisiblePrimitives,
     page_start: f64,
     page_end: f64,
@@ -1452,242 +1404,246 @@ pub fn render_page_content(
     annotations: &Value,
 ) -> Vec<AnyElement> {
     let mut out: Vec<AnyElement> = Vec::new();
-    let styles = raw
-        .get("styles")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let highlights = ChapterHighlights::from_annotations(annotations, chapter, palette, raw);
+    let styles = &layout.styles;
+    let highlights = ChapterHighlights::from_annotations(annotations, chapter, palette, layout);
 
-    if let Some(boxes) = raw.get("boxes").and_then(Value::as_array) {
-        for &index in &visible.boxes {
-            let Some(b) = boxes.get(index) else {
-                continue;
-            };
-            let x = num(b, "x", 0.0);
-            let y = num(b, "y", 0.0);
-            let h = num(b, "height", 0.0);
-            let si = b.get("style").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let style = styles.get(si).unwrap_or(&Value::Null);
-            let mut v = box_view(style, palette, x, y - page_start, num(b, "width", 0.0), h);
-            if b.get("hidden").and_then(Value::as_bool).unwrap_or(false) {
-                v = v.opacity(0.0);
-            }
-            out.push(v.into_element());
+    for &index in &visible.boxes {
+        let Some(b) = layout.boxes.get(index) else {
+            continue;
+        };
+        let Some(style) = styles.get(b.style) else {
+            continue;
+        };
+        let mut v = box_view(style, palette, b.x, b.y - page_start, b.width, b.height);
+        if b.hidden {
+            v = v.opacity(0.0);
         }
+        out.push(v.into_element());
     }
 
-    if let Some(images) = raw.get("images").and_then(Value::as_array) {
-        for &index in &visible.images {
-            let Some(im) = images.get(index) else {
-                continue;
+    for &index in &visible.images {
+        let Some(im) = layout.images.get(index) else {
+            continue;
+        };
+        let src = im.src.clone();
+        let alt = im.alt.clone();
+        let href = im.href.as_deref().filter(|s| !s.is_empty());
+        let w = im.width.max(1.0);
+        let mut el = image(src.clone())
+            .absolute()
+            .left(px(im.x as f32))
+            .top(px((im.y - page_start) as f32))
+            .w(px(w as f32))
+            .h(px(im.height.max(1.0) as f32))
+            .object_fit(ResizeMode::Contain);
+        if !alt.is_empty() {
+            el = el.label(alt.clone());
+        }
+        if let Some(href) = href {
+            let url = href.to_string();
+            let press_url = url.clone();
+            let h1 = handlers.clone();
+            el = el
+                .on_press(move || (h1.link)(chapter, press_url.clone()))
+                .role(AccessibilityRole::Link);
+            out.push(link_context_menu(el, chapter, &url, handlers));
+            continue;
+        } else {
+            let src2 = src.clone();
+            let alt2 = alt.clone();
+            let h = handlers.clone();
+            el = el.on_press(move || (h.image)(src2.clone(), alt2.clone()));
+        }
+        if im.hidden {
+            el = el.opacity(0.0);
+        }
+        out.push(el.into_element());
+    }
+
+    for &index in &visible.blocks {
+        let Some(block) = layout.blocks.get(index) else {
+            continue;
+        };
+        let Some(style) = styles.get(block.style) else {
+            continue;
+        };
+        let width = block.width.max(1.0);
+        let hidden = block.hidden;
+        let ranges = highlights.ranges(&block.id);
+        let range_color = if ranges.is_empty() {
+            None
+        } else {
+            Some(highlights.color)
+        };
+        let mut block_el = build_text_block(
+            style,
+            styles,
+            Some(block.nodes.as_slice()),
+            &block.plain,
+            width,
+            handlers,
+            chapter,
+            palette,
+            ranges,
+            range_color,
+        );
+        if let Some(marker) = &block.marker {
+            let marker_params = match styles.get(marker.style) {
+                Some(marker_style) => inline_style(marker_style, palette),
+                None => {
+                    let _ = marker;
+                    out.push(block_el.absolute().left(px(block.x as f32)).top(px((block.y - page_start) as f32)).into_element());
+                    continue;
+                }
             };
-            let x = num(im, "x", 0.0);
-            let y = num(im, "y", 0.0);
-            let h = num(im, "height", 0.0);
-            let src = im.get("src").and_then(Value::as_str).unwrap_or("").to_string();
-            let alt = im.get("alt").and_then(Value::as_str).unwrap_or("").to_string();
-            let href = im.get("href").and_then(Value::as_str).filter(|s| !s.is_empty());
-            let w = num(im, "width", 1.0).max(1.0);
-            let mut el = image(src.clone())
+            let my = marker.y;
+            if my + marker_params.line as f64 > page_start && my < page_end {
+                let mut marker_el = apply_style(
+                    text(marker.text.to_string()),
+                    &marker_params,
+                    false,
+                )
+                .allow_font_scaling(false)
+                .text_right()
                 .absolute()
-                .left(px(x as f32))
-                .top(px((y - page_start) as f32))
-                .w(px(w as f32))
-                .h(px(h.max(1.0) as f32))
-                .object_fit(ResizeMode::Contain);
-            if !alt.is_empty() {
-                el = el.label(alt.clone());
+                .left(px(marker.x as f32))
+                .top(px((my - page_start) as f32))
+                .w(px(marker.width.max(1.0) as f32))
+                .number_of_lines(1u32)
+                .text_overflow(EllipsizeMode::Clip);
+                if hidden {
+                    marker_el = marker_el.opacity(0.0);
+                }
+                out.push(marker_el.into_element());
             }
-            if let Some(href) = href {
-                let url = href.to_string();
-                let press_url = url.clone();
-                let h1 = handlers.clone();
-                el = el
-                    .on_press(move || (h1.link)(chapter, press_url.clone()))
-                    .role(AccessibilityRole::Link);
-                out.push(link_context_menu(el, chapter, &url, handlers));
-                continue;
-            } else {
-                let src2 = src.clone();
-                let alt2 = alt.clone();
-                let h = handlers.clone();
-                el = el.on_press(move || (h.image)(src2.clone(), alt2.clone()));
+        }
+        let annotations = block_annotations(ranges);
+        if !annotations.is_empty() {
+            let mut actions: Vec<AccessibilityActionDef> = Vec::new();
+            let mut action_lookup: HashMap<String, (String, String)> = HashMap::new();
+            for (id, snippet, has_note) in &annotations {
+                let prefix = if annotations.len() > 1 {
+                    format!("{}：", annotation_label(snippet))
+                } else {
+                    String::new()
+                };
+                let entries = [
+                    ("copy", "复制"),
+                    ("note", if *has_note { "编辑笔记" } else { "添加笔记" }),
+                    ("delete", "删除"),
+                ];
+                for (action, label) in entries {
+                    let name = format!("annotation:{}:{}", id, action);
+                    action_lookup.insert(name.clone(), (id.clone(), action.to_string()));
+                    actions.push(AccessibilityActionDef {
+                        name: name.into(),
+                        label: Some(format!("{}{}", prefix, label).into()),
+                    });
+                }
             }
-            if im.get("hidden").and_then(Value::as_bool).unwrap_or(false) {
+            let handler = handlers.clone();
+            block_el = block_el
+                .accessibility_actions(actions)
+                .on_accessibility_action(move |name: &str| {
+                    if let Some((id, action)) = action_lookup.get(name) {
+                        (handler.annotation_action)(id.clone(), action.clone());
+                    }
+                });
+        }
+        if annotations.is_empty() {
+            let mut el = block_el
+                .absolute()
+                .left(px(block.x as f32))
+                .top(px((block.y - page_start) as f32));
+            if hidden {
                 el = el.opacity(0.0);
             }
             out.push(el.into_element());
-        }
-    }
-
-    if let Some(blocks) = raw.get("blocks").and_then(Value::as_array) {
-        for &index in &visible.blocks {
-            let Some(block) = blocks.get(index) else {
-                continue;
-            };
-            let x = num(block, "x", 0.0);
-            let y = num(block, "y", 0.0);
-            let si = block.get("style").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let style = styles.get(si).unwrap_or(&Value::Null);
-            let width = num(block, "width", 0.0).max(1.0);
-            let hidden = block.get("hidden").and_then(Value::as_bool).unwrap_or(false);
-            let nodes = block
-                .get("nodes")
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let plain = block.get("plain").and_then(Value::as_str).unwrap_or("");
-            let block_id = block.get("id").and_then(Value::as_str).unwrap_or("");
-            let ranges = highlights.ranges(block_id);
-            let range_color = if ranges.is_empty() {
-                None
-            } else {
-                Some(highlights.color)
-            };
-            let mut block_el = build_text_block(
-                style,
-                styles,
-                Some(nodes),
-                plain,
-                width,
-                handlers,
-                chapter,
-                palette,
-                ranges,
-                range_color,
-            );
-            if let Some(marker) = block.get("marker").filter(|marker| !marker.is_null()) {
-                let my = num(marker, "y", 0.0);
-                let mi = marker.get("style").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let marker_style = styles.get(mi).unwrap_or(&Value::Null);
-                let marker_params = inline_style(marker_style, palette);
-                if my + marker_params.line as f64 > page_start && my < page_end {
-                    let marker_text = marker.get("text").and_then(Value::as_str).unwrap_or("");
-                    let mut marker_el = apply_style(
-                        text(marker_text.to_string()),
-                        &marker_params,
-                        false,
-                    )
-                    .allow_font_scaling(false)
-                    .text_right()
-                    .absolute()
-                    .left(px(num(marker, "x", 0.0) as f32))
-                    .top(px((my - page_start) as f32))
-                    .w(px(num(marker, "width", 1.0).max(1.0) as f32))
-                    .number_of_lines(1u32)
-                    .text_overflow(EllipsizeMode::Clip);
-                    if hidden {
-                        marker_el = marker_el.opacity(0.0);
-                    }
-                    out.push(marker_el.into_element());
-                }
+        } else {
+            let mut holder = view()
+                .absolute()
+                .left(px(block.x as f32))
+                .top(px((block.y - page_start) as f32))
+                .w(px(width as f32));
+            if hidden {
+                holder = holder.opacity(0.0);
             }
-            let annotations = block_annotations(ranges);
-            if !annotations.is_empty() {
-                let mut actions: Vec<AccessibilityActionDef> = Vec::new();
-                let mut action_lookup: HashMap<String, (String, String)> = HashMap::new();
-                for (id, snippet, has_note) in &annotations {
-                    let prefix = if annotations.len() > 1 {
-                        format!("{}：", annotation_label(snippet))
-                    } else {
-                        String::new()
-                    };
-                    let entries = [
-                        ("copy", "复制"),
-                        ("note", if *has_note { "编辑笔记" } else { "添加笔记" }),
-                        ("delete", "删除"),
-                    ];
-                    for (action, label) in entries {
-                        let name = format!("annotation:{}:{}", id, action);
-                        action_lookup.insert(name.clone(), (id.clone(), action.to_string()));
-                        actions.push(AccessibilityActionDef {
-                            name: name.into(),
-                            label: Some(format!("{}{}", prefix, label).into()),
-                        });
-                    }
-                }
-                let handler = handlers.clone();
-                block_el = block_el
-                    .accessibility_actions(actions)
-                    .on_accessibility_action(move |name: &str| {
-                        if let Some((id, action)) = action_lookup.get(name) {
-                            (handler.annotation_action)(id.clone(), action.clone());
-                        }
-                    });
-            }
-            if annotations.is_empty() {
-                let mut el = block_el
-                    .absolute()
-                    .left(px(x as f32))
-                    .top(px((y - page_start) as f32));
-                if hidden {
-                    el = el.opacity(0.0);
-                }
-                out.push(el.into_element());
-            } else {
-                let mut holder = view()
-                    .absolute()
-                    .left(px(x as f32))
-                    .top(px((y - page_start) as f32))
-                    .w(px(width as f32));
-                if hidden {
-                    holder = holder.opacity(0.0);
-                }
-                holder = holder.child(annotation_menu(block_el, &annotations, handlers));
-                out.push(holder.into_element());
-            }
+            holder = holder.child(annotation_menu(block_el, &annotations, handlers));
+            out.push(holder.into_element());
         }
     }
     out
 }
 
-pub fn layout_page_ranges(raw: &Value) -> Vec<(f64, f64)> {
-    let mut out = Vec::new();
-    if let Some(pages) = raw.get("pages").and_then(Value::as_array) {
-        for page in pages {
-            out.push((num(page, "start", 0.0), num(page, "end", 0.0)));
-        }
-    }
-    out
+pub fn layout_page_ranges(layout: &LayoutOutput) -> Vec<(f64, f64)> {
+    layout.pages.iter().map(|page| (page.start, page.end)).collect()
 }
 
-pub fn anchor_y(raw: &Value, anchor: &str) -> Option<f64> {
-    for pair in raw.get("anchors").and_then(Value::as_array)? {
-        let tuple = pair.as_array()?;
-        if tuple.first()?.as_str()? == anchor {
-            return tuple.get(1)?.as_f64();
-        }
-    }
-    None
+pub fn anchor_y(layout: &LayoutOutput, anchor: &str) -> Option<f64> {
+    layout
+        .anchors
+        .iter()
+        .find(|(key, _)| key == anchor)
+        .map(|(_, y)| *y)
 }
 
-pub fn block_y(raw: &Value, block_id: &str, offset: usize) -> Option<f64> {
-    for block in raw.get("blocks").and_then(Value::as_array)? {
-        if block.get("id").and_then(Value::as_str) != Some(block_id) {
+pub fn block_y(layout: &LayoutOutput, block_id: &str, offset: usize) -> Option<f64> {
+    for block in &layout.blocks {
+        if block.id != block_id {
             continue;
         }
-        let y = num(block, "y", 0.0);
-        if let Some(lines) = block.get("lines").and_then(Value::as_array) {
-            for line in lines {
-                let tuple = line.as_array()?;
-                let start = tuple.get(2)?.as_u64()? as usize;
-                let end = tuple.get(3)?.as_u64()? as usize;
-                if offset >= start && offset < end {
-                    return Some(y + tuple.get(0)?.as_f64()?);
-                }
+        for line in &block.lines {
+            if offset >= line.start && offset < line.end {
+                return Some(block.y + line.y);
             }
         }
-        return Some(y);
+        return Some(block.y);
     }
     None
 }
-
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quire_layout::model::{BlockOut, InlineOut, LayoutOutput};
     use serde_json::json;
+
+    fn block(id: &str, plain: &str) -> BlockOut {
+        BlockOut {
+            id: id.to_string(),
+            tag: "p".to_string(),
+            style: 0,
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+            line_height: 0.0,
+            lines: Vec::new(),
+            plain: plain.to_string(),
+            nodes: Vec::new(),
+            marker: None,
+            hidden: false,
+            keep_with_next: false,
+            break_before: "auto".to_string(),
+            break_after: "auto".to_string(),
+            break_inside: "auto".to_string(),
+            orphans: 1,
+            widows: 1,
+        }
+    }
+
+    fn text_block(id: &str, plain: &str, nodes: Vec<InlineOut>) -> BlockOut {
+        let mut value = block(id, plain);
+        value.nodes = nodes;
+        value
+    }
+
+    fn layout_with_blocks(blocks: Vec<BlockOut>) -> LayoutOutput {
+        LayoutOutput {
+            blocks,
+            ..LayoutOutput::default()
+        }
+    }
 
     fn range_pairs(highlights: &ChapterHighlights, block_id: &str) -> Vec<(usize, usize)> {
         highlights
@@ -1699,10 +1655,15 @@ mod tests {
 
     #[test]
     fn primitive_index_returns_only_visible_blocks() {
-        let blocks: Vec<Value> = (0..120)
-            .map(|index| json!({"y": index as f64 * 31.0, "height": 31.0}))
+        let blocks: Vec<BlockOut> = (0..120)
+            .map(|index| {
+                let mut value = block(&format!("b{index}"), "");
+                value.y = index as f64 * 31.0;
+                value.height = 31.0;
+                value
+            })
             .collect();
-        let raw = json!({"blocks": blocks});
+        let raw = layout_with_blocks(blocks);
         let index = RenderIndex::build(&raw, &[(0.0, 900.0), (900.0, 1800.0)]);
         let first = index.range(0.0, 1344.0);
         assert!(first.blocks.contains(&0));
@@ -1715,12 +1676,7 @@ mod tests {
 
     #[test]
     fn anchored_highlights_target_block_and_offset() {
-        let raw = json!({
-            "blocks": [
-                {"id": "b1", "plain": "重复 重复"},
-                {"id": "b2", "plain": "重复结束"}
-            ]
-        });
+        let raw = layout_with_blocks(vec![block("b1", "重复 重复"), block("b2", "重复结束")]);
         let annotations = json!([
             {"kind": "highlight", "chapter": 0, "text": "重复", "blockId": "b1", "blockOffset": 3},
             {"kind": "highlight", "chapter": 0, "text": "重复", "blockId": "b2", "blockOffset": 0}
@@ -1733,11 +1689,7 @@ mod tests {
 
     #[test]
     fn highlight_anchors_fall_back_when_invalid_or_missing() {
-        let raw = json!({
-            "blocks": [
-                {"id": "b1", "plain": "a x a"}
-            ]
-        });
+        let raw = layout_with_blocks(vec![block("b1", "a x a")]);
         let annotations = json!([
             {"kind": "highlight", "chapter": 0, "text": "x", "blockId": "b1", "blockOffset": 4},
             {"kind": "highlight", "chapter": 0, "text": "a", "blockId": "gone", "blockOffset": 1}
@@ -1749,29 +1701,23 @@ mod tests {
 
     #[test]
     fn locate_selection_uses_visible_text_offset_and_images() {
-        let raw = json!({
-            "blocks": [
-                {
-                    "id": "b1",
-                    "plain": "海风起 海风落",
-                    "nodes": [{"type": "text", "text": "海风起 海风落"}]
-                },
-                {
-                    "id": "b2",
-                    "plain": "再遇海风",
-                    "nodes": [{"type": "text", "text": "再遇海风"}]
-                },
-                {
-                    "id": "b3",
-                    "plain": "图\u{fffc}海风",
-                    "nodes": [
-                        {"type": "text", "text": "图"},
-                        {"type": "image", "src": "x", "alt": ""},
-                        {"type": "text", "text": "海风"}
-                    ]
-                }
-            ]
-        });
+        let raw = layout_with_blocks(vec![
+            text_block("b1", "海风起 海风落", vec![InlineOut::Text {
+                text: "海风起 海风落".to_string(),
+                style: 0,
+                highlight: None,
+            }]),
+            text_block("b2", "再遇海风", vec![InlineOut::Text {
+                text: "再遇海风".to_string(),
+                style: 0,
+                highlight: None,
+            }]),
+            text_block("b3", "图\u{fffc}海风", vec![
+                InlineOut::Text { text: "图".to_string(), style: 0, highlight: None },
+                InlineOut::Image { src: "x".to_string(), alt: String::new(), width: 1.0, height: 1.0, style: 0 },
+                InlineOut::Text { text: "海风".to_string(), style: 0, highlight: None },
+            ]),
+        ]);
         let blocks = vec![0usize, 1, 2];
         let anchor = |block: &str, offset: usize, end_block: &str, end: usize| SelectionAnchor {
             block_id: block.into(),
@@ -1800,13 +1746,11 @@ mod tests {
 
     #[test]
     fn locate_selection_spans_multiple_blocks() {
-        let raw = json!({
-            "blocks": [
-                {"id": "b1", "plain": "海风起", "nodes": [{"type": "text", "text": "海风起"}]},
-                {"id": "b2", "plain": "中间句", "nodes": [{"type": "text", "text": "中间句"}]},
-                {"id": "b3", "plain": "海风落", "nodes": [{"type": "text", "text": "海风落"}]}
-            ]
-        });
+        let raw = layout_with_blocks(vec![
+            text_block("b1", "海风起", vec![InlineOut::Text { text: "海风起".to_string(), style: 0, highlight: None }]),
+            text_block("b2", "中间句", vec![InlineOut::Text { text: "中间句".to_string(), style: 0, highlight: None }]),
+            text_block("b3", "海风落", vec![InlineOut::Text { text: "海风落".to_string(), style: 0, highlight: None }]),
+        ]);
         let blocks = vec![0usize, 1, 2];
         let expected = SelectionAnchor {
             block_id: "b1".into(),
@@ -1829,14 +1773,15 @@ mod tests {
 
     #[test]
     fn locate_selection_spans_blocks_with_layout_breaks() {
-        let raw = json!({
-            "blocks": [
-                {"id": "b1", "plain": "风起", "y": 0.0, "height": 30.0, "x": 0.0, "width": 80.0},
-                {"id": "b2", "plain": "中间句", "y": 50.0, "height": 30.0, "x": 0.0, "width": 80.0},
-                {"id": "b3", "plain": "海风", "y": 80.0, "height": 30.0, "x": 0.0, "width": 80.0},
-                {"id": "b4", "plain": "同排", "y": 0.0, "height": 30.0, "x": 100.0, "width": 80.0}
-            ]
-        });
+        let mut b1 = text_block("b1", "风起", vec![InlineOut::Text { text: "风起".to_string(), style: 0, highlight: None }]);
+        b1.y = 0.0; b1.height = 30.0; b1.width = 80.0;
+        let mut b2 = text_block("b2", "中间句", vec![InlineOut::Text { text: "中间句".to_string(), style: 0, highlight: None }]);
+        b2.y = 50.0; b2.height = 30.0; b2.width = 80.0;
+        let mut b3 = text_block("b3", "海风", vec![InlineOut::Text { text: "海风".to_string(), style: 0, highlight: None }]);
+        b3.y = 80.0; b3.height = 30.0; b3.width = 80.0;
+        let mut b4 = text_block("b4", "同排", vec![InlineOut::Text { text: "同排".to_string(), style: 0, highlight: None }]);
+        b4.y = 0.0; b4.height = 30.0; b4.width = 80.0;
+        let raw = layout_with_blocks(vec![b1, b2, b3, b4]);
         let expected = SelectionAnchor {
             block_id: "b1".into(),
             block_offset: 1,
@@ -1861,13 +1806,7 @@ mod tests {
 
     #[test]
     fn highlights_render_across_block_boundaries() {
-        let raw = json!({
-            "blocks": [
-                {"id": "b1", "plain": "海风起"},
-                {"id": "b2", "plain": "中间句"},
-                {"id": "b3", "plain": "海风落"}
-            ]
-        });
+        let raw = layout_with_blocks(vec![block("b1", "海风起"), block("b2", "中间句"), block("b3", "海风落")]);
         let annotations = json!([
             {
                 "id": "h1",
@@ -1887,5 +1826,4 @@ mod tests {
         assert_eq!(range_pairs(&highlights, "b3"), vec![(0, 2)]);
         assert_eq!(highlights.ranges("b1")[0].id, "h1");
     }
-
 }

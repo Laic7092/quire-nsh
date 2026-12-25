@@ -5,12 +5,27 @@ pub mod api {
         richflow::measure_requests(html, options_json)
     }
 
+    pub fn measure_html_typed(
+        html: &str,
+        options_json: &str,
+    ) -> Option<super::model::MeasureOutput> {
+        richflow::measure_requests_typed(html, options_json)
+    }
+
     pub fn layout_html_measured(
         html: &str,
         options_json: &str,
         measurements_json: &str,
     ) -> String {
         richflow::layout_html_measured(html, options_json, measurements_json)
+    }
+
+    pub fn layout_measured_typed(
+        html: &str,
+        options_json: &str,
+        measurements: std::collections::HashMap<String, super::model::MeasuredBlock>,
+    ) -> Option<super::model::LayoutOutput> {
+        richflow::layout_measured_typed(html, options_json, measurements)
     }
 
     pub fn image_sources(html: &str) -> String {
@@ -20,6 +35,15 @@ pub mod api {
     pub fn extract_search_text(html: &str, format: &str, title: &str) -> String {
         richflow::extract_search_text(html, format, title)
     }
+}
+
+pub mod model {
+    pub use super::measure::{MeasuredBlock, MeasuredLine};
+    pub use super::richflow::style::{Len, Style};
+    pub use super::richflow::types::{
+        BlockOut, BoxOut, FragmentOut, ImageOut, InlineOut, LayoutOutput, LineOut, MarkerOut,
+        MeasureOutput, PageOut, RequestOut,
+    };
 }
 
 mod split {

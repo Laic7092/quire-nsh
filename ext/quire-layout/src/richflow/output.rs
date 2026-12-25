@@ -1,7 +1,5 @@
-use super::json::{inline_json, push_i64, push_json_string, push_num};
-use super::layout::Builder;
-use super::style::Settings;
-use super::types::{BlockOut, FragmentOut, PageOut, Unit};
+use super::json::{inline_json, push_i64, push_json_string, push_num, style_json};
+use super::types::{BlockOut, FragmentOut, LayoutOutput, MeasureOutput, PageOut, Unit};
 use crate::split::Arena;
 
 pub(super) fn paginate_units(units: &[Unit], blocks: &[BlockOut], page_height: f64) -> Vec<PageOut> {
@@ -174,27 +172,21 @@ pub(super) fn paginate_units(units: &[Unit], blocks: &[BlockOut], page_height: f
     pages
 }
 
-pub(super) fn serialize_output(
-    settings: &Settings,
-    builder: &Builder,
-    width: f64,
-    height: f64,
-    pages: &[PageOut],
-) -> String {
+pub(super) fn serialize_output(layout: &LayoutOutput) -> String {
     let mut out = String::new();
     out.push_str("{\"rich\":true,\"ok\":true,\"width\":");
-    push_num(&mut out, width);
+    push_num(&mut out, layout.width);
     out.push_str(",\"height\":");
-    push_num(&mut out, height);
+    push_num(&mut out, layout.height);
     out.push_str(",\"styles\":[");
-    for (index, style) in builder.styles.iter().enumerate() {
+    for (index, style) in layout.styles.iter().enumerate() {
         if index > 0 {
             out.push(',');
         }
-        out.push_str(style);
+        out.push_str(style_json(style));
     }
     out.push_str("],\"blocks\":[");
-    for (index, block) in builder.blocks.iter().enumerate() {
+    for (index, block) in layout.blocks.iter().enumerate() {
         if index > 0 {
             out.push(',');
         }
@@ -274,7 +266,7 @@ pub(super) fn serialize_output(
         out.push('}');
     }
     out.push_str("],\"boxes\":[");
-    for (index, box_out) in builder.boxes.iter().enumerate() {
+    for (index, box_out) in layout.boxes.iter().enumerate() {
         if index > 0 {
             out.push(',');
         }
@@ -293,7 +285,7 @@ pub(super) fn serialize_output(
         out.push('}');
     }
     out.push_str("],\"images\":[");
-    for (index, image) in builder.images.iter().enumerate() {
+    for (index, image) in layout.images.iter().enumerate() {
         if index > 0 {
             out.push(',');
         }
@@ -323,7 +315,7 @@ pub(super) fn serialize_output(
         out.push('}');
     }
     out.push_str("],\"anchors\":[");
-    for (index, (key, y)) in builder.anchors.iter().enumerate() {
+    for (index, (key, y)) in layout.anchors.iter().enumerate() {
         if index > 0 {
             out.push(',');
         }
@@ -334,9 +326,9 @@ pub(super) fn serialize_output(
         out.push(']');
     }
     out.push(']');
-    if settings.paginate {
+    if layout.paginate {
         out.push_str(",\"pages\":[");
-        for (page_index, page) in pages.iter().enumerate() {
+        for (page_index, page) in layout.pages.iter().enumerate() {
             if page_index > 0 {
                 out.push(',');
             }
@@ -392,21 +384,21 @@ pub(super) fn find_body(arena: &Arena) -> Option<usize> {
     find(arena, 0)
 }
 
-pub(super) fn serialize_requests(settings: &Settings, builder: &Builder, width: f64, height: f64) -> String {
+pub(super) fn serialize_requests(output: &MeasureOutput) -> String {
     let mut out = String::new();
     out.push_str("{\"ok\":true,\"rich\":true,\"width\":");
-    push_num(&mut out, width);
+    push_num(&mut out, output.width);
     out.push_str(",\"height\":");
-    push_num(&mut out, height);
+    push_num(&mut out, output.height);
     out.push_str(",\"styles\":[");
-    for (index, style) in builder.styles.iter().enumerate() {
+    for (index, style) in output.styles.iter().enumerate() {
         if index > 0 {
             out.push(',');
         }
-        out.push_str(style);
+        out.push_str(style_json(style));
     }
     out.push_str("],\"requests\":[");
-    for (index, request) in builder.requests.iter().enumerate() {
+    for (index, request) in output.requests.iter().enumerate() {
         if index > 0 {
             out.push(',');
         }
@@ -428,6 +420,5 @@ pub(super) fn serialize_requests(settings: &Settings, builder: &Builder, width: 
         out.push_str("]}");
     }
     out.push_str("]}");
-    let _ = settings;
     out
 }

@@ -6,7 +6,8 @@ use nsh_core::prelude::*;
 use serde_json::{json, Value};
 
 use crate::measure::MeasureCoordinator;
-use crate::render::{layout_page_ranges, num, RenderIndex};
+use crate::render::{num, RenderIndex};
+use quire_layout::model::LayoutOutput;
 
 fn escape_html(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -190,7 +191,7 @@ pub(super) struct ChapterText {
 #[derive(Clone)]
 pub(super) struct LoadedChapter {
     pub raw: Rc<ChapterText>,
-    pub layout: Rc<Value>,
+    pub layout: Rc<LayoutOutput>,
     pub index: Rc<RenderIndex>,
     pub pages: Vec<(f64, f64, f64)>,
     pub height: f64,
@@ -374,21 +375,23 @@ pub(super) fn ensure_chapter_loaded(
             store.borrow_mut().pending.remove(&chapter);
             measure.abandon(&[pending.job_id]);
         } else if let Some(measurements) = measure.take_ready(pending.job_id) {
-            let raw_layout = quire_layout::api::layout_html_measured(
+            let raw_layout = quire_layout::api::layout_measured_typed(
                 &pending.html,
                 &pending.options,
-                &measurements,
+                measurements,
             );
             store.borrow_mut().pending.remove(&chapter);
-            install_layout(
-                store,
-                image_rev,
-                chapter,
-                raw,
-                &pending.html,
-                raw_layout,
-                Some(pending.sources),
-            );
+            if let Some(raw_layout) = raw_layout {
+                install_layout(
+                    store,
+                    image_rev,
+                    chapter,
+                    raw,
+                    &pending.html,
+                    raw_layout,
+                    Some(pending.sources),
+                );
+            }
             return EnsureOutcome::Ready;
         } else {
             return EnsureOutcome::Waiting;
@@ -399,15 +402,8 @@ pub(super) fn ensure_chapter_loaded(
         let s = store.borrow();
         layout_options(settings, width, height, &sheets, &s.image_sizes, paginate)
     };
-    let request_raw = quire_layout::api::measure_html(&html, &options);
-    let request: Value = serde_json::from_str(&request_raw).unwrap_or(Value::Null);
-    if request.get("ok").and_then(Value::as_bool) == Some(true) {
-        let has_requests = request
-            .get("requests")
-            .and_then(Value::as_array)
-            .map(|items| !items.is_empty())
-            .unwrap_or(false);
-        if has_requests {
+    if let Some(request) = quire_layout::api::measure_html_typed(&html, &options) {
+        if !request.requests.is_empty() {
             let job_id = measure.enqueue(request);
             let sources_raw = quire_layout::api::image_sources(&html);
             let sources: Vec<String> = serde_json::from_str(&sources_raw).unwrap_or_default();
@@ -424,8 +420,11 @@ pub(super) fn ensure_chapter_loaded(
             return EnsureOutcome::Waiting;
         }
     }
-    let raw_layout = quire_layout::api::layout_html_measured(&html, &options, "{}");
-    install_layout(store, image_rev, chapter, raw, &html, raw_layout, None);
+    if let Some(raw_layout) =
+        quire_layout::api::layout_measured_typed(&html, &options, std::collections::HashMap::new())
+    {
+        install_layout(store, image_rev, chapter, raw, &html, raw_layout, None);
+    }
     EnsureOutcome::Ready
 }
 
@@ -435,28 +434,21 @@ fn install_layout(
     chapter: u32,
     raw: Rc<ChapterText>,
     html: &str,
-    raw_layout: String,
+    layout: LayoutOutput,
     sources: Option<Vec<String>>,
 ) {
-    let parsed: Value = serde_json::from_str(&raw_layout).unwrap_or(Value::Null);
-    if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
-        return;
-    }
-    let pages_list = parsed.get("pages").and_then(Value::as_array);
-    let ranges = layout_page_ranges(&parsed);
-    let pages = ranges
+    let ranges = layout
+        .pages
         .iter()
-        .enumerate()
-        .map(|(i, (start, end))| {
-            let page_h = pages_list
-                .and_then(|list| list.get(i))
-                .map(|page| num(page, "height", end - start))
-                .unwrap_or(end - start);
-            (*start, end.max(start + 1.0), page_h)
-        })
+        .map(|page| (page.start, page.end))
         .collect::<Vec<_>>();
-    let height = num(&parsed, "height", 1.0).max(1.0);
-    let index = Rc::new(RenderIndex::build(&parsed, &ranges));
+    let pages = layout
+        .pages
+        .iter()
+        .map(|page| (page.start, page.end.max(page.start + 1.0), page.height))
+        .collect::<Vec<_>>();
+    let height = layout.height.max(1.0);
+    let index = Rc::new(RenderIndex::build(&layout, &ranges));
     let sources = sources.unwrap_or_else(|| {
         let sources_raw = quire_layout::api::image_sources(html);
         serde_json::from_str(&sources_raw).unwrap_or_default()
@@ -495,7 +487,7 @@ fn install_layout(
         chapter,
         LoadedChapter {
             raw,
-            layout: Rc::new(parsed),
+            layout: Rc::new(layout),
             index,
             pages,
             height,

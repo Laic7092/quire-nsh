@@ -8,9 +8,10 @@ use crate::host::{
 };
 use crate::measure::MeasureCoordinator;
 use crate::render::{
-    anchor_y, block_y, num, render_page_content, selection_payload, Palette, RenderIndex,
+    anchor_y, block_y, render_page_content, selection_payload, Palette, RenderIndex,
 };
 use nsh_core::prelude::*;
+use quire_layout::model::LayoutOutput;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -58,7 +59,7 @@ pub enum ScrollViewEvent {
 #[derive(Clone, PartialEq)]
 struct ScrollRow {
     chapter: u32,
-    layout: Rc<Value>,
+    layout: Rc<LayoutOutput>,
     index: Rc<RenderIndex>,
     height: f64,
     offset: f64,
@@ -821,7 +822,7 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                         for row in list {
                             let layout_height = (row.height - ROW_PADDING_TOP - ROW_PADDING_BOTTOM)
                                 .max(1.0);
-                            let layout_width = num(&row.layout, "width", 1.0).max(1.0);
+                            let layout_width = row.layout.width.max(1.0);
                             let row_palette = palette.clone();
                             let row_annotations = annotations.clone();
                             let state = state.clone();

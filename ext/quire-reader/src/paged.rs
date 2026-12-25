@@ -12,6 +12,7 @@ use crate::render::{
 };
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
+use quire_layout::model::LayoutOutput;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -58,7 +59,7 @@ struct PageEntry {
     chapter: u32,
     page_index: usize,
     page_count: usize,
-    layout: Rc<Value>,
+    layout: Rc<LayoutOutput>,
     index: Rc<RenderIndex>,
     start: f64,
     end: f64,

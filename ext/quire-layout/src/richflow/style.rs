@@ -5,112 +5,112 @@ use serde_json::Value;
 
 use crate::split::ArenaNode;
 
-#[derive(Clone, Copy, Default)]
-pub(super) struct Len {
-    pub(super) px: f64,
-    pub(super) pct: f64,
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Len {
+    pub px: f64,
+    pub pct: f64,
 }
 
 impl Len {
-    pub(super) fn px(value: f64) -> Self {
+    pub fn px(value: f64) -> Self {
         Len { px: value, pct: 0.0 }
     }
-    pub(super) fn resolve(self, base: f64) -> f64 {
+    pub fn resolve(self, base: f64) -> f64 {
         self.px + self.pct * base
     }
 }
 
-#[derive(Clone)]
-pub(super) struct Style {
-    pub(super) display: String,
-    pub(super) visibility: String,
-    pub(super) position: String,
-    pub(super) float: String,
-    pub(super) color: String,
-    pub(super) background_color: Option<String>,
-    pub(super) opacity: f64,
-    pub(super) font_size: f64,
-    pub(super) line_height: f64,
-    pub(super) font_weight: u32,
-    pub(super) font_style: String,
-    pub(super) font_family: String,
-    pub(super) font_variant: String,
-    pub(super) font_feature_settings: String,
-    pub(super) letter_spacing: f64,
-    pub(super) text_align: String,
-    pub(super) text_indent: Len,
-    pub(super) text_transform: String,
-    pub(super) white_space: String,
-    pub(super) text_decoration_line: String,
-    pub(super) text_decoration_color: Option<String>,
-    pub(super) text_decoration_style: String,
-    pub(super) text_decoration_thickness: String,
-    pub(super) text_underline_offset: String,
-    pub(super) text_shadow: Option<String>,
-    pub(super) vertical_align: String,
-    pub(super) margin_top: Len,
-    pub(super) margin_right: Len,
-    pub(super) margin_bottom: Len,
-    pub(super) margin_left: Len,
-    pub(super) margin_top_auto: bool,
-    pub(super) margin_right_auto: bool,
-    pub(super) margin_bottom_auto: bool,
-    pub(super) margin_left_auto: bool,
-    pub(super) padding_top: Len,
-    pub(super) padding_right: Len,
-    pub(super) padding_bottom: Len,
-    pub(super) padding_left: Len,
-    pub(super) border_top_width: f64,
-    pub(super) border_right_width: f64,
-    pub(super) border_bottom_width: f64,
-    pub(super) border_left_width: f64,
-    pub(super) border_top_style: String,
-    pub(super) border_right_style: String,
-    pub(super) border_bottom_style: String,
-    pub(super) border_left_style: String,
-    pub(super) border_top_color: Option<String>,
-    pub(super) border_right_color: Option<String>,
-    pub(super) border_bottom_color: Option<String>,
-    pub(super) border_left_color: Option<String>,
-    pub(super) border_radius: f64,
-    pub(super) width: Option<Len>,
-    pub(super) height: Option<Len>,
-    pub(super) min_width: Option<Len>,
-    pub(super) max_width: Option<Len>,
-    pub(super) min_height: Option<Len>,
-    pub(super) max_height: Option<Len>,
-    pub(super) box_sizing: String,
-    pub(super) list_style_type: String,
-    pub(super) break_before: String,
-    pub(super) break_after: String,
-    pub(super) break_inside: String,
-    pub(super) orphans: u32,
-    pub(super) widows: u32,
-    pub(super) overflow: String,
-    pub(super) content: Option<String>,
-    pub(super) json_cache: OnceLock<String>,
+#[derive(Clone, PartialEq)]
+pub struct Style {
+    pub display: String,
+    pub visibility: String,
+    pub position: String,
+    pub float: String,
+    pub color: String,
+    pub background_color: Option<String>,
+    pub opacity: f64,
+    pub font_size: f64,
+    pub line_height: f64,
+    pub font_weight: u32,
+    pub font_style: String,
+    pub font_family: String,
+    pub font_variant: String,
+    pub font_feature_settings: String,
+    pub letter_spacing: f64,
+    pub text_align: String,
+    pub text_indent: Len,
+    pub text_transform: String,
+    pub white_space: String,
+    pub text_decoration_line: String,
+    pub text_decoration_color: Option<String>,
+    pub text_decoration_style: String,
+    pub text_decoration_thickness: String,
+    pub text_underline_offset: String,
+    pub text_shadow: Option<String>,
+    pub vertical_align: String,
+    pub margin_top: Len,
+    pub margin_right: Len,
+    pub margin_bottom: Len,
+    pub margin_left: Len,
+    pub margin_top_auto: bool,
+    pub margin_right_auto: bool,
+    pub margin_bottom_auto: bool,
+    pub margin_left_auto: bool,
+    pub padding_top: Len,
+    pub padding_right: Len,
+    pub padding_bottom: Len,
+    pub padding_left: Len,
+    pub border_top_width: f64,
+    pub border_right_width: f64,
+    pub border_bottom_width: f64,
+    pub border_left_width: f64,
+    pub border_top_style: String,
+    pub border_right_style: String,
+    pub border_bottom_style: String,
+    pub border_left_style: String,
+    pub border_top_color: Option<String>,
+    pub border_right_color: Option<String>,
+    pub border_bottom_color: Option<String>,
+    pub border_left_color: Option<String>,
+    pub border_radius: f64,
+    pub width: Option<Len>,
+    pub height: Option<Len>,
+    pub min_width: Option<Len>,
+    pub max_width: Option<Len>,
+    pub min_height: Option<Len>,
+    pub max_height: Option<Len>,
+    pub box_sizing: String,
+    pub list_style_type: String,
+    pub break_before: String,
+    pub break_after: String,
+    pub break_inside: String,
+    pub orphans: u32,
+    pub widows: u32,
+    pub overflow: String,
+    pub content: Option<String>,
+    pub json_cache: OnceLock<String>,
 }
 
 #[derive(Clone)]
-pub(super) struct Settings {
-    pub(super) width: f64,
-    pub(super) height: f64,
-    pub(super) paginate: bool,
-    pub(super) font_size: f64,
-    pub(super) line_height: f64,
-    pub(super) paragraph_spacing: f64,
-    pub(super) font_family: String,
-    pub(super) image_sizes: HashMap<String, (f64, f64)>,
+pub struct Settings {
+    pub width: f64,
+    pub height: f64,
+    pub paginate: bool,
+    pub font_size: f64,
+    pub line_height: f64,
+    pub paragraph_spacing: f64,
+    pub font_family: String,
+    pub image_sizes: HashMap<String, (f64, f64)>,
 }
 
-pub(super) fn get_attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+pub fn get_attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
     attrs
         .iter()
         .find(|(key, _)| key == name)
         .map(|(_, value)| value.as_str())
 }
 
-pub(super) fn parse_settings(options: &Value) -> Option<Settings> {
+pub fn parse_settings(options: &Value) -> Option<Settings> {
     let num = |name: &str| options.get(name).and_then(Value::as_f64);
     let width = num("width")?;
     let height = num("height")?;
@@ -148,7 +148,7 @@ pub(super) fn parse_settings(options: &Value) -> Option<Settings> {
     })
 }
 
-pub(super) fn base_style(settings: &Settings) -> Style {
+pub fn base_style(settings: &Settings) -> Style {
     Style {
         display: "block".to_string(),
         visibility: "visible".to_string(),
@@ -220,7 +220,7 @@ pub(super) fn base_style(settings: &Settings) -> Style {
     }
 }
 
-pub(super) fn inherit_style(parent: &Style, _settings: &Settings) -> Style {
+pub fn inherit_style(parent: &Style, _settings: &Settings) -> Style {
     Style {
         display: "inline".to_string(),
         visibility: parent.visibility.clone(),
@@ -291,7 +291,7 @@ pub(super) fn inherit_style(parent: &Style, _settings: &Settings) -> Style {
         json_cache: OnceLock::new(),
     }
 }
-pub(super) fn is_block_tag(tag: &str) -> bool {
+pub fn is_block_tag(tag: &str) -> bool {
     matches!(
         tag,
         "html" | "body" | "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
@@ -302,7 +302,7 @@ pub(super) fn is_block_tag(tag: &str) -> bool {
     )
 }
 
-pub(super) fn ua_defaults(node: &ArenaNode, parent: &Style, settings: &Settings) -> Style {
+pub fn ua_defaults(node: &ArenaNode, parent: &Style, settings: &Settings) -> Style {
     let mut style = inherit_style(parent, settings);
     let tag = node.tag.as_str();
     let display = match tag {

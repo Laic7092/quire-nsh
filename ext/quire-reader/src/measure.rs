@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use nsh_core::prelude::*;
-use serde_json::{json, Value};
+use quire_layout::model::{MeasuredBlock, MeasuredLine, MeasureOutput, RequestOut, Style};
 
 use crate::render::{build_text_block, PageHandlers, Palette};
 
@@ -13,23 +13,23 @@ const BATCH_SIZE: usize = 24;
 pub struct MeasureItem {
     pub job_id: u64,
     pub id: String,
-    pub request: Value,
+    pub request: RequestOut,
     pub rich: bool,
 }
 
 #[derive(Default)]
 struct Report {
-    lines: Option<Vec<Value>>,
+    lines: Option<Vec<MeasuredLine>>,
     height: Option<f64>,
 }
 
 struct Job {
     id: u64,
     rich: bool,
-    styles: Rc<Vec<Value>>,
-    requests: Vec<Value>,
+    styles: Rc<Vec<Style>>,
+    requests: Vec<RequestOut>,
     next: usize,
-    results: HashMap<String, Value>,
+    results: HashMap<String, MeasuredBlock>,
 }
 
 struct Active {
@@ -46,18 +46,12 @@ struct Queue {
     next_seq: u64,
     jobs: VecDeque<Job>,
     active: Option<Active>,
-    completed: HashMap<u64, String>,
+    completed: HashMap<u64, HashMap<String, MeasuredBlock>>,
 }
 
 impl Queue {
     fn complete_job(&mut self, job: Job) {
-        let mut map = serde_json::Map::new();
-        for (id, value) in job.results {
-            map.insert(id, value);
-        }
-        let output = serde_json::to_string(&Value::Object(map))
-            .unwrap_or_else(|_| "{}".to_string());
-        self.completed.insert(job.id, output);
+        self.completed.insert(job.id, job.results);
     }
 
     fn start_next(&mut self) -> bool {
@@ -90,11 +84,7 @@ impl Queue {
             let items: Vec<MeasureItem> = job.requests[start..end]
                 .iter_mut()
                 .map(|slot| {
-                    let id = slot
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
+                    let id = slot.id.clone();
                     MeasureItem {
                         job_id,
                         id,
@@ -141,8 +131,7 @@ impl Queue {
         if let Some(job) = self.jobs.iter_mut().find(|job| job.id == active.job_id) {
             for (id, report) in active.reports {
                 if let (Some(lines), Some(height)) = (report.lines, report.height) {
-                    job.results
-                        .insert(id, json!({"height": height, "lines": lines}));
+                    job.results.insert(id, MeasuredBlock { height, lines });
                 }
             }
             if job.next >= job.requests.len() {
@@ -167,8 +156,7 @@ impl Queue {
         if let Some(job) = self.jobs.iter_mut().find(|job| job.id == active.job_id) {
             for (id, report) in active.reports {
                 if let (Some(lines), Some(height)) = (report.lines, report.height) {
-                    job.results
-                        .insert(id, json!({"height": height, "lines": lines}));
+                    job.results.insert(id, MeasuredBlock { height, lines });
                 }
             }
             if job.next >= job.requests.len() {
@@ -201,25 +189,15 @@ impl MeasureCoordinator {
         }
     }
 
-    pub fn enqueue(&self, request: Value) -> u64 {
-        let mut map = match request {
-            Value::Object(map) => map,
-            _ => serde_json::Map::new(),
-        };
-        let rich = map.get("rich").and_then(Value::as_bool).unwrap_or(false);
-        let styles = match map.remove("styles") {
-            Some(Value::Array(items)) => items,
-            _ => Vec::new(),
-        };
-        let requests = match map.remove("requests") {
-            Some(Value::Array(items)) => items,
-            _ => Vec::new(),
-        };
+    pub fn enqueue(&self, output: MeasureOutput) -> u64 {
+        let rich = output.rich;
+        let styles = output.styles;
+        let requests = output.requests;
         let mut queue = self.queue.borrow_mut();
         let id = queue.next_id;
         queue.next_id += 1;
         if requests.is_empty() {
-            queue.completed.insert(id, "{}".to_string());
+            queue.completed.insert(id, HashMap::new());
         } else {
             queue.jobs.push_back(Job {
                 id,
@@ -233,7 +211,7 @@ impl MeasureCoordinator {
         id
     }
 
-    pub fn take_ready(&self, job_id: u64) -> Option<String> {
+    pub fn take_ready(&self, job_id: u64) -> Option<HashMap<String, MeasuredBlock>> {
         self.queue.borrow_mut().completed.remove(&job_id)
     }
 
@@ -320,7 +298,7 @@ impl MeasureCoordinator {
         }
     }
 
-    fn snapshot_batch(&self) -> Option<(Rc<Vec<Value>>, Rc<Vec<MeasureItem>>)> {
+    fn snapshot_batch(&self) -> Option<(Rc<Vec<Style>>, Rc<Vec<MeasureItem>>)> {
         let queue = self.queue.borrow();
         let active = queue.active.as_ref()?;
         let job = queue.jobs.iter().find(|job| job.id == active.job_id)?;
@@ -331,7 +309,7 @@ impl MeasureCoordinator {
         &self,
         job_id: u64,
         id: &str,
-        lines: Option<Vec<Value>>,
+        lines: Option<Vec<MeasuredLine>>,
         height: Option<f64>,
     ) {
         let (finished, started) = {
@@ -369,7 +347,7 @@ impl MeasureCoordinator {
         }
     }
 
-    fn report_lines(&self, job_id: u64, id: &str, lines: Vec<Value>) {
+    fn report_lines(&self, job_id: u64, id: &str, lines: Vec<MeasuredLine>) {
         self.report(job_id, id, Some(lines), None);
     }
 
@@ -393,37 +371,20 @@ impl MeasureCoordinator {
             };
             let handlers = PageHandlers::noop();
             for item in items.iter() {
-                let style_idx = item
-                    .request
-                    .get("style")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as usize;
-                let Some(style) = styles.get(style_idx) else {
+                let Some(style) = styles.get(item.request.style) else {
                     continue;
                 };
-                let width = item
-                    .request
-                    .get("width")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(1.0)
-                    .max(1.0);
-                let plain = item
-                    .request
-                    .get("plain")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let width = item.request.width.max(1.0);
+                let plain = item.request.plain.as_str();
                 let nodes = if item.rich {
-                    item.request
-                        .get("nodes")
-                        .and_then(Value::as_array)
-                        .map(Vec::as_slice)
+                    Some(item.request.nodes.as_slice())
                 } else {
                     None
                 };
                 let palette = Palette::light();
                 let mut el = build_text_block(
                     style,
-                    &styles,
+                    styles.as_slice(),
                     nodes,
                     plain,
                     width,
@@ -444,14 +405,12 @@ impl MeasureCoordinator {
                         let lines = geometry
                             .lines()
                             .into_iter()
-                            .map(|line| {
-                                json!([
-                                    line.y.0 as f64,
-                                    line.height.0 as f64,
-                                    line.start,
-                                    line.end,
-                                    line.text
-                                ])
+                            .map(|line| MeasuredLine {
+                                y: line.y.0 as f64,
+                                height: line.height.0 as f64,
+                                start: line.start as usize,
+                                end: line.end as usize,
+                                text: line.text,
                             })
                             .collect::<Vec<_>>();
                         lines_coord.report_lines(job_id, &lines_id, lines);

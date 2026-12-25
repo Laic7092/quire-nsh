@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-pub(super) struct MeasuredLine {
+pub struct MeasuredLine {
     pub y: f64,
     pub height: f64,
     pub start: usize,
@@ -10,12 +10,12 @@ pub(super) struct MeasuredLine {
     pub text: String,
 }
 
-pub(super) struct MeasuredBlock {
+pub struct MeasuredBlock {
     pub height: f64,
     pub lines: Vec<MeasuredLine>,
 }
 
-pub(super) fn parse_measurements(json: &str) -> HashMap<String, MeasuredBlock> {
+pub fn parse_measurements(json: &str) -> HashMap<String, MeasuredBlock> {
     let mut out = HashMap::new();
     let Ok(value) = serde_json::from_str::<Value>(json) else {
         return out;
