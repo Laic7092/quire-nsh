@@ -1,4 +1,4 @@
-import { computed, effect, Image, keymap, mount, platform, resource, signal, Text, token, untracked, View } from "nsh";
+import { cleanup, computed, effect, Image, keymap, mount, platform, resource, signal, Text, token, untracked, View } from "nsh";
 import { AlertDialog, createNavStack, Dialog, NavStack, Tab, Tabs } from "nsh/base";
 import { Icon as TabBarIcon, TabBar, type TabBarItem } from "nsh/mobile";
 import { Application, Menu } from "nsh/desktop";
@@ -14,6 +14,8 @@ import { MediaPage } from "./src/media/MediaPage";
 import { MediaDetailPage } from "./src/media/MediaDetailPage";
 import { MediaPlayerPage } from "./src/media/MediaPlayerPage";
 import { hitOfMediaEntry } from "./src/media/store";
+import { MediaMiniPlayer } from "./src/media/MediaMiniPlayer";
+import { audioChapter, audioSession, stopAudio } from "./src/media/playback";
 import { SourceBrowserHost } from "./src/discover/SourceBrowserHost";
 import { VerificationCodeHost } from "./src/discover/VerificationCodeHost";
 import type { EngineBook, EngineChapter, SourceSearchHit } from "./src/legado/types";
@@ -201,12 +203,21 @@ function App() {
   const syncSupported = platform.os !== "web" && platform.os !== "android";
   const mobile = platform.os === "ios" || platform.os === "android";
   const rootTab = activeTab;
+  const activeRouteName = computed(() => {
+    const routes = activeNav().routes();
+    return routes[routes.length - 1]?.name ?? "";
+  });
   const tabsVisible = computed(() => {
     const routes = activeNav().routes();
     const top = routes[routes.length - 1];
     if (activeTab() === 0 && top?.name === "library" && shelfSelecting()) return false;
     return top?.name === "library" || top?.name === "discover" || top?.name === "my";
   });
+  const showMiniPlayer = computed(() => {
+    const route = activeRouteName();
+    return audioSession() !== null && route !== "media-player" && route !== "reader";
+  });
+  cleanup(() => stopAudio());
 
   function selectTab(index: number) {
     const tab = index === 1 ? "discover" : index === 2 ? "my" : "library";
@@ -680,6 +691,37 @@ function App() {
     if (store.auto && syncSupported && syncConfigured(store.config)) void handleSync();
   });
 
+  function renderMediaPlayer(
+    route: Extract<Route, { name: "media-player" }>,
+  ) {
+    return (
+      <MediaPlayerPage
+        sourceId={route.sourceId}
+        sourceName={route.sourceName}
+        sourceType={route.sourceType}
+        book={route.book}
+        chapters={route.chapters}
+        index={route.index}
+        onBack={() => activeNav().pop()}
+        backLabel="返回详情"
+      />
+    );
+  }
+
+  function openMiniPlayer() {
+    const session = audioSession();
+    if (!session) return;
+    activeNav().push({
+      name: "media-player",
+      sourceId: session.sourceId,
+      sourceName: session.sourceName,
+      sourceType: session.sourceType,
+      book: session.book,
+      chapters: session.chapters,
+      index: audioChapter(),
+    });
+  }
+
   function renderReader() {
     const state = readerState();
     if (!state) {
@@ -783,6 +825,9 @@ function App() {
                       />
                     );
                   }
+                  if (route.name === "media-player") {
+                    return renderMediaPlayer(route);
+                  }
                   if (route.name === "reader") return renderReader();
                   return <View class="flex-1" />;
                 }}
@@ -872,18 +917,7 @@ function App() {
                     );
                   }
                   if (route.name === "media-player") {
-                    return (
-                      <MediaPlayerPage
-                        sourceId={route.sourceId}
-                        sourceName={route.sourceName}
-                        sourceType={route.sourceType}
-                        book={route.book}
-                        chapters={route.chapters}
-                        index={route.index}
-                        onBack={() => discoverNav.pop()}
-                        backLabel="返回详情"
-                      />
-                    );
+                    return renderMediaPlayer(route);
                   }
                   return <View class="flex-1" />;
                 }}
@@ -989,23 +1023,25 @@ function App() {
                     );
                   }
                   if (route.name === "media-player") {
-                    return (
-                      <MediaPlayerPage
-                        sourceId={route.sourceId}
-                        sourceName={route.sourceName}
-                        sourceType={route.sourceType}
-                        book={route.book}
-                        chapters={route.chapters}
-                        index={route.index}
-                        onBack={() => myNav.pop()}
-                        backLabel="返回详情"
-                      />
-                    );
+                    return renderMediaPlayer(route);
                   }
                   if (route.name === "reader") return renderReader();
                   return <View class="flex-1" />;
                 }}
               </NavStack>
+            </View>
+          </If>
+          <If when={showMiniPlayer()}>
+            <View
+              style={{
+                marginBottom: mobile
+                  ? tabsVisible()
+                    ? "calc(env(safe-area-inset-bottom) + 56px)"
+                    : "env(safe-area-inset-bottom)"
+                  : 0,
+              }}
+            >
+              <MediaMiniPlayer onOpen={openMiniPlayer} />
             </View>
           </If>
           <If when={mobile}>

@@ -12,6 +12,7 @@ import { TextButton } from "../ui/TextButton";
 import { isMobile } from "../ui/surface";
 import { DELETE_TAB_SVG, DONE_TAB_SVG, SELECT_ALL_TAB_SVG } from "../ui/tabIcons";
 import { TAB_BAR_INSET, TAB_PAGE_BOTTOM, touchRowClass } from "../ui/tokens";
+import { mediaEntryProgressText, mediaProgressPercent } from "./format";
 import {
   loadMedia,
   mediaRevision,
@@ -21,15 +22,13 @@ import {
 
 const MEDIA_MENU_POPUP = "min-w-40 rounded-xl border border-border bg-card p-1 shadow-lg";
 
-function progressText(entry: MediaEntry): string {
-  const progress = entry.progress;
-  if (!progress) return entry.sourceType === 1 ? "音频" : "视频";
-  const seconds = Math.max(0, Math.floor(progress.seconds));
-  const minutes = Math.floor(seconds / 60);
-  const rest = seconds % 60;
-  const clock = `${minutes}:${String(rest).padStart(2, "0")}`;
-  return `第 ${progress.chapter + 1} 集 · ${clock}`;
-}
+type MediaFilter = "all" | "audio" | "video";
+
+const MEDIA_FILTERS: { id: MediaFilter; label: string }[] = [
+  { id: "all", label: "全部" },
+  { id: "audio", label: "音频" },
+  { id: "video", label: "视频" },
+];
 
 function mediaMenuItems(): MenuButtonItem[] {
   return [{ id: "delete", label: "删除", icon: "trash", destructive: true }];
@@ -121,8 +120,22 @@ function MediaRow(props: {
               </Text>
             </View>
             <Text class="mt-0.5 text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
-              {progressText(props.entry())}
+              {mediaEntryProgressText(props.entry())}
             </Text>
+            <If when={Boolean(props.entry().progress?.duration)}>
+              <View
+                class="mt-1.5 overflow-hidden rounded-full"
+                style={{ height: 3, backgroundColor: token("muted") }}
+              >
+                <View
+                  style={{
+                    height: 3,
+                    width: `${mediaProgressPercent(props.entry().progress)}%`,
+                    backgroundColor: token("primary"),
+                  }}
+                />
+              </View>
+            </If>
           </View>
         </View>
       }
@@ -143,6 +156,7 @@ export function MediaPage(props: {
   const loaded = signal(false);
   const selecting = signal(false);
   const selectedIds = signal<Set<string>>(new Set());
+  const filter = signal<MediaFilter>("all");
 
   effect(() => {
     let active = true;
@@ -157,6 +171,14 @@ export function MediaPage(props: {
     };
   });
 
+  const filteredEntries = computed(() =>
+    entries().filter((entry) => {
+      const kind = filter();
+      if (kind === "all") return true;
+      if (kind === "audio") return entry.sourceType === 1;
+      return entry.sourceType !== 1;
+    }),
+  );
   const selectedEntries = computed(() =>
     entries().filter((entry) => selectedIds().has(entry.id)),
   );
@@ -317,26 +339,65 @@ export function MediaPage(props: {
             </If>
           }
         >
-          <List
-            class="flex-1"
-            testID="media-list"
-            each={entries()}
-            keyExtractor={(entry) => entry.id}
-            scrollbarInset={{ bottom: TAB_BAR_INSET + safeArea().bottom }}
-            contentStyle={{ paddingBottom: TAB_PAGE_BOTTOM + safeArea().bottom }}
-            separator={<View class="mx-4 h-px bg-border" />}
-          >
-            {(entry) => (
-              <MediaRow
-                entry={entry}
-                selecting={selecting}
-                selected={() => selectedIds().has(entry().id)}
-                onOpen={props.onOpen}
-                onToggleSelect={toggleSelected}
-                onDelete={(target) => void deleteEntries([target])}
-              />
-            )}
-          </List>
+          <View class="flex-1">
+            <View class="flex-row items-center gap-2 px-4 py-2">
+              <Each of={MEDIA_FILTERS} key={(item) => item.id}>
+                {(item) => (
+                  <View
+                    testID={`media-filter-${item().id}`}
+                    role="button"
+                    accessibilityLabel={`筛选${item().label}`}
+                    accessibilityState={{ selected: filter() === item().id }}
+                    onPress={() => filter.set(item().id)}
+                    class="rounded-full px-3 py-1 active:opacity-75"
+                    style={{
+                      backgroundColor:
+                        filter() === item().id ? token("primary") : token("muted"),
+                    }}
+                  >
+                    <Text
+                      class="text-xs font-medium"
+                      style={{
+                        color:
+                          filter() === item().id
+                            ? token("primary-foreground")
+                            : token("foreground"),
+                      }}
+                    >
+                      {item().label}
+                    </Text>
+                  </View>
+                )}
+              </Each>
+            </View>
+            <List
+              class="flex-1"
+              testID="media-list"
+              each={filteredEntries()}
+              keyExtractor={(entry) => entry.id}
+              scrollbarInset={{ bottom: TAB_BAR_INSET + safeArea().bottom }}
+              contentStyle={{ paddingBottom: TAB_PAGE_BOTTOM + safeArea().bottom }}
+              separator={<View class="mx-4 h-px bg-border" />}
+              empty={
+                <EmptyState
+                  testID="media-filter-empty"
+                  style={{ paddingVertical: 50 }}
+                  note="没有这类媒体"
+                />
+              }
+            >
+              {(entry) => (
+                <MediaRow
+                  entry={entry}
+                  selecting={selecting}
+                  selected={() => selectedIds().has(entry().id)}
+                  onOpen={props.onOpen}
+                  onToggleSelect={toggleSelected}
+                  onDelete={(target) => void deleteEntries([target])}
+                />
+              )}
+            </List>
+          </View>
         </If>
         <If when={selecting() && isMobile()}>
           <ToolBar
