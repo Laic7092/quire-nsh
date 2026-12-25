@@ -47,6 +47,7 @@ import {
   type HistoryState,
 } from "./reader/history";
 import { PagedView, ScrollView } from "quire-reader";
+import { bookDir } from "./bookStorage";
 import {
   clamp,
   externalUrl,
@@ -143,6 +144,7 @@ export function Reader(props: ReaderProps) {
   let surfaceRef: ViewRef | undefined;
   let tapSuppressedUntil = 0;
 
+  const localBookDir = props.content.online ? "" : (bookDir(props.meta.id) ?? "");
   const chapterTexts = new Map<number, ChapterPayload>();
   if (props.initialChapter !== undefined) chapterTexts.set(startChapter, props.initialChapter);
   const chapterPending = new Set<number>();
@@ -879,6 +881,7 @@ export function Reader(props: ReaderProps) {
           else={
             <PagedView
               title={props.meta.title}
+              bookDir={localBookDir}
               chaptersJson={chaptersJson()}
               chapterUpdateJson={chapterUpdateJson()}
               format={props.content.format}
@@ -906,6 +909,7 @@ export function Reader(props: ReaderProps) {
           }
         >
           <ScrollView
+            bookDir={localBookDir}
             chaptersJson={chaptersJson()}
             chapterUpdateJson={chapterUpdateJson()}
             format={props.content.format}

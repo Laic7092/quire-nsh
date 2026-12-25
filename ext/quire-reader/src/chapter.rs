@@ -7,7 +7,8 @@ use serde_json::{json, Value};
 
 use crate::measure::MeasureCoordinator;
 use crate::render::{num, RenderIndex};
-use quire_layout::model::LayoutOutput;
+use quire_content::metrics;
+use quire_layout::model::{LayoutOutput, LayoutPlan};
 
 fn escape_html(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -203,8 +204,10 @@ pub(super) struct PendingChapter {
     pub raw: Rc<ChapterText>,
     pub html: String,
     pub options: String,
+    pub plan: std::sync::Arc<LayoutPlan>,
     pub job_id: u64,
     pub sources: Vec<String>,
+    pub queued: std::time::Instant,
 }
 
 pub(super) struct ChapterStore {
@@ -345,6 +348,7 @@ pub(super) fn ensure_chapter_loaded(
     store: &Rc<RefCell<ChapterStore>>,
     measure: &MeasureCoordinator,
     image_rev: Signal<u64>,
+    book_dir: &str,
     chapters: &Value,
     format: &str,
     settings: &Value,
@@ -353,6 +357,32 @@ pub(super) fn ensure_chapter_loaded(
     height: f64,
     paginate: bool,
 ) -> EnsureOutcome {
+    let missing = !store
+        .borrow()
+        .texts
+        .get(&chapter)
+        .map(|text| !text.html.is_empty())
+        .unwrap_or(false);
+    if missing && !book_dir.is_empty() {
+        let read_start = std::time::Instant::now();
+        let read = quire_content::read_chapter_plain(book_dir, chapter);
+        metrics::record_chapter_read(&read_start);
+        let Ok((html, css)) = read else {
+            return EnsureOutcome::NeedText;
+        };
+        let total = chapters.as_array().map(|items| items.len() as i32).unwrap_or(0);
+        quire_content::prefetch(book_dir.to_string(), chapter as i32, total);
+        let text = Rc::new(ChapterText {
+            html,
+            css: css.filter(|value| !value.is_empty()),
+        });
+        let mut s = store.borrow_mut();
+        if let Some(pending) = s.pending.remove(&chapter) {
+            measure.abandon(&[pending.job_id]);
+        }
+        s.layouts.remove(&chapter);
+        s.texts.insert(chapter, text);
+    }
     let raw = {
         let s = store.borrow();
         match s.texts.get(&chapter) {
@@ -375,23 +405,21 @@ pub(super) fn ensure_chapter_loaded(
             store.borrow_mut().pending.remove(&chapter);
             measure.abandon(&[pending.job_id]);
         } else if let Some(measurements) = measure.take_ready(pending.job_id) {
-            let raw_layout = quire_layout::api::layout_measured_typed(
-                &pending.html,
-                &pending.options,
-                measurements,
-            );
+            metrics::record_measure_wait(&pending.queued);
+            let layout_start = std::time::Instant::now();
+            let raw_layout =
+                quire_layout::api::layout_planned_typed(&pending.plan, measurements);
+            metrics::record_layout_apply(&layout_start);
             store.borrow_mut().pending.remove(&chapter);
-            if let Some(raw_layout) = raw_layout {
-                install_layout(
-                    store,
-                    image_rev,
-                    chapter,
-                    raw,
-                    &pending.html,
-                    raw_layout,
-                    Some(pending.sources),
-                );
-            }
+            install_layout(
+                store,
+                image_rev,
+                chapter,
+                raw,
+                &pending.html,
+                raw_layout,
+                Some(pending.sources),
+            );
             return EnsureOutcome::Ready;
         } else {
             return EnsureOutcome::Waiting;
@@ -402,7 +430,10 @@ pub(super) fn ensure_chapter_loaded(
         let s = store.borrow();
         layout_options(settings, width, height, &sheets, &s.image_sizes, paginate)
     };
-    if let Some(request) = quire_layout::api::measure_html_typed(&html, &options) {
+    let plan_start = std::time::Instant::now();
+    let planned = quire_layout::api::measure_html_planned(&html, &options);
+    metrics::record_measure_plan(&plan_start);
+    if let Some((request, plan)) = planned {
         if !request.requests.is_empty() {
             let job_id = measure.enqueue(request);
             let sources_raw = quire_layout::api::image_sources(&html);
@@ -413,17 +444,22 @@ pub(super) fn ensure_chapter_loaded(
                     raw,
                     html,
                     options,
+                    plan,
                     job_id,
                     sources,
+                    queued: std::time::Instant::now(),
                 },
             );
             return EnsureOutcome::Waiting;
         }
-    }
-    if let Some(raw_layout) =
-        quire_layout::api::layout_measured_typed(&html, &options, std::collections::HashMap::new())
-    {
+        let layout_start = std::time::Instant::now();
+        let raw_layout = quire_layout::api::layout_planned_typed(
+            &plan,
+            std::collections::HashMap::new(),
+        );
+        metrics::record_layout_apply(&layout_start);
         install_layout(store, image_rev, chapter, raw, &html, raw_layout, None);
+        return EnsureOutcome::Ready;
     }
     EnsureOutcome::Ready
 }
@@ -448,7 +484,9 @@ fn install_layout(
         .map(|page| (page.start, page.end.max(page.start + 1.0), page.height))
         .collect::<Vec<_>>();
     let height = layout.height.max(1.0);
+    let index_start = std::time::Instant::now();
     let index = Rc::new(RenderIndex::build(&layout, &ranges));
+    metrics::record_render_index(&index_start);
     let sources = sources.unwrap_or_else(|| {
         let sources_raw = quire_layout::api::image_sources(html);
         serde_json::from_str(&sources_raw).unwrap_or_default()

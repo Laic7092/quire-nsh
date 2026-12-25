@@ -8,7 +8,7 @@ use nsh_core::prelude::blocking;
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
-use crate::epub::{parse_epub, read_epub_chapter, Archive, ArchiveIndex};
+use crate::epub::{parse_epub, read_epub_chapter_plain, Archive, ArchiveIndex};
 use crate::html::{data_url, strip_chapter_head};
 use crate::meta::{clear_meta_cache, read_meta, write_meta, Meta};
 use crate::pack::{pack_book, unpack_book};
@@ -74,11 +74,13 @@ impl<K: Eq + std::hash::Hash + Clone, V: Clone> Lru<K, V> {
     }
 }
 
-static CHAPTER_CACHE: OnceLock<Mutex<Lru<(String, u32), String>>> = OnceLock::new();
+type ChapterData = (String, Option<String>);
+
+static CHAPTER_CACHE: OnceLock<Mutex<Lru<(String, u32), ChapterData>>> = OnceLock::new();
 static RESOURCE_CACHE: OnceLock<Mutex<Lru<(String, String), Vec<u8>>>> = OnceLock::new();
 static SEARCH_CACHE: OnceLock<Mutex<Lru<(String, u32), String>>> = OnceLock::new();
 
-fn chapter_cache() -> &'static Mutex<Lru<(String, u32), String>> {
+fn chapter_cache() -> &'static Mutex<Lru<(String, u32), ChapterData>> {
     CHAPTER_CACHE.get_or_init(|| Mutex::new(Lru::new(12)))
 }
 
@@ -245,13 +247,13 @@ fn source_kind(book_dir: &str, meta: &Meta) -> &'static str {
     }
 }
 
-fn read_chapter_internal(book_dir: &str, index: u32) -> Result<String, String> {
+fn read_chapter_internal(book_dir: &str, index: u32) -> Result<ChapterData, String> {
     let meta = read_meta(book_dir)?;
     match source_kind(book_dir, &meta) {
         "epub" => {
             let path = Path::new(book_dir).join("source.epub");
             with_zip_source(book_dir, &path, |archive| {
-                read_epub_chapter(archive, &meta, index as usize)
+                read_epub_chapter_plain(archive, &meta, index as usize)
             })?
         }
         "txt" => {
@@ -272,26 +274,31 @@ fn read_chapter_internal(book_dir: &str, index: u32) -> Result<String, String> {
             file.read_exact(&mut bytes)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
             let html = txt_chapter_html_slice(&bytes, meta.encoding.as_deref());
-            serde_json::to_string(&serde_json::json!({ "html": html }))
-                .map_err(|error| error.to_string())
+            Ok((html, None))
         }
         _ => Err("不支持的书籍格式".to_string()),
     }
 }
 
-pub fn read_chapter(book_dir: String, index: i32) -> Result<String, String> {
-    let index = index.max(0) as u32;
-    let key = (book_dir.clone(), index);
+pub fn read_chapter_plain(book_dir: &str, index: u32) -> Result<ChapterData, String> {
+    let key = (book_dir.to_string(), index);
     if let Ok(mut cache) = chapter_cache().lock() {
         if let Some(value) = cache.get(&key) {
             return Ok(value);
         }
     }
-    let value = read_chapter_internal(&book_dir, index)?;
+    let value = read_chapter_internal(book_dir, index)?;
     if let Ok(mut cache) = chapter_cache().lock() {
         cache.put(key, value.clone());
     }
     Ok(value)
+}
+
+pub fn read_chapter(book_dir: String, index: i32) -> Result<String, String> {
+    let index = index.max(0) as u32;
+    let (html, css) = read_chapter_plain(&book_dir, index)?;
+    serde_json::to_string(&serde_json::json!({ "html": html, "css": css }))
+        .map_err(|error| error.to_string())
 }
 
 pub fn prefetch(book_dir: String, index: i32, total: i32) {

@@ -362,7 +362,9 @@ function App() {
         percent: 0,
         updatedAt: 0,
       };
-      const initialChapter = await loadChapter(book.id, progress.chapter).catch(() => undefined);
+      const initialChapter = content.online
+        ? await loadChapter(book.id, progress.chapter).catch(() => undefined)
+        : undefined;
       const meta = { ...book, local: true, openedAt: Date.now() };
       lastProgress = progress;
       openingReader = true;

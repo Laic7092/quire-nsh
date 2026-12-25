@@ -11,9 +11,11 @@ use crate::render::{
     anchor_y, block_y, render_page_content, selection_payload, Palette, RenderIndex,
 };
 use nsh_core::prelude::*;
+use quire_content::metrics;
 use quire_layout::model::LayoutOutput;
 use serde_json::Value;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 const ROW_PADDING_TOP: f64 = 16.0;
@@ -21,9 +23,13 @@ const ROW_PADDING_BOTTOM: f64 = 16.0;
 const DEFAULT_LAYOUT_HEIGHT: f64 = 800.0;
 const RENDER_CHUNK: f64 = 512.0;
 const RENDER_OVERSCAN: f64 = 500.0;
+const RENDER_BEHIND: f64 = 1024.0;
+const RENDER_AHEAD: f64 = 2048.0;
+const PRELOAD_DISTANCE: f64 = 3000.0;
 
 #[derive(Clone, PartialEq, Props)]
 pub struct ScrollViewProps {
+    pub book_dir: Prop<SharedString>,
     pub chapters_json: Prop<SharedString>,
     pub chapter_update_json: Prop<SharedString>,
     pub format: Prop<SharedString>,
@@ -65,6 +71,14 @@ struct ScrollRow {
     offset: f64,
 }
 
+struct ChunkSlot {
+    top: f64,
+    bottom: f64,
+    active: Signal<bool>,
+}
+
+type ChunkMap = Rc<RefCell<HashMap<u32, Rc<Vec<ChunkSlot>>>>>;
+
 struct ScrollState {
     chapter: u32,
     fraction: f64,
@@ -104,9 +118,42 @@ fn update_render_window(
     }
 }
 
+fn update_render_chunks(rows: &[ScrollRow], chunks: &ChunkMap, y: f64, viewport: f64) {
+    let lo = y - RENDER_BEHIND;
+    let hi = y + viewport.max(1.0) + RENDER_AHEAD;
+    let map = chunks.borrow();
+    for row in rows {
+        let Some(slots) = map.get(&row.chapter) else {
+            continue;
+        };
+        let content_abs = row.offset + ROW_PADDING_TOP;
+        for slot in slots.iter() {
+            let active = content_abs + slot.bottom > lo && content_abs + slot.top < hi;
+            if active && !slot.active.get_untracked() {
+                metrics::record_chunk_activation();
+                slot.active.set(true);
+            }
+        }
+    }
+    for row in rows {
+        let Some(slots) = map.get(&row.chapter) else {
+            continue;
+        };
+        let content_abs = row.offset + ROW_PADDING_TOP;
+        for slot in slots.iter() {
+            let active = content_abs + slot.bottom > lo && content_abs + slot.top < hi;
+            if !active && slot.active.get_untracked() {
+                slot.active.set(false);
+            }
+        }
+    }
+}
+
 #[component]
 pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl IntoElement {
     let rows = signal::<Vec<ScrollRow>>(Vec::new());
+    let owner = Owner::current();
+    let chunk_map: ChunkMap = Rc::new(RefCell::new(HashMap::new()));
     let list_width = signal::<f64>(0.0);
     let render_lo = signal::<f64>(0.0);
     let render_hi = signal::<f64>(0.0);
@@ -166,6 +213,8 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         let rebuild_tick = rebuild_tick;
         let render_lo = render_lo;
         let render_hi = render_hi;
+        let owner = owner;
+        let chunk_map = chunk_map.clone();
         let measure = measure.clone();
         let cx = cx;
         let scroller = scroller;
@@ -180,6 +229,7 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                 return;
             }
             let format = props.format.get_untracked().to_string();
+            let book_dir = props.book_dir.get_untracked().to_string();
             let settings_json = props.settings_json.get_untracked().to_string();
             let font_revision = props.font_revision.get_untracked();
             let img_rev = image_rev.get_untracked();
@@ -248,6 +298,7 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                     &store,
                     &measure,
                     image_rev,
+                    &book_dir,
                     &chapters,
                     &format,
                     &settings,
@@ -299,7 +350,7 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                 if s.window_hi < focus {
                     s.window_hi = focus;
                 }
-                let near_top = s.scroll_y <= 32.0 || s.want_prev;
+                let near_top = s.scroll_y <= PRELOAD_DISTANCE || s.want_prev;
                 if s.window_lo > 0 && (pending_now || near_top) {
                     let prev = s.window_lo - 1;
                     let prev_height = store
@@ -369,7 +420,7 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                         planned_y = y.max(0.0);
                     }
                 }
-                let target = planned_y + viewport_now + 600.0;
+                let target = planned_y + viewport_now + PRELOAD_DISTANCE;
                 let mut total = 0.0;
                 for ch in s.window_lo..=s.window_hi {
                     if let Some(loaded) = store.borrow().layouts.get(&ch) {
@@ -439,7 +490,29 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             if list.is_empty() {
                 return;
             }
-            rows.set(list.clone());
+            if rows.get_untracked() != list {
+                {
+                    let mut map = chunk_map.borrow_mut();
+                    map.clear();
+                    for row in &list {
+                        let layout_height =
+                            (row.height - ROW_PADDING_TOP - ROW_PADDING_BOTTOM).max(1.0);
+                        let count = ((layout_height / RENDER_CHUNK).ceil() as usize).max(1);
+                        let mut slots = Vec::with_capacity(count);
+                        for index in 0..count {
+                            let top = index as f64 * RENDER_CHUNK;
+                            let bottom = ((index + 1) as f64 * RENDER_CHUNK).min(layout_height);
+                            slots.push(ChunkSlot {
+                                top,
+                                bottom,
+                                active: owner.run(|| signal::<bool>(false)),
+                            });
+                        }
+                        map.insert(row.chapter, Rc::new(slots));
+                    }
+                }
+                rows.set(list.clone());
+            }
             if !had_pending {
                 let (sy, vp) = {
                     let s = st.borrow();
@@ -527,6 +600,11 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                 let sy = st.borrow().scroll_y;
                 update_render_window(render_lo, render_hi, sy, viewport_now);
             }
+            let final_y = {
+                let s = st.borrow();
+                s.scroll_target.unwrap_or(s.scroll_y)
+            };
+            update_render_chunks(&list, &chunk_map, final_y, viewport_now);
             if jumped && has_focus {
                 cx.emit(ScrollViewEvent::Position {
                     chapter: focus,
@@ -614,6 +692,7 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         let props = props.clone();
         let st = state.clone();
         let rows = rows;
+        let chunk_map = chunk_map.clone();
         let render_lo = render_lo;
         let render_hi = render_hi;
         let rebuild = rebuild.clone();
@@ -638,10 +717,13 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             s.scroll_y = target;
             s.scroll_target = Some(target);
             s.scroll_seq = s.scroll_seq.wrapping_add(1);
-            let near_edge = (delta > 0.0 && target >= max_y - 0.5 && s.window_hi + 1 < s.chapter_count)
-                || (delta < 0.0 && target <= 0.5 && s.window_lo > 0);
+            let near_edge = (delta > 0.0
+                && target + PRELOAD_DISTANCE >= max_y
+                && s.window_hi + 1 < s.chapter_count)
+                || (delta < 0.0 && target <= PRELOAD_DISTANCE && s.window_lo > 0);
             drop(s);
             update_render_window(render_lo, render_hi, target, viewport);
+            update_render_chunks(&list, &chunk_map, target, viewport);
             scroller.scroll_to(Point::new(px(0.0), px(target as f32)), false);
             if near_edge {
                 rebuild();
@@ -653,6 +735,7 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
         let st = state.clone();
         let scroller = scroller;
         let rows = rows;
+        let chunk_map = chunk_map.clone();
         let render_lo = render_lo;
         let render_hi = render_hi;
         let rebuild = rebuild.clone();
@@ -668,6 +751,7 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             let total: f64 = list.last().map(|r| r.offset + r.height).unwrap_or(0.0);
             let viewport = st.borrow().viewport_h.max(1.0).max(viewport_event);
             update_render_window(render_lo, render_hi, y, viewport);
+            update_render_chunks(&list, &chunk_map, y, viewport);
             let mut retry: Option<(u64, f64)> = None;
             {
                 let mut s = st.borrow_mut();
@@ -723,6 +807,7 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             let previous_y = s.last_scroll_y;
             s.last_scroll_y = y;
             s.scroll_y = y;
+            let chapter_changed = s.last_chapter != u32::MAX && s.last_chapter != row.chapter;
             s.chapter = row.chapter;
             s.fraction = local;
             if s.last_chapter != row.chapter || (local - s.last_fraction).abs() > 0.002 {
@@ -738,15 +823,15 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
             }
             let s = st.borrow();
             let _ = previous_y;
-            let near_bottom = y + viewport + 600.0 >= total;
-            let near_top = y <= 32.0;
+            let near_bottom = y + viewport + PRELOAD_DISTANCE >= total;
+            let near_top = y <= PRELOAD_DISTANCE;
             let hi = s.window_hi;
             let lo = s.window_lo;
             let count = s.chapter_count;
             let want = near_bottom && hi + 1 < count;
             let want_prev = near_top && lo > 0;
             drop(s);
-            let mut need_rebuild = false;
+            let mut need_rebuild = chapter_changed;
             {
                 let mut s = st.borrow_mut();
                 if want && !s.want_next {
@@ -807,6 +892,7 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                 .flex_col()
                 .child(dynamic({
                     let rows = rows;
+                    let chunk_map = chunk_map.clone();
                     let render_lo = render_lo;
                     let render_hi = render_hi;
                     let props = props.clone();
@@ -823,80 +909,84 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                             let layout_height = (row.height - ROW_PADDING_TOP - ROW_PADDING_BOTTOM)
                                 .max(1.0);
                             let layout_width = row.layout.width.max(1.0);
-                            let row_palette = palette.clone();
-                            let row_annotations = annotations.clone();
-                            let state = state.clone();
-                            let cx = cx;
-                            let visible = dynamic({
-                                let row = row.clone();
-                                let palette = row_palette;
-                                let annotations = row_annotations;
-                                let state = state.clone();
-                                let cx = cx;
+                            let handler_state = state.clone();
+                            let handlers = page_handlers(
                                 move || {
-                                    let abs_lo = render_lo.get();
-                                    let abs_hi = render_hi.get();
-                                    let content_abs = row.offset + ROW_PADDING_TOP;
-                                    let top = (abs_lo - content_abs).max(0.0);
-                                    let bottom = (abs_hi - content_abs).min(layout_height);
-                                    if bottom <= top {
-                                        return view().into_element();
+                                    handler_state.borrow_mut().suppress_until =
+                                        now_ms() + 350.0;
+                                },
+                                move |action| match action {
+                                    ReaderAction::Link { chapter, url } => {
+                                        cx.emit(ScrollViewEvent::Link { chapter, url });
                                     }
-                                    let handler_state = state.clone();
-                                    let handlers = page_handlers(
-                                        move || {
-                                            handler_state.borrow_mut().suppress_until =
-                                                now_ms() + 350.0;
-                                        },
-                                        move |action| match action {
-                                            ReaderAction::Link { chapter, url } => {
-                                                cx.emit(ScrollViewEvent::Link { chapter, url });
-                                            }
-                                            ReaderAction::LinkAction {
-                                                chapter,
-                                                url,
-                                                action,
-                                            } => {
-                                                cx.emit(ScrollViewEvent::LinkAction {
-                                                    chapter,
-                                                    url,
-                                                    action,
-                                                });
-                                            }
-                                            ReaderAction::Image { src, alt } => {
-                                                cx.emit(ScrollViewEvent::Image { src, alt });
-                                            }
-                                            ReaderAction::AnnotationAction { id, action } => {
-                                                cx.emit(ScrollViewEvent::AnnotationAction {
-                                                    id,
-                                                    action,
-                                                });
-                                            }
-                                        },
-                                    );
-                                    let visible = row.index.range(top, bottom);
-                                    let children = render_page_content(
-                                        &row.layout,
-                                        &visible,
-                                        top,
-                                        bottom,
-                                        &handlers,
-                                        row.chapter,
-                                        &palette,
-                                        &annotations,
-                                    );
-                                    let mut content = view()
-                                        .absolute()
-                                        .left(px(0.0))
-                                        .top(px(top as f32))
-                                        .w(px(layout_width as f32))
-                                        .h(px((bottom - top).max(1.0) as f32));
-                                    for child in children {
-                                        content = content.child(child);
+                                    ReaderAction::LinkAction {
+                                        chapter,
+                                        url,
+                                        action,
+                                    } => {
+                                        cx.emit(ScrollViewEvent::LinkAction {
+                                            chapter,
+                                            url,
+                                            action,
+                                        });
                                     }
-                                    content.into_element()
+                                    ReaderAction::Image { src, alt } => {
+                                        cx.emit(ScrollViewEvent::Image { src, alt });
+                                    }
+                                    ReaderAction::AnnotationAction { id, action } => {
+                                        cx.emit(ScrollViewEvent::AnnotationAction {
+                                            id,
+                                            action,
+                                        });
+                                    }
+                                },
+                            );
+                            let slots = chunk_map.borrow().get(&row.chapter).cloned();
+                            let mut chunk_children: Vec<AnyElement> = Vec::new();
+                            if let Some(slots) = slots {
+                                for slot in slots.iter() {
+                                    let active = slot.active;
+                                    let top = slot.top;
+                                    let bottom = slot.bottom;
+                                    let chunk_row = row.clone();
+                                    let chunk_palette = palette.clone();
+                                    let chunk_annotations = annotations.clone();
+                                    let chunk_handlers = handlers.clone();
+                                    let chunk = dynamic(move || {
+                                        if !active.get() {
+                                            return view().into_element();
+                                        }
+                                        let visible = chunk_row.index.range(top, bottom);
+                                        let children = render_page_content(
+                                            &chunk_row.layout,
+                                            &visible,
+                                            top,
+                                            bottom,
+                                            &chunk_handlers,
+                                            chunk_row.chapter,
+                                            &chunk_palette,
+                                            &chunk_annotations,
+                                        );
+                                        let mut content = view()
+                                            .absolute()
+                                            .left(px(0.0))
+                                            .top(px(top as f32))
+                                            .w(px(layout_width as f32))
+                                            .h(px((bottom - top).max(1.0) as f32));
+                                        for child in children {
+                                            content = content.child(child);
+                                        }
+                                        content.into_element()
+                                    });
+                                    chunk_children.push(chunk.into_element());
                                 }
-                            });
+                            }
+                            let content_root = view()
+                                .relative()
+                                .w(px(layout_width as f32))
+                                .h(px(layout_height as f32))
+                                .children(chunk_children)
+                                .into_element();
                             let selection_row = row.clone();
                             let selection_layout_height = layout_height;
                             let mut selectable = view()
@@ -962,7 +1052,7 @@ pub fn ScrollView(props: ScrollViewProps, cx: Scope<ScrollViewEvent>) -> impl In
                                         .relative()
                                         .w(px(layout_width as f32))
                                         .h(px(layout_height as f32))
-                                        .child(visible)
+                                        .child(content_root)
                                         .into_element(),
                                 );
                             selectable = selectable.child(row_view.into_element());

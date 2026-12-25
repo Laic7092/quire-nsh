@@ -9,9 +9,15 @@ use super::inline::{
     utf16_len, visit_inline_node, InlineCtx,
 };
 use super::json::style_json;
+use super::output::paginate_units;
+use super::plan::{
+    BlockMarkerPlan, BlockPlan, BoxPlan, ImagePlan, LayoutPlan, PlanNode, RulePlan,
+    TableCellPlan, TablePlan, TableRowPlan,
+};
 use super::style::{base_style, get_attr, Len, Settings, Style};
 use super::types::{
-    BlockOut, BoxOut, Cursor, ImageOut, InlineOut, LineOut, MarkerOut, Metrics, RequestOut, Unit,
+    BlockOut, BoxOut, Cursor, ImageOut, InlineOut, LayoutOutput, LineOut, MarkerOut, Metrics,
+    RequestOut, Unit,
 };
 
 pub(super) enum MeasureMode {
@@ -32,6 +38,9 @@ pub(super) struct Builder {
     pub(super) current_width: f64,
     pub(super) measure_mode: MeasureMode,
     pub(super) requests: Vec<RequestOut>,
+    pub(super) plan_stack: Vec<Vec<PlanNode>>,
+    pub(super) plan_roots: Vec<PlanNode>,
+    pub(super) image_seq: usize,
 }
 
 impl Builder {
@@ -49,7 +58,38 @@ impl Builder {
             current_width: width,
             measure_mode,
             requests: Vec::new(),
+            plan_stack: Vec::new(),
+            plan_roots: Vec::new(),
+            image_seq: 0,
         }
+    }
+
+    pub(super) fn plan_begin(&mut self) {
+        if self.collecting() {
+            self.plan_stack.push(Vec::new());
+        }
+    }
+
+    pub(super) fn plan_push(&mut self, node: PlanNode) {
+        if self.collecting() {
+            if let Some(frame) = self.plan_stack.last_mut() {
+                frame.push(node);
+            } else {
+                self.plan_roots.push(node);
+            }
+        }
+    }
+
+    pub(super) fn plan_end_container(&mut self, make: impl FnOnce(Vec<PlanNode>) -> PlanNode) {
+        if self.collecting() {
+            if let Some(children) = self.plan_stack.pop() {
+                self.plan_push(make(children));
+            }
+        }
+    }
+
+    pub(super) fn plan_take_frame(&mut self) -> Vec<PlanNode> {
+        self.plan_stack.pop().unwrap_or_default()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -582,8 +622,37 @@ pub(super) fn flush_inline_marked(
     let block_index = builder.block_seq;
     let id = format!("b{}", block_index + 1);
     if matches!(builder.measure_mode, MeasureMode::Collect) {
-        let _ = pending_marker.take();
+        let tag = arena.nodes[parent_id].tag.clone();
+        let keep_with_next = matches!(tag.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
         let line_height = parent_style.line_height.max(1.0);
+        let marker = pending_marker.take().map(|spec| {
+            let style_idx = builder.intern_style(&spec.style);
+            BlockMarkerPlan {
+                style: style_idx,
+                x: x - spec.width - (parent_style.font_size * 0.2).round(),
+                width: spec.width,
+                text: spec.text,
+            }
+        });
+        builder.plan_push(PlanNode::Block(BlockPlan {
+            id: id.clone(),
+            tag,
+            style: parent_style_idx,
+            x,
+            width,
+            line_height,
+            plain: plain.clone(),
+            nodes: nodes.clone(),
+            marker,
+            anchors: ctx.anchors.clone(),
+            hidden: parent_style.visibility == "hidden",
+            keep_with_next,
+            break_before: parent_style.break_before.clone(),
+            break_after: parent_style.break_after.clone(),
+            break_inside: parent_style.break_inside.clone(),
+            orphans: parent_style.orphans.max(1),
+            widows: parent_style.widows.max(1),
+        }));
         builder.requests.push(RequestOut {
             id,
             width,
@@ -738,8 +807,19 @@ pub(super) fn layout_box(
         prev_margin_bottom: 0.0,
     };
     let collecting = builder.collecting();
-    let box_index = if has_box_decoration(style) && !collecting {
-        let style_idx = builder.intern_style(style);
+    let decorated = has_box_decoration(style);
+    let box_style_idx = if decorated {
+        Some(builder.intern_style(style))
+    } else {
+        None
+    };
+    let anchor_ids: Vec<String> = get_attr(attrs, "id")
+        .or_else(|| get_attr(attrs, "name"))
+        .filter(|id| !id.is_empty())
+        .map(|id| vec![id.to_string()])
+        .unwrap_or_default();
+    let box_index = if decorated && !collecting {
+        let style_idx = box_style_idx.unwrap();
         let index = builder.boxes.len();
         builder.boxes.push(BoxOut {
             x: box_x,
@@ -754,11 +834,12 @@ pub(super) fn layout_box(
         None
     };
     if !collecting {
-        if let Some(id) = get_attr(attrs, "id").or_else(|| get_attr(attrs, "name")) {
-            if !id.is_empty() {
-                builder.anchors.push((id.to_string(), box_y));
-            }
+        for anchor_id in &anchor_ids {
+            builder.anchors.push((anchor_id.clone(), box_y));
         }
+    }
+    if collecting {
+        builder.plan_begin();
     }
     layout_children(
         node_id,
@@ -777,18 +858,51 @@ pub(super) fn layout_box(
         .height
         .map(|len| len.resolve(parent_width).max(0.0))
         .or_else(|| get_attr(&attrs, "height").and_then(|raw| attr_length(raw, parent_width)));
+    let min_height = style.min_height.map(|len| len.resolve(parent_width));
+    let max_height = style.max_height.map(|len| len.resolve(parent_width));
     let mut inner_height = explicit_height.unwrap_or(content_height);
-    if let Some(min_height) = style.min_height {
-        inner_height = inner_height.max(min_height.resolve(parent_width));
+    if let Some(min_height) = min_height {
+        inner_height = inner_height.max(min_height);
     }
-    if let Some(max_height) = style.max_height {
-        inner_height = inner_height.min(max_height.resolve(parent_width));
+    if let Some(max_height) = max_height {
+        inner_height = inner_height.min(max_height);
     }
     let pad_border_y = metrics.border_top
         + metrics.padding_top
         + metrics.padding_bottom
         + metrics.border_bottom;
     let box_height = (inner_height + pad_border_y).max(pad_border_y.min(1.0));
+    if collecting {
+        let children = builder.plan_take_frame();
+        builder.plan_push(PlanNode::Box(BoxPlan {
+            x: box_x,
+            width,
+            content_x,
+            content_width: metrics.content_width,
+            margin_top: metrics.margin_top,
+            margin_bottom: metrics.margin_bottom,
+            border_top: metrics.border_top,
+            padding_top: metrics.padding_top,
+            padding_bottom: metrics.padding_bottom,
+            border_bottom: metrics.border_bottom,
+            explicit_height,
+            min_height,
+            max_height,
+            style: box_style_idx,
+            hidden: style.visibility == "hidden",
+            anchors: anchor_ids,
+            children,
+            empty: node.children.is_empty(),
+            keep_with_next: matches!(node.tag.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6"),
+            break_before: style.break_before.clone(),
+            break_after: style.break_after.clone(),
+            break_inside: style.break_inside.clone(),
+        }));
+        builder.note_bottom(box_y, box_height);
+        cursor.y = box_y + box_height.max(1.0);
+        cursor.prev_margin_bottom = metrics.margin_bottom;
+        return;
+    }
     if let Some(index) = box_index {
         builder.boxes[index].height = box_height;
     }
@@ -874,8 +988,47 @@ pub(super) fn layout_block_image(
         + metrics.border_top
         + metrics.border_bottom;
     let collecting = builder.collecting();
+    let decorated = has_box_decoration(style);
     let style_idx = builder.intern_style(style);
-    if has_box_decoration(style) && !collecting {
+    if collecting {
+        builder.image_seq += 1;
+        let id = get_attr(attrs, "id")
+            .or_else(|| get_attr(attrs, "name"))
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("img{}", builder.image_seq));
+        let anchor_ids: Vec<String> = get_attr(attrs, "id")
+            .or_else(|| get_attr(attrs, "name"))
+            .filter(|anchor_id| !anchor_id.is_empty())
+            .map(|anchor_id| vec![anchor_id.to_string()])
+            .unwrap_or_default();
+        builder.plan_push(PlanNode::Image(ImagePlan {
+            id,
+            x: box_x,
+            outer_width,
+            draw_x,
+            draw_y_offset: metrics.border_top + metrics.padding_top,
+            draw_height,
+            width: image_width,
+            height: image_height,
+            src: src.to_string(),
+            alt: get_attr(attrs, "alt").unwrap_or("").to_string(),
+            href: link_href.map(|s| s.to_string()),
+            margin_top: metrics.margin_top,
+            margin_bottom: metrics.margin_bottom,
+            style: style_idx,
+            decorated,
+            hidden: style.visibility == "hidden",
+            anchors: anchor_ids,
+            break_before: style.break_before.clone(),
+            break_after: style.break_after.clone(),
+            avoid: style.break_inside == "avoid",
+        }));
+        builder.note_bottom(y, draw_height);
+        cursor.y = y + draw_height;
+        cursor.prev_margin_bottom = metrics.margin_bottom;
+        return;
+    }
+    if decorated {
         builder.boxes.push(BoxOut {
             x: box_x,
             y,
@@ -962,8 +1115,27 @@ pub(super) fn layout_rule(
         .max(style.height.map(|len| len.resolve(parent_width)).unwrap_or(0.0))
         .max(1.0);
     let width = (metrics.width - metrics.margin_left - metrics.margin_right).max(1.0);
-    if !builder.collecting() {
-        let style_idx = builder.intern_style(style);
+    let collecting = builder.collecting();
+    let style_idx = builder.intern_style(style);
+    if collecting {
+        builder.plan_push(PlanNode::Rule(RulePlan {
+            x: parent_x + metrics.margin_left,
+            width,
+            height,
+            margin_top: metrics.margin_top,
+            margin_bottom: metrics.margin_bottom,
+            style: style_idx,
+            hidden: style.visibility == "hidden",
+            break_before: style.break_before.clone(),
+            break_after: style.break_after.clone(),
+            avoid: style.break_inside == "avoid",
+        }));
+        builder.note_bottom(y, height);
+        cursor.y = y + height;
+        cursor.prev_margin_bottom = metrics.margin_bottom;
+        return;
+    }
+    if !collecting {
         builder.boxes.push(BoxOut {
             x: parent_x + metrics.margin_left,
             y,
@@ -1024,8 +1196,10 @@ pub(super) fn layout_table(
     let table_width = metrics.width;
     let content_x = table_x + metrics.border_left + metrics.padding_left;
     let content_width = metrics.content_width;
+    let collecting = builder.collecting();
     let style_idx = builder.intern_style(&style);
-    let table_box_index = if has_box_decoration(&style) {
+    let table_decorated = has_box_decoration(&style);
+    let table_box_index = if table_decorated && !collecting {
         let index = builder.boxes.len();
         builder.boxes.push(BoxOut {
             x: table_x,
@@ -1039,9 +1213,14 @@ pub(super) fn layout_table(
     } else {
         None
     };
-    if let Some(id) = get_attr(&attrs, "id").or_else(|| get_attr(&attrs, "name")) {
-        if !id.is_empty() {
-            builder.anchors.push((id.to_string(), table_y));
+    let table_anchors: Vec<String> = get_attr(&attrs, "id")
+        .or_else(|| get_attr(&attrs, "name"))
+        .filter(|id| !id.is_empty())
+        .map(|id| vec![id.to_string()])
+        .unwrap_or_default();
+    if !collecting {
+        for id in &table_anchors {
+            builder.anchors.push((id.clone(), table_y));
         }
     }
     struct RowInfo {
@@ -1102,6 +1281,120 @@ pub(super) fn layout_table(
         .unwrap_or(0)
         .max(1);
     let col_width = content_width / max_cols as f64;
+    if collecting {
+        let mut table_rows = Vec::new();
+        for row in &rows {
+            let row_style = node_styles.styles[row.id]
+                .clone()
+                .unwrap_or_else(|| style.clone());
+            let row_decorated = has_box_decoration(&row_style);
+            let row_style_idx = if row_decorated {
+                builder.intern_style(&row_style)
+            } else {
+                0
+            };
+            let mut cell_x = content_x;
+            let mut cells = Vec::new();
+            for cell_id in &row.cells {
+                let cell = &arena.nodes[*cell_id];
+                let cell_style = node_styles.styles[*cell_id]
+                    .clone()
+                    .unwrap_or_else(|| row_style.clone());
+                let colspan = get_attr(&cell.attrs, "colspan")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .max(1)
+                    .min(max_cols);
+                let cell_width = col_width * colspan as f64;
+                let cell_metrics = box_metrics(&cell_style, &cell.attrs, cell_width, false);
+                let cell_content_x = cell_x + cell_metrics.border_left + cell_metrics.padding_left;
+                let cell_content_y = table_y + cell_metrics.border_top + cell_metrics.padding_top;
+                let mut cell_cursor = Cursor {
+                    y: cell_content_y,
+                    prev_margin_bottom: 0.0,
+                };
+                let cell_decorated = has_box_decoration(&cell_style);
+                let cell_style_idx = if cell_decorated {
+                    builder.intern_style(&cell_style)
+                } else {
+                    0
+                };
+                builder.plan_begin();
+                layout_children(
+                    *cell_id,
+                    cell_content_x,
+                    cell_metrics.content_width,
+                    &mut cell_cursor,
+                    None,
+                    arena,
+                    node_styles,
+                    settings,
+                    builder,
+                    None,
+                );
+                let children = builder.plan_take_frame();
+                let explicit_height = cell_style
+                    .height
+                    .map(|len| len.resolve(cell_width))
+                    .unwrap_or(0.0);
+                let cell_anchors: Vec<String> = get_attr(&cell.attrs, "id")
+                    .or_else(|| get_attr(&cell.attrs, "name"))
+                    .filter(|id| !id.is_empty())
+                    .map(|id| vec![id.to_string()])
+                    .unwrap_or_default();
+                cells.push(TableCellPlan {
+                    anchors: cell_anchors,
+                    x: cell_x,
+                    width: cell_width,
+                    content_x: cell_content_x,
+                    content_width: cell_metrics.content_width,
+                    border_top: cell_metrics.border_top,
+                    padding_top: cell_metrics.padding_top,
+                    border_bottom: cell_metrics.border_bottom,
+                    padding_bottom: cell_metrics.padding_bottom,
+                    explicit_height,
+                    style: cell_style_idx,
+                    decorated: cell_decorated,
+                    hidden: cell_style.visibility == "hidden",
+                    children,
+                });
+                cell_x += cell_width;
+            }
+            table_rows.push(TableRowPlan {
+                style: row_style_idx,
+                line_height: row_style.line_height.max(1.0),
+                decorated: row_decorated,
+                hidden: row_style.visibility == "hidden",
+                anchors: Vec::new(),
+                avoid: row_style.break_inside == "avoid",
+                cells,
+            });
+        }
+        builder.plan_push(PlanNode::Table(TablePlan {
+            x: table_x,
+            width: table_width,
+            content_x,
+            content_width,
+            margin_top: metrics.margin_top,
+            margin_bottom: metrics.margin_bottom,
+            border_top: metrics.border_top,
+            padding_top: metrics.padding_top,
+            padding_bottom: metrics.padding_bottom,
+            border_bottom: metrics.border_bottom,
+            style: style_idx,
+            decorated: table_decorated,
+            hidden: style.visibility == "hidden",
+            anchors: table_anchors,
+            break_before: style.break_before.clone(),
+            break_after: style.break_after.clone(),
+            avoid: style.break_inside == "avoid",
+            rows: table_rows,
+        }));
+        builder.note_bottom(table_y, 1.0);
+        cursor.y = table_y + 1.0;
+        cursor.prev_margin_bottom = metrics.margin_bottom;
+        return;
+    }
     let mut row_y = table_y + metrics.border_top + metrics.padding_top;
     let table_avoid_group = if style.break_inside == "avoid" {
         Some(1_000_000 + builder.units.len())
@@ -1237,4 +1530,424 @@ pub(super) fn layout_table(
     builder.note_bottom(table_y, table_height);
     cursor.y = table_y + table_height;
     cursor.prev_margin_bottom = metrics.margin_bottom;
+}
+
+pub(super) fn apply_plan(
+    plan: &LayoutPlan,
+    measurements: HashMap<String, measure::MeasuredBlock>,
+) -> LayoutOutput {
+    let mut builder = Builder::new(plan.width, MeasureMode::Measured(measurements));
+    builder.styles = plan.styles.clone();
+    let mut cursor = Cursor {
+        y: 0.0,
+        prev_margin_bottom: 0.0,
+    };
+    for node in &plan.nodes {
+        replay_node(node, &mut cursor, &mut builder, plan);
+    }
+    let height = builder.max_bottom.max(1.0);
+    let pages = if plan.paginate {
+        paginate_units(&builder.units, &builder.blocks, plan.height)
+    } else {
+        Vec::new()
+    };
+    LayoutOutput {
+        width: plan.width,
+        height,
+        styles: builder.styles,
+        blocks: builder.blocks,
+        boxes: builder.boxes,
+        images: builder.images,
+        anchors: builder.anchors,
+        pages,
+        paginate: plan.paginate,
+    }
+}
+
+fn replay_node(node: &PlanNode, cursor: &mut Cursor, builder: &mut Builder, plan: &LayoutPlan) {
+    match node {
+        PlanNode::Block(block) => replay_block(block, cursor, builder, plan),
+        PlanNode::Box(container) => replay_box(container, cursor, builder, plan),
+        PlanNode::Image(image) => replay_image(image, cursor, builder),
+        PlanNode::Rule(rule) => replay_rule(rule, cursor, builder),
+        PlanNode::Table(table) => replay_table(table, cursor, builder, plan),
+    }
+}
+
+fn replay_block(block: &BlockPlan, cursor: &mut Cursor, builder: &mut Builder, plan: &LayoutPlan) {
+    let Some(style) = plan.styles.get(block.style) else {
+        return;
+    };
+    let Some((lines, height)) = builder.resolve_lines(
+        &block.id,
+        &block.plain,
+        style,
+        block.style,
+        block.width,
+        &block.nodes,
+    ) else {
+        return;
+    };
+    if lines.is_empty() {
+        return;
+    }
+    let block_y = cursor.y;
+    let block_index = builder.blocks.len();
+    let marker = block.marker.as_ref().map(|spec| MarkerOut {
+        x: spec.x,
+        y: block_y + lines.first().map(|line| line.y).unwrap_or(0.0),
+        width: spec.width,
+        text: spec.text.clone(),
+        style: spec.style,
+    });
+    builder.blocks.push(BlockOut {
+        id: block.id.clone(),
+        tag: block.tag.clone(),
+        style: block.style,
+        x: block.x,
+        y: block_y,
+        width: block.width,
+        height,
+        line_height: block.line_height,
+        lines: lines.clone(),
+        plain: block.plain.clone(),
+        nodes: block.nodes.clone(),
+        marker,
+        hidden: block.hidden,
+        keep_with_next: block.keep_with_next,
+        break_before: block.break_before.clone(),
+        break_after: block.break_after.clone(),
+        break_inside: block.break_inside.clone(),
+        orphans: block.orphans,
+        widows: block.widows,
+    });
+    for (anchor_id, offset) in &block.anchors {
+        let line = lines
+            .iter()
+            .find(|line| *offset >= line.start && *offset < line.end)
+            .or_else(|| lines.last());
+        let y = block_y + line.map(|line| line.y).unwrap_or(0.0);
+        builder.anchors.push((anchor_id.clone(), y));
+    }
+    let avoid_group = if block.break_inside == "avoid" {
+        Some(block_index)
+    } else {
+        None
+    };
+    for (line_index, line) in lines.iter().enumerate() {
+        builder.units.push(Unit {
+            line: true,
+            y: block_y + line.y,
+            height: line.height.max(1.0),
+            block: block_index,
+            line_index,
+            line_count: lines.len(),
+            char_start: line.start,
+            char_end: line.end,
+            break_before: if line_index == 0 {
+                block.break_before.clone()
+            } else {
+                "auto".to_string()
+            },
+            break_after: if line_index + 1 == lines.len() {
+                block.break_after.clone()
+            } else {
+                "auto".to_string()
+            },
+            keep_with_next: block.keep_with_next && line_index + 1 == lines.len(),
+            orphans: block.orphans,
+            widows: block.widows,
+            avoid_group,
+        });
+    }
+    builder.note_bottom(block_y, height);
+    cursor.y = block_y + height;
+    cursor.prev_margin_bottom = 0.0;
+}
+
+fn replay_box(plan_box: &BoxPlan, cursor: &mut Cursor, builder: &mut Builder, plan: &LayoutPlan) {
+    let box_y = cursor.y + cursor.prev_margin_bottom.max(plan_box.margin_top);
+    let content_y = box_y + plan_box.border_top + plan_box.padding_top;
+    let mut child_cursor = Cursor {
+        y: content_y,
+        prev_margin_bottom: 0.0,
+    };
+    for child in &plan_box.children {
+        replay_node(child, &mut child_cursor, builder, plan);
+    }
+    let content_height = (child_cursor.y - content_y).max(0.0);
+    let mut inner_height = plan_box.explicit_height.unwrap_or(content_height);
+    if let Some(min_height) = plan_box.min_height {
+        inner_height = inner_height.max(min_height);
+    }
+    if let Some(max_height) = plan_box.max_height {
+        inner_height = inner_height.min(max_height);
+    }
+    let pad_border_y = plan_box.border_top
+        + plan_box.padding_top
+        + plan_box.padding_bottom
+        + plan_box.border_bottom;
+    let box_height = (inner_height + pad_border_y).max(pad_border_y.min(1.0));
+    if let Some(style) = plan_box.style {
+        builder.boxes.push(BoxOut {
+            x: plan_box.x,
+            y: box_y,
+            width: plan_box.width,
+            height: box_height,
+            style,
+            hidden: plan_box.hidden,
+        });
+    }
+    for anchor_id in &plan_box.anchors {
+        builder.anchors.push((anchor_id.clone(), box_y));
+    }
+    if plan_box.empty && box_height > 0.5 {
+        let avoid_group = if plan_box.break_inside == "avoid" {
+            Some(1_000_000 + builder.units.len())
+        } else {
+            None
+        };
+        builder.units.push(Unit {
+            line: false,
+            y: box_y,
+            height: box_height,
+            block: usize::MAX,
+            line_index: 0,
+            line_count: 0,
+            char_start: 0,
+            char_end: 0,
+            break_before: plan_box.break_before.clone(),
+            break_after: plan_box.break_after.clone(),
+            keep_with_next: plan_box.keep_with_next,
+            orphans: 1,
+            widows: 1,
+            avoid_group,
+        });
+    }
+    builder.note_bottom(box_y, box_height);
+    cursor.y = box_y + box_height;
+    cursor.prev_margin_bottom = plan_box.margin_bottom;
+}
+
+fn replay_image(image: &ImagePlan, cursor: &mut Cursor, builder: &mut Builder) {
+    let y = cursor.y + cursor.prev_margin_bottom.max(image.margin_top);
+    if image.decorated {
+        builder.boxes.push(BoxOut {
+            x: image.x,
+            y,
+            width: image.outer_width,
+            height: image.draw_height,
+            style: image.style,
+            hidden: image.hidden,
+        });
+    }
+    for anchor_id in &image.anchors {
+        builder.anchors.push((anchor_id.clone(), y));
+    }
+    builder.images.push(ImageOut {
+        id: image.id.clone(),
+        x: image.draw_x,
+        y: y + image.draw_y_offset,
+        width: image.width,
+        height: image.height,
+        src: image.src.clone(),
+        alt: image.alt.clone(),
+        href: image.href.clone(),
+        style: image.style,
+        hidden: image.hidden,
+    });
+    let avoid_group = if image.avoid {
+        Some(1_000_000 + builder.units.len())
+    } else {
+        None
+    };
+    builder.units.push(Unit {
+        line: false,
+        y,
+        height: image.draw_height,
+        block: usize::MAX,
+        line_index: 0,
+        line_count: 0,
+        char_start: 0,
+        char_end: 0,
+        break_before: image.break_before.clone(),
+        break_after: image.break_after.clone(),
+        keep_with_next: false,
+        orphans: 1,
+        widows: 1,
+        avoid_group,
+    });
+    builder.note_bottom(y, image.draw_height);
+    cursor.y = y + image.draw_height;
+    cursor.prev_margin_bottom = image.margin_bottom;
+}
+
+fn replay_rule(rule: &RulePlan, cursor: &mut Cursor, builder: &mut Builder) {
+    let y = cursor.y + cursor.prev_margin_bottom.max(rule.margin_top);
+    builder.boxes.push(BoxOut {
+        x: rule.x,
+        y,
+        width: rule.width,
+        height: rule.height,
+        style: rule.style,
+        hidden: rule.hidden,
+    });
+    let avoid_group = if rule.avoid {
+        Some(1_000_000 + builder.units.len())
+    } else {
+        None
+    };
+    builder.units.push(Unit {
+        line: false,
+        y,
+        height: rule.height,
+        block: usize::MAX,
+        line_index: 0,
+        line_count: 0,
+        char_start: 0,
+        char_end: 0,
+        break_before: rule.break_before.clone(),
+        break_after: rule.break_after.clone(),
+        keep_with_next: false,
+        orphans: 1,
+        widows: 1,
+        avoid_group,
+    });
+    builder.note_bottom(y, rule.height);
+    cursor.y = y + rule.height;
+    cursor.prev_margin_bottom = rule.margin_bottom;
+}
+
+fn replay_table(table: &TablePlan, cursor: &mut Cursor, builder: &mut Builder, plan: &LayoutPlan) {
+    let table_y = cursor.y + cursor.prev_margin_bottom.max(table.margin_top);
+    let table_box_index = if table.decorated {
+        let index = builder.boxes.len();
+        builder.boxes.push(BoxOut {
+            x: table.x,
+            y: table_y,
+            width: table.width,
+            height: 0.0,
+            style: table.style,
+            hidden: table.hidden,
+        });
+        Some(index)
+    } else {
+        None
+    };
+    for anchor_id in &table.anchors {
+        builder.anchors.push((anchor_id.clone(), table_y));
+    }
+    let table_avoid_group = if table.avoid {
+        Some(1_000_000 + builder.units.len())
+    } else {
+        None
+    };
+    let row_count = table.rows.len();
+    let mut row_y = table_y + table.border_top + table.padding_top;
+    for (row_index, row) in table.rows.iter().enumerate() {
+        let row_box_index = if row.decorated {
+            let index = builder.boxes.len();
+            builder.boxes.push(BoxOut {
+                x: table.content_x,
+                y: row_y,
+                width: table.content_width,
+                height: 0.0,
+                style: row.style,
+                hidden: row.hidden,
+            });
+            Some(index)
+        } else {
+            None
+        };
+        let mut row_height = 0.0f64;
+        let mut cell_box_indices = Vec::new();
+        for cell in &row.cells {
+            let cell_content_y = row_y + cell.border_top + cell.padding_top;
+            let cell_box_index = if cell.decorated {
+                let index = builder.boxes.len();
+                builder.boxes.push(BoxOut {
+                    x: cell.x,
+                    y: row_y,
+                    width: cell.width,
+                    height: 0.0,
+                    style: cell.style,
+                    hidden: cell.hidden,
+                });
+                Some(index)
+            } else {
+                None
+            };
+            for anchor_id in &cell.anchors {
+                builder.anchors.push((anchor_id.clone(), row_y));
+            }
+            let mut cell_cursor = Cursor {
+                y: cell_content_y,
+                prev_margin_bottom: 0.0,
+            };
+            for child in &cell.children {
+                replay_node(child, &mut cell_cursor, builder, plan);
+            }
+            let content_height = (cell_cursor.y - cell_content_y).max(0.0);
+            let cell_height = (content_height.max(cell.explicit_height)
+                + cell.border_top
+                + cell.padding_top
+                + cell.padding_bottom
+                + cell.border_bottom)
+                .max(1.0);
+            if let Some(index) = cell_box_index {
+                builder.boxes[index].height = cell_height;
+                cell_box_indices.push(index);
+            }
+            row_height = row_height.max(cell_height);
+        }
+        if row_height <= 0.0 {
+            row_height = row.line_height.max(1.0);
+        }
+        for index in cell_box_indices {
+            builder.boxes[index].height = row_height;
+        }
+        let row_avoid = table_avoid_group.or_else(|| {
+            if row.avoid {
+                Some(1_000_000 + builder.units.len())
+            } else {
+                None
+            }
+        });
+        builder.units.push(Unit {
+            line: false,
+            y: row_y,
+            height: row_height,
+            block: usize::MAX,
+            line_index: 0,
+            line_count: 0,
+            char_start: 0,
+            char_end: 0,
+            break_before: if row_index == 0 {
+                table.break_before.clone()
+            } else {
+                "auto".to_string()
+            },
+            break_after: if row_index + 1 == row_count {
+                table.break_after.clone()
+            } else {
+                "auto".to_string()
+            },
+            keep_with_next: false,
+            orphans: 1,
+            widows: 1,
+            avoid_group: row_avoid,
+        });
+        if let Some(index) = row_box_index {
+            builder.boxes[index].height = row_height;
+        }
+        row_y += row_height;
+    }
+    let table_height =
+        (row_y - table_y + table.border_bottom + table.padding_bottom).max(1.0);
+    if let Some(index) = table_box_index {
+        builder.boxes[index].height = table_height;
+    }
+    builder.note_bottom(table_y, table_height);
+    cursor.y = table_y + table_height;
+    cursor.prev_margin_bottom = table.margin_bottom;
 }

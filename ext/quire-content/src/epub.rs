@@ -1027,6 +1027,16 @@ pub fn inline_svg_images(html: &str) -> String {
 }
 
 pub fn read_epub_chapter(archive: &mut dyn Archive, meta: &Meta, chapter_index: usize) -> Result<String, String> {
+    let (html, css) = read_epub_chapter_plain(archive, meta, chapter_index)?;
+    serde_json::to_string(&serde_json::json!({ "html": html, "css": css }))
+        .map_err(|error| error.to_string())
+}
+
+pub fn read_epub_chapter_plain(
+    archive: &mut dyn Archive,
+    meta: &Meta,
+    chapter_index: usize,
+) -> Result<(String, Option<String>), String> {
     let chapter = meta
         .chapters
         .get(chapter_index)
@@ -1074,11 +1084,7 @@ pub fn read_epub_chapter(archive: &mut dyn Archive, meta: &Meta, chapter_index: 
     }
     html = inline_svg_images(&html);
     let css = chapter_css(&mut *archive, &index, &src, &raw);
-    let payload = serde_json::json!({
-        "html": html,
-        "css": css,
-    });
-    serde_json::to_string(&payload).map_err(|error| error.to_string())
+    Ok((html, css))
 }
 
 pub fn normalize_chapter_html(html: &str) -> String {

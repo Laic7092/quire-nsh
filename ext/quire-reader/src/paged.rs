@@ -20,6 +20,7 @@ use std::rc::Rc;
 #[derive(Clone, PartialEq, Props)]
 pub struct PagedViewProps {
     pub title: Prop<SharedString>,
+    pub book_dir: Prop<SharedString>,
     pub chapters_json: Prop<SharedString>,
     pub chapter_update_json: Prop<SharedString>,
     pub format: Prop<SharedString>,
@@ -230,6 +231,7 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                 return;
             }
             let format = props.format.get_untracked().to_string();
+            let book_dir = props.book_dir.get_untracked().to_string();
             let settings_json = props.settings_json.get_untracked().to_string();
             let font_revision = props.font_revision.get_untracked();
             let img_rev = image_rev.get_untracked();
@@ -258,6 +260,7 @@ pub fn PagedView(props: PagedViewProps, cx: Scope<PagedEvent>) -> impl IntoEleme
                     &store,
                     &measure,
                     image_rev,
+                    &book_dir,
                     &chapters,
                     &format,
                     &settings,

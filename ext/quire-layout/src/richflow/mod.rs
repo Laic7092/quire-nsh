@@ -9,7 +9,8 @@ use super::measure;
 use super::split::parse_html;
 
 use self::css::{compute_styles, css_owned, parse_rules_into, NodeStyles};
-use self::layout::{layout_box, layout_children, Builder, MeasureMode};
+use self::layout::{apply_plan, layout_box, layout_children, Builder, MeasureMode};
+use self::plan::LayoutPlan;
 use self::types::{Cursor, LayoutOutput, MeasureOutput, PageOut};
 use self::output::{find_body, paginate_units, serialize_output, serialize_requests};
 use self::style::{base_style, parse_settings, Settings};
@@ -20,6 +21,7 @@ mod introspect;
 mod json;
 mod layout;
 mod output;
+pub(super) mod plan;
 mod selector;
 pub mod style;
 pub mod types;
@@ -78,7 +80,7 @@ fn prepare_chapter(html: &str, options_json: &str) -> Option<Arc<PreparedChapter
 }
 
 enum RunOutput {
-    Requests(MeasureOutput),
+    Requests(MeasureOutput, Arc<LayoutPlan>),
     Layout(LayoutOutput),
 }
 
@@ -126,13 +128,26 @@ fn run_layout(html: &str, options_json: &str, measure_mode: MeasureMode) -> Opti
     let paginate = settings.paginate;
     let page_height = settings.height;
     match builder.measure_mode {
-        MeasureMode::Collect => Some(RunOutput::Requests(MeasureOutput {
-            rich: true,
-            width,
-            height,
-            styles: builder.styles,
-            requests: builder.requests,
-        })),
+        MeasureMode::Collect => {
+            let styles = builder.styles.clone();
+            let plan = Arc::new(LayoutPlan {
+                width,
+                height: page_height,
+                paginate,
+                styles,
+                nodes: std::mem::take(&mut builder.plan_roots),
+            });
+            Some(RunOutput::Requests(
+                MeasureOutput {
+                    rich: true,
+                    width,
+                    height,
+                    styles: builder.styles,
+                    requests: builder.requests,
+                },
+                plan,
+            ))
+        }
         MeasureMode::Measured(_) => {
             let pages: Vec<PageOut> = if paginate {
                 paginate_units(&builder.units, &builder.blocks, page_height)
@@ -155,8 +170,15 @@ fn run_layout(html: &str, options_json: &str, measure_mode: MeasureMode) -> Opti
 }
 
 pub(super) fn measure_requests_typed(html: &str, options_json: &str) -> Option<MeasureOutput> {
+    measure_requests_planned(html, options_json).map(|(output, _)| output)
+}
+
+pub(super) fn measure_requests_planned(
+    html: &str,
+    options_json: &str,
+) -> Option<(MeasureOutput, Arc<LayoutPlan>)> {
     match run_layout(html, options_json, MeasureMode::Collect)? {
-        RunOutput::Requests(output) => Some(output),
+        RunOutput::Requests(output, plan) => Some((output, plan)),
         RunOutput::Layout(_) => None,
     }
 }
@@ -168,15 +190,20 @@ pub(super) fn measure_requests(html: &str, options_json: &str) -> String {
     }
 }
 
+pub(super) fn layout_planned_typed(
+    plan: &LayoutPlan,
+    measurements: HashMap<String, measure::MeasuredBlock>,
+) -> LayoutOutput {
+    apply_plan(plan, measurements)
+}
+
 pub(super) fn layout_measured_typed(
     html: &str,
     options_json: &str,
     measurements: HashMap<String, measure::MeasuredBlock>,
 ) -> Option<LayoutOutput> {
-    match run_layout(html, options_json, MeasureMode::Measured(measurements))? {
-        RunOutput::Layout(layout) => Some(layout),
-        RunOutput::Requests(_) => None,
-    }
+    let (_, plan) = measure_requests_planned(html, options_json)?;
+    Some(apply_plan(&plan, measurements))
 }
 
 pub(super) fn layout_html_measured(

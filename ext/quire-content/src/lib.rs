@@ -14,6 +14,10 @@ impl QuireContent {
         imp::available()
     }
 
+    pub fn take_metrics() -> String {
+        crate::metrics::take_json()
+    }
+
     pub async fn import_book(
         book_dir: String,
         source_path: String,
@@ -169,6 +173,9 @@ mod imp {
     pub fn read_chapter(_book_dir: String, _index: i32) -> Result<String, String> {
         Err("当前平台不支持阅读本机文件".to_string())
     }
+    pub fn read_chapter_plain(_book_dir: &str, _index: u32) -> Result<(String, Option<String>), String> {
+        Err("当前平台不支持阅读本机文件".to_string())
+    }
     pub fn prefetch(_book_dir: String, _index: i32, _total: i32) {}
     pub fn search_chapter(_book_dir: String, _index: i32) -> String {
         "null".to_string()
@@ -236,8 +243,17 @@ mod imp {
     pub fn remove_file(_path: String) {}
 }
 
+pub fn read_chapter_plain(book_dir: &str, index: u32) -> Result<(String, Option<String>), String> {
+    imp::read_chapter_plain(book_dir, index)
+}
+
+pub fn prefetch(book_dir: String, index: i32, total: i32) {
+    imp::prefetch(book_dir, index, total);
+}
+
 pub mod epub;
 pub mod html;
 pub mod meta;
+pub mod metrics;
 pub mod pack;
 pub mod txt;

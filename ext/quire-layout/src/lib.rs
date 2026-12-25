@@ -20,6 +20,23 @@ pub mod api {
         richflow::layout_html_measured(html, options_json, measurements_json)
     }
 
+    pub fn measure_html_planned(
+        html: &str,
+        options_json: &str,
+    ) -> Option<(
+        super::model::MeasureOutput,
+        std::sync::Arc<super::model::LayoutPlan>,
+    )> {
+        richflow::measure_requests_planned(html, options_json)
+    }
+
+    pub fn layout_planned_typed(
+        plan: &super::model::LayoutPlan,
+        measurements: std::collections::HashMap<String, super::model::MeasuredBlock>,
+    ) -> super::model::LayoutOutput {
+        richflow::layout_planned_typed(plan, measurements)
+    }
+
     pub fn layout_measured_typed(
         html: &str,
         options_json: &str,
@@ -44,6 +61,7 @@ pub mod model {
         BlockOut, BoxOut, FragmentOut, ImageOut, InlineOut, LayoutOutput, LineOut, MarkerOut,
         MeasureOutput, PageOut, RequestOut,
     };
+    pub use super::richflow::plan::LayoutPlan;
 }
 
 mod split {

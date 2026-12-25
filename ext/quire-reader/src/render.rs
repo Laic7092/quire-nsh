@@ -6,9 +6,12 @@ use nsh_core::platform::Os;
 use nsh_core::AccessibilityActionDef;
 use quire_layout::model::{BlockOut, InlineOut, LayoutOutput, Style};
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::str::FromStr;
+
+use quire_content::metrics;
 
 #[derive(Clone)]
 pub struct Palette {
@@ -18,6 +21,7 @@ pub struct Palette {
     pub accent: Hsla,
     pub card: Hsla,
     pub dark: bool,
+    colors: Rc<RefCell<HashMap<String, Hsla>>>,
 }
 
 impl Palette {
@@ -39,6 +43,7 @@ impl Palette {
             accent: color("accent", 0x2563eb),
             card: color("card", 0xf6f6f7),
             dark: background_raw.eq_ignore_ascii_case("#131316"),
+            colors: Rc::new(RefCell::new(HashMap::new())),
         }
     }
 
@@ -245,11 +250,21 @@ pub fn num(v: &Value, key: &str, fallback: f64) -> f64 {
 
 fn parse_color(raw: &str, palette: &Palette) -> Option<Hsla> {
     match raw {
-        "quire:foreground" => Some(palette.foreground),
-        "quire:accent" => Some(palette.accent),
-        "quire:card" => Some(palette.card),
-        _ => Hsla::from_str(raw).ok(),
+        "quire:foreground" => return Some(palette.foreground),
+        "quire:accent" => return Some(palette.accent),
+        "quire:card" => return Some(palette.card),
+        _ => {}
     }
+    if let Ok(cache) = palette.colors.try_borrow() {
+        if let Some(color) = cache.get(raw) {
+            return Some(*color);
+        }
+    }
+    let parsed = Hsla::from_str(raw).ok()?;
+    if let Ok(mut cache) = palette.colors.try_borrow_mut() {
+        cache.insert(raw.to_string(), parsed);
+    }
+    Some(parsed)
 }
 
 fn background_color(style: &Style, palette: &Palette) -> Option<Hsla> {
@@ -1403,6 +1418,7 @@ pub fn render_page_content(
     palette: &Palette,
     annotations: &Value,
 ) -> Vec<AnyElement> {
+    let render_start = std::time::Instant::now();
     let mut out: Vec<AnyElement> = Vec::new();
     let styles = &layout.styles;
     let highlights = ChapterHighlights::from_annotations(annotations, chapter, palette, layout);
@@ -1572,6 +1588,7 @@ pub fn render_page_content(
             out.push(holder.into_element());
         }
     }
+    metrics::record_render(&render_start, out.len());
     out
 }
 
