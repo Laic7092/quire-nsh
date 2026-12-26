@@ -1,4 +1,4 @@
-import { effect, Text, token, View, type ColorValue, type JSX, type ViewStyle } from "nsh";
+import { effect, platform, Text, token, View, windowSize, type ColorValue, type JSX, type ViewStyle } from "nsh";
 import { Dialog } from "nsh/base";
 import checkIcon from "../icons/check.svg";
 import closeIcon from "../icons/close.svg";
@@ -115,8 +115,13 @@ export function Sheet(props: {
       </View>
       <View
         style={{
-          flexGrow: 1,
-          flexShrink: 1,
+          ...(platform.idiom === "terminal" && props.height === "tall"
+            ? {
+                height: Math.max(160, Math.min(700, windowSize().height * 0.78) - 32),
+                flexGrow: 0,
+                flexShrink: 0,
+              }
+            : { flexGrow: 1, flexShrink: 1 }),
           paddingLeft: "env(safe-area-inset-left)",
           paddingRight: "env(safe-area-inset-right)",
         }}
