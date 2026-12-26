@@ -11,8 +11,8 @@ use super::split::parse_html;
 use self::css::{compute_styles, css_owned, parse_rules_into, NodeStyles};
 use self::layout::{apply_plan, layout_box, layout_children, Builder, MeasureMode};
 use self::plan::LayoutPlan;
-use self::types::{Cursor, LayoutOutput, MeasureOutput, PageOut};
-use self::output::{find_body, paginate_units, serialize_output, serialize_requests};
+use self::types::{Cursor, LayoutOutput, MeasureOutput};
+use self::output::{find_body, serialize_output, serialize_requests};
 use self::style::{base_style, parse_settings, Settings};
 
 mod css;
@@ -125,15 +125,11 @@ fn run_layout(html: &str, options_json: &str, measure_mode: MeasureMode) -> Opti
     }
     let height = builder.max_bottom.max(1.0);
     let width = settings.width;
-    let paginate = settings.paginate;
-    let page_height = settings.height;
     match builder.measure_mode {
         MeasureMode::Collect => {
             let styles = builder.styles.clone();
             let plan = Arc::new(LayoutPlan {
                 width,
-                height: page_height,
-                paginate,
                 styles,
                 nodes: std::mem::take(&mut builder.plan_roots),
             });
@@ -149,11 +145,6 @@ fn run_layout(html: &str, options_json: &str, measure_mode: MeasureMode) -> Opti
             ))
         }
         MeasureMode::Measured(_) => {
-            let pages: Vec<PageOut> = if paginate {
-                paginate_units(&builder.units, &builder.blocks, page_height)
-            } else {
-                Vec::new()
-            };
             Some(RunOutput::Layout(LayoutOutput {
                 width,
                 height,
@@ -162,8 +153,7 @@ fn run_layout(html: &str, options_json: &str, measure_mode: MeasureMode) -> Opti
                 boxes: builder.boxes,
                 images: builder.images,
                 anchors: builder.anchors,
-                pages,
-                paginate,
+                flow: builder.units,
             }))
         }
     }

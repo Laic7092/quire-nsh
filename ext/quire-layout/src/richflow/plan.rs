@@ -3,8 +3,6 @@ use super::types::InlineOut;
 
 pub struct LayoutPlan {
     pub(super) width: f64,
-    pub(super) height: f64,
-    pub(super) paginate: bool,
     pub(super) styles: Vec<Style>,
     pub(super) nodes: Vec<PlanNode>,
 }

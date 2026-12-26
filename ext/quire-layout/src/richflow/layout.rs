@@ -9,7 +9,6 @@ use super::inline::{
     utf16_len, visit_inline_node, InlineCtx,
 };
 use super::json::style_json;
-use super::output::paginate_units;
 use super::plan::{
     BlockMarkerPlan, BlockPlan, BoxPlan, ImagePlan, LayoutPlan, PlanNode, RulePlan,
     TableCellPlan, TablePlan, TableRowPlan,
@@ -740,8 +739,6 @@ pub(super) fn flush_inline_marked(
             block: block_index,
             line_index,
             line_count: lines.len(),
-            char_start: line.start,
-            char_end: line.end,
             break_before: if line_index == 0 {
                 break_before.clone()
             } else {
@@ -919,8 +916,6 @@ pub(super) fn layout_box(
             block: usize::MAX,
             line_index: 0,
             line_count: 0,
-            char_start: 0,
-            char_end: 0,
             break_before: style.break_before.clone(),
             break_after: style.break_after.clone(),
             keep_with_next: matches!(node.tag.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6"),
@@ -1075,8 +1070,6 @@ pub(super) fn layout_block_image(
         block: usize::MAX,
         line_index: 0,
         line_count: 0,
-        char_start: 0,
-        char_end: 0,
         break_before: style.break_before.clone(),
         break_after: style.break_after.clone(),
         keep_with_next: false,
@@ -1156,8 +1149,6 @@ pub(super) fn layout_rule(
             block: usize::MAX,
             line_index: 0,
             line_count: 0,
-            char_start: 0,
-            char_end: 0,
             break_before: style.break_before.clone(),
             break_after: style.break_after.clone(),
             keep_with_next: false,
@@ -1509,8 +1500,6 @@ pub(super) fn layout_table(
             block: usize::MAX,
             line_index: 0,
             line_count: 0,
-            char_start: 0,
-            char_end: 0,
             break_before: if row_index == 0 { style.break_before.clone() } else { "auto".to_string() },
             break_after: if row_index + 1 == row_count { style.break_after.clone() } else { "auto".to_string() },
             keep_with_next: false,
@@ -1546,11 +1535,6 @@ pub(super) fn apply_plan(
         replay_node(node, &mut cursor, &mut builder, plan);
     }
     let height = builder.max_bottom.max(1.0);
-    let pages = if plan.paginate {
-        paginate_units(&builder.units, &builder.blocks, plan.height)
-    } else {
-        Vec::new()
-    };
     LayoutOutput {
         width: plan.width,
         height,
@@ -1559,8 +1543,7 @@ pub(super) fn apply_plan(
         boxes: builder.boxes,
         images: builder.images,
         anchors: builder.anchors,
-        pages,
-        paginate: plan.paginate,
+        flow: builder.units,
     }
 }
 
@@ -1642,8 +1625,6 @@ fn replay_block(block: &BlockPlan, cursor: &mut Cursor, builder: &mut Builder, p
             block: block_index,
             line_index,
             line_count: lines.len(),
-            char_start: line.start,
-            char_end: line.end,
             break_before: if line_index == 0 {
                 block.break_before.clone()
             } else {
@@ -1714,8 +1695,6 @@ fn replay_box(plan_box: &BoxPlan, cursor: &mut Cursor, builder: &mut Builder, pl
             block: usize::MAX,
             line_index: 0,
             line_count: 0,
-            char_start: 0,
-            char_end: 0,
             break_before: plan_box.break_before.clone(),
             break_after: plan_box.break_after.clone(),
             keep_with_next: plan_box.keep_with_next,
@@ -1768,8 +1747,6 @@ fn replay_image(image: &ImagePlan, cursor: &mut Cursor, builder: &mut Builder) {
         block: usize::MAX,
         line_index: 0,
         line_count: 0,
-        char_start: 0,
-        char_end: 0,
         break_before: image.break_before.clone(),
         break_after: image.break_after.clone(),
         keep_with_next: false,
@@ -1804,8 +1781,6 @@ fn replay_rule(rule: &RulePlan, cursor: &mut Cursor, builder: &mut Builder) {
         block: usize::MAX,
         line_index: 0,
         line_count: 0,
-        char_start: 0,
-        char_end: 0,
         break_before: rule.break_before.clone(),
         break_after: rule.break_after.clone(),
         keep_with_next: false,
@@ -1920,8 +1895,6 @@ fn replay_table(table: &TablePlan, cursor: &mut Cursor, builder: &mut Builder, p
             block: usize::MAX,
             line_index: 0,
             line_count: 0,
-            char_start: 0,
-            char_end: 0,
             break_before: if row_index == 0 {
                 table.break_before.clone()
             } else {

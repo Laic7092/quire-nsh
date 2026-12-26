@@ -94,7 +94,6 @@ mod tests {
                 "card": "#f6f6f7"
             },
             "sheets": sheets,
-            "paginate": true,
             "highlights": [],
             "imageSizes": {}
         })
@@ -154,7 +153,7 @@ mod tests {
         assert_eq!(layout["blocks"].as_array().unwrap().len(), 2);
         assert_eq!(layout["blocks"][0]["height"].as_f64(), Some(62.0));
         assert_eq!(layout["blocks"][1]["height"].as_f64(), Some(62.0));
-        assert!(layout["pages"].as_array().unwrap().len() > 0);
+        assert!(layout.get("pages").is_none());
     }
 
     #[test]
@@ -230,24 +229,23 @@ mod tests {
 
     #[test]
     fn default_pagination_fills_pages_before_splitting_paragraphs() {
+        use crate::pager::page_ranges;
         let html = "<p>第一段</p><p>第二段</p>";
         let opts = options(&["body{margin:0}p{margin:0}"]);
         let requests: Value = serde_json::from_str(&api::measure_html(html, &opts)).unwrap();
-        let measured = measurements_for_counts(&requests, 31.0, &[6, 2]);
-        let raw = api::layout_html_measured(html, &opts, &measured);
-        let layout: Value = serde_json::from_str(&raw).unwrap();
-        let pages = layout["pages"].as_array().unwrap();
-        let first_end = pages[0]["end"].as_f64().unwrap() - pages[0]["start"].as_f64().unwrap();
+        let measured = parse_measurements(&measurements_for_counts(&requests, 31.0, &[6, 2]));
+        let layout = api::layout_measured_typed(html, &opts, measured).unwrap();
+        let pages = page_ranges(&layout.flow, 240.0);
+        let first_end = pages[0].end - pages[0].start;
         assert!(first_end > 200.0, "first page should keep the fitting line: {first_end}");
         assert_eq!(pages.len(), 2);
 
         let strict = options(&["body{margin:0}p{margin:0}p{orphans:2;widows:2}"]);
         let requests: Value = serde_json::from_str(&api::measure_html(html, &strict)).unwrap();
-        let measured = measurements_for_counts(&requests, 31.0, &[6, 2]);
-        let raw = api::layout_html_measured(html, &strict, &measured);
-        let layout: Value = serde_json::from_str(&raw).unwrap();
-        let pages = layout["pages"].as_array().unwrap();
-        let first_end = pages[0]["end"].as_f64().unwrap() - pages[0]["start"].as_f64().unwrap();
+        let measured = parse_measurements(&measurements_for_counts(&requests, 31.0, &[6, 2]));
+        let layout = api::layout_measured_typed(html, &strict, measured).unwrap();
+        let pages = page_ranges(&layout.flow, 240.0);
+        let first_end = pages[0].end - pages[0].start;
         assert!(first_end < 200.0, "author orphan rules should still move the line: {first_end}");
     }
 
@@ -270,9 +268,11 @@ mod tests {
             assert!(y > last, "block y must increase: {y} after {last}");
             last = y;
         }
-        let pages = layout["pages"].as_array().unwrap();
+        let typed: crate::model::LayoutOutput =
+            api::layout_measured_typed(&html, &opts, parse_measurements(&measured)).unwrap();
+        let pages = crate::pager::page_ranges(&typed.flow, 240.0);
         assert!(!pages.is_empty());
-        assert!(pages[0]["start"].as_f64().unwrap() < pages[pages.len() - 1]["start"].as_f64().unwrap());
+        assert!(pages[0].start < pages[pages.len() - 1].start);
     }
 
 }

@@ -103,8 +103,6 @@ pub struct Unit {
     pub block: usize,
     pub line_index: usize,
     pub line_count: usize,
-    pub char_start: usize,
-    pub char_end: usize,
     pub break_before: String,
     pub break_after: String,
     pub keep_with_next: bool,
@@ -147,24 +145,6 @@ pub struct Metrics {
 }
 
 #[derive(PartialEq)]
-pub struct FragmentOut {
-    pub block: usize,
-    pub start_line: usize,
-    pub end_line: usize,
-    pub start: usize,
-    pub end: usize,
-    pub line_y: f64,
-}
-
-#[derive(PartialEq)]
-pub struct PageOut {
-    pub start: f64,
-    pub end: f64,
-    pub height: f64,
-    pub fragments: Vec<FragmentOut>,
-}
-
-#[derive(PartialEq)]
 pub struct LayoutOutput {
     pub width: f64,
     pub height: f64,
@@ -173,8 +153,7 @@ pub struct LayoutOutput {
     pub boxes: Vec<BoxOut>,
     pub images: Vec<ImageOut>,
     pub anchors: Vec<(String, f64)>,
-    pub pages: Vec<PageOut>,
-    pub paginate: bool,
+    pub flow: Vec<Unit>,
 }
 
 impl Default for LayoutOutput {
@@ -187,8 +166,7 @@ impl Default for LayoutOutput {
             boxes: Vec::new(),
             images: Vec::new(),
             anchors: Vec::new(),
-            pages: Vec::new(),
-            paginate: false,
+            flow: Vec::new(),
         }
     }
 }

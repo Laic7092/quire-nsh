@@ -46,7 +46,7 @@ import {
   type HistoryEntry,
   type HistoryState,
 } from "./reader/history";
-import { PagedView, ScrollView } from "quire-reader";
+import { ReaderView } from "quire-reader";
 import { bookDir } from "./bookStorage";
 import {
   clamp,
@@ -118,8 +118,13 @@ export function Reader(props: ReaderProps) {
   const historyCanForward = computed(
     () => historyState().index < historyState().entries.length - 1,
   );
-  const pagedTap = signal<{ seq: number; x: number }>({ seq: 0, x: 0 });
-  const scrollBy = signal<{ seq: number; delta: number }>({ seq: 0, delta: 0 });
+  const command = signal<{
+    seq: number;
+    kind: "scroll" | "turn" | "tap";
+    delta?: number;
+    dir?: number;
+    x?: number;
+  }>({ seq: 0, kind: "scroll" });
   const tocOpen = signal(false);
   const settingsOpen = signal(false);
   const annotations = signal<BookAnnotation[]>([]);
@@ -228,8 +233,7 @@ export function Reader(props: ReaderProps) {
   });
   const paletteJson = computed(() => JSON.stringify(palette()));
   const jumpJson = computed(() => JSON.stringify(jump()));
-  const pagedTapJson = computed(() => JSON.stringify(pagedTap()));
-  const scrollByJson = computed(() => JSON.stringify(scrollBy()));
+  const commandJson = computed(() => JSON.stringify(command()));
   const annotationsJson = computed(() => JSON.stringify(displayAnnotations()));
   const settingsJson = computed(() =>
     JSON.stringify({
@@ -475,7 +479,7 @@ export function Reader(props: ReaderProps) {
   function handleTap(x: number) {
     if (Date.now() < tapSuppressedUntil) return;
     if (mode() === "paged") {
-      pagedTap.set({ seq: pagedTap().seq + 1, x });
+      command.set({ seq: command().seq + 1, kind: "tap", x });
       return;
     }
     chrome.set(!chrome());
@@ -493,15 +497,15 @@ export function Reader(props: ReaderProps) {
   }
 
   function turnPage(delta: number) {
-    const width = surfaceWidth() > 1 ? surfaceWidth() : 1000;
-    pagedTap.set({
-      seq: pagedTap().seq + 1,
-      x: delta < 0 ? 1 : width - 1,
+    command.set({
+      seq: command().seq + 1,
+      kind: "turn",
+      dir: delta < 0 ? -1 : 1,
     });
   }
 
   function scrollByViewport(delta: number) {
-    scrollBy.set({ seq: scrollBy().seq + 1, delta });
+    command.set({ seq: command().seq + 1, kind: "scroll", delta });
   }
 
   effect(() => {
@@ -888,60 +892,33 @@ export function Reader(props: ReaderProps) {
         }}
         onPress={(event) => handleTap(event.position.x)}
       >
-        <If
-          when={mode() === "scroll"}
-          else={
-            <PagedView
-              title={props.meta.title}
-              bookDir={localBookDir}
-              chaptersJson={chaptersJson()}
-              chapterUpdateJson={chapterUpdateJson()}
-              format={props.content.format}
-              settingsJson={settingsJson()}
-              paletteJson={paletteJson()}
-              annotationsJson={annotationsJson()}
-              jumpJson={jumpJson()}
-              fontRevision={fontRevision()}
-              tapJson={pagedTapJson()}
-              onNeedChapter={({ chapter: index }) => source.ensure(index)}
-              onPosition={reportPosition}
-              onLink={({ chapter: from, url }) => handleLink(from, url)}
-              onLinkAction={({ chapter: from, url, action }) => handleLinkAction(from, url, action)}
-              onImage={(image) => preview.set(image)}
-              onSelection={(info) => reportSelection(info)}
-              onHighlight={({ chapter: index }) => addHighlight(index)}
-              onNote={({ chapter: index }) => startNote(index)}
-              onAnnotationAction={({ id, action }) => handleAnnotationAction(id, action)}
-              onTurn={() => {
-                chrome.set(false);
-                statPages += 1;
-              }}
-              onChrome={() => chrome.set(!chrome())}
-            />
-          }
-        >
-          <ScrollView
-            bookDir={localBookDir}
-            chaptersJson={chaptersJson()}
-            chapterUpdateJson={chapterUpdateJson()}
-            format={props.content.format}
-            settingsJson={settingsJson()}
-            paletteJson={paletteJson()}
-            annotationsJson={annotationsJson()}
-            jumpJson={jumpJson()}
-            scrollByJson={scrollByJson()}
-            fontRevision={fontRevision()}
-            onNeedChapter={({ chapter: index }) => source.ensure(index)}
-            onPosition={reportPosition}
-            onLink={({ chapter: from, url }) => handleLink(from, url)}
-            onLinkAction={({ chapter: from, url, action }) => handleLinkAction(from, url, action)}
-            onImage={(image) => preview.set(image)}
-            onSelection={(info) => reportSelection(info)}
-            onHighlight={({ chapter: index }) => addHighlight(index)}
-            onNote={({ chapter: index }) => startNote(index)}
-            onAnnotationAction={({ id, action }) => handleAnnotationAction(id, action)}
-          />
-        </If>
+        <ReaderView
+          title={props.meta.title}
+          bookDir={localBookDir}
+          chaptersJson={chaptersJson()}
+          chapterUpdateJson={chapterUpdateJson()}
+          format={props.content.format}
+          settingsJson={settingsJson()}
+          paletteJson={paletteJson()}
+          annotationsJson={annotationsJson()}
+          jumpJson={jumpJson()}
+          commandJson={commandJson()}
+          fontRevision={fontRevision()}
+          onNeedChapter={({ chapter: index }) => source.ensure(index)}
+          onPosition={reportPosition}
+          onLink={({ chapter: from, url }) => handleLink(from, url)}
+          onLinkAction={({ chapter: from, url, action }) => handleLinkAction(from, url, action)}
+          onImage={(image) => preview.set(image)}
+          onSelection={(info) => reportSelection(info)}
+          onHighlight={({ chapter: index }) => addHighlight(index)}
+          onNote={({ chapter: index }) => startNote(index)}
+          onAnnotationAction={({ id, action }) => handleAnnotationAction(id, action)}
+          onTurn={() => {
+            chrome.set(false);
+            statPages += 1;
+          }}
+          onChrome={() => chrome.set(!chrome())}
+        />
       </View>
 
       <ReaderTopChrome

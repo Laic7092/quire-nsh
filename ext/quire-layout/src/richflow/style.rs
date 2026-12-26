@@ -95,7 +95,6 @@ pub struct Style {
 pub struct Settings {
     pub width: f64,
     pub height: f64,
-    pub paginate: bool,
     pub font_size: f64,
     pub line_height: f64,
     pub paragraph_spacing: f64,
@@ -132,10 +131,6 @@ pub fn parse_settings(options: &Value) -> Option<Settings> {
     Some(Settings {
         width,
         height,
-        paginate: options
-            .get("paginate")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
         font_size,
         line_height,
         paragraph_spacing: num("paragraphSpacing").unwrap_or(0.0),

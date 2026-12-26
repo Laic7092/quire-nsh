@@ -140,7 +140,6 @@ pub(super) fn layout_options(
     height: f64,
     sheets: &[String],
     image_sizes: &HashMap<String, (f64, f64)>,
-    paginate: bool,
 ) -> String {
     let mut sizes = serde_json::Map::new();
     for (src, (w, h)) in image_sizes {
@@ -154,7 +153,6 @@ pub(super) fn layout_options(
         "paragraphSpacing": num(settings, "paragraphSpacing", 0.0),
         "fontFamily": settings.get("fontFamily").and_then(Value::as_str).unwrap_or("book"),
         "sheets": sheets,
-        "paginate": paginate,
         "imageSizes": sizes,
     })
     .to_string()
@@ -165,10 +163,9 @@ pub(super) fn typography_key(
     width: f64,
     height: f64,
     font_revision: u32,
-    paginate: bool,
 ) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}",
         num(settings, "fontSize", 18.0),
         num(settings, "lineHeight", 1.7),
         num(settings, "paragraphSpacing", 0.0),
@@ -179,7 +176,6 @@ pub(super) fn typography_key(
         width,
         height,
         font_revision,
-        paginate,
     )
 }
 
@@ -194,7 +190,7 @@ pub(super) struct LoadedChapter {
     pub raw: Rc<ChapterText>,
     pub layout: Rc<LayoutOutput>,
     pub index: Rc<RenderIndex>,
-    pub pages: Vec<(f64, f64, f64)>,
+    pub reference_height: f64,
     pub height: f64,
     pub sources: Vec<String>,
 }
@@ -203,7 +199,6 @@ pub(super) struct LoadedChapter {
 pub(super) struct PendingChapter {
     pub raw: Rc<ChapterText>,
     pub html: String,
-    pub options: String,
     pub plan: std::sync::Arc<LayoutPlan>,
     pub job_id: u64,
     pub sources: Vec<String>,
@@ -355,7 +350,6 @@ pub(super) fn ensure_chapter_loaded(
     chapter: u32,
     width: f64,
     height: f64,
-    paginate: bool,
 ) -> EnsureOutcome {
     let missing = !store
         .borrow()
@@ -418,6 +412,7 @@ pub(super) fn ensure_chapter_loaded(
                 raw,
                 &pending.html,
                 raw_layout,
+                height,
                 Some(pending.sources),
             );
             return EnsureOutcome::Ready;
@@ -428,7 +423,7 @@ pub(super) fn ensure_chapter_loaded(
     let (html, sheets) = chapter_html(format, &chapter_title(chapters, chapter), &raw);
     let options = {
         let s = store.borrow();
-        layout_options(settings, width, height, &sheets, &s.image_sizes, paginate)
+        layout_options(settings, width, height, &sheets, &s.image_sizes)
     };
     let plan_start = std::time::Instant::now();
     let planned = quire_layout::api::measure_html_planned(&html, &options);
@@ -443,7 +438,6 @@ pub(super) fn ensure_chapter_loaded(
                 PendingChapter {
                     raw,
                     html,
-                    options,
                     plan,
                     job_id,
                     sources,
@@ -458,7 +452,7 @@ pub(super) fn ensure_chapter_loaded(
             std::collections::HashMap::new(),
         );
         metrics::record_layout_apply(&layout_start);
-        install_layout(store, image_rev, chapter, raw, &html, raw_layout, None);
+        install_layout(store, image_rev, chapter, raw, &html, raw_layout, height, None);
         return EnsureOutcome::Ready;
     }
     EnsureOutcome::Ready
@@ -471,21 +465,12 @@ fn install_layout(
     raw: Rc<ChapterText>,
     html: &str,
     layout: LayoutOutput,
+    reference_height: f64,
     sources: Option<Vec<String>>,
 ) {
-    let ranges = layout
-        .pages
-        .iter()
-        .map(|page| (page.start, page.end))
-        .collect::<Vec<_>>();
-    let pages = layout
-        .pages
-        .iter()
-        .map(|page| (page.start, page.end.max(page.start + 1.0), page.height))
-        .collect::<Vec<_>>();
     let height = layout.height.max(1.0);
     let index_start = std::time::Instant::now();
-    let index = Rc::new(RenderIndex::build(&layout, &ranges));
+    let index = Rc::new(RenderIndex::build(&layout));
     metrics::record_render_index(&index_start);
     let sources = sources.unwrap_or_else(|| {
         let sources_raw = quire_layout::api::image_sources(html);
@@ -527,7 +512,7 @@ fn install_layout(
             raw,
             layout: Rc::new(layout),
             index,
-            pages,
+            reference_height,
             height,
             sources,
         },

@@ -1366,36 +1366,15 @@ pub struct RenderIndex {
     boxes: PrimitiveIndex,
     images: PrimitiveIndex,
     blocks: PrimitiveIndex,
-    pages: Vec<VisiblePrimitives>,
 }
 
 impl RenderIndex {
-    pub fn build(layout: &LayoutOutput, pages: &[(f64, f64)]) -> Self {
-        let boxes = PrimitiveIndex::build(layout.boxes.iter().map(|b| (b.y, b.height)));
-        let images = PrimitiveIndex::build(layout.images.iter().map(|im| (im.y, im.height)));
-        let blocks = PrimitiveIndex::build(layout.blocks.iter().map(|b| (b.y, b.height)));
-        let page_buckets = pages
-            .iter()
-            .map(|(start, end)| VisiblePrimitives {
-                boxes: boxes.range(*start, *end),
-                images: images.range(*start, *end),
-                blocks: blocks.range(*start, *end),
-            })
-            .collect();
+    pub fn build(layout: &LayoutOutput) -> Self {
         Self {
-            boxes,
-            images,
-            blocks,
-            pages: page_buckets,
+            boxes: PrimitiveIndex::build(layout.boxes.iter().map(|b| (b.y, b.height))),
+            images: PrimitiveIndex::build(layout.images.iter().map(|im| (im.y, im.height))),
+            blocks: PrimitiveIndex::build(layout.blocks.iter().map(|b| (b.y, b.height))),
         }
-    }
-
-    pub fn page(&self, page_index: usize, start: f64, end: f64) -> VisiblePrimitives {
-        self.pages.get(page_index).cloned().unwrap_or_else(|| VisiblePrimitives {
-            boxes: self.boxes.range(start, end),
-            images: self.images.range(start, end),
-            blocks: self.blocks.range(start, end),
-        })
     }
 
     pub fn range(&self, start: f64, end: f64) -> VisiblePrimitives {
@@ -1592,10 +1571,6 @@ pub fn render_page_content(
     out
 }
 
-pub fn layout_page_ranges(layout: &LayoutOutput) -> Vec<(f64, f64)> {
-    layout.pages.iter().map(|page| (page.start, page.end)).collect()
-}
-
 pub fn anchor_y(layout: &LayoutOutput, anchor: &str) -> Option<f64> {
     layout
         .anchors
@@ -1681,12 +1656,12 @@ mod tests {
             })
             .collect();
         let raw = layout_with_blocks(blocks);
-        let index = RenderIndex::build(&raw, &[(0.0, 900.0), (900.0, 1800.0)]);
+        let index = RenderIndex::build(&raw);
         let first = index.range(0.0, 1344.0);
         assert!(first.blocks.contains(&0));
         assert!(first.blocks.iter().all(|block| *block < 50));
         assert!(!first.blocks.contains(&119));
-        let second_page = index.page(1, 900.0, 1800.0);
+        let second_page = index.range(900.0, 1800.0);
         assert!(!second_page.blocks.contains(&0));
         assert!(second_page.blocks.contains(&29));
     }
