@@ -2,6 +2,7 @@ import { expect, test } from "nsh/test";
 import {
   groupSources,
   parseDownloadOptions,
+  parseSourceEntries,
   sourceExploreCategories,
   sourceKindOf,
   sourceKindLabel,
@@ -10,6 +11,8 @@ import {
   sourceSessionSupport,
   sourceTypeOf,
   sourceVariableFields,
+  sourceVariableHint,
+  sourceVariableOf,
 } from "./sources";
 import type { BookSourceEntry } from "./types";
 
@@ -182,4 +185,44 @@ test("groups sources by their group label with original indexes", () => {
     ["c", 2],
   ]);
   expect(groups[1].items.map((entry) => [entry.source.id, entry.index])).toEqual([["b", 1]]);
+});
+
+test("reads metadata for native JavaScript sources", () => {
+  const native: BookSourceEntry = {
+    id: "https://native.test",
+    name: "原生书源",
+    url: "https://native.test",
+    group: "测试",
+    enabled: true,
+    json: 'defineSource({ meta: { name: "原生书源", url: "https://native.test" } })',
+    addedAt: 1,
+    meta: {
+      kind: "native",
+      name: "原生书源",
+      url: "https://native.test",
+      group: "测试",
+      sourceType: 2,
+      loginUrl: "https://native.test/login",
+      exploreUrl: [{ title: "全部", url: "/all" }],
+      variableComment: "填写登录令牌",
+      variables: [
+        { name: "token", label: "令牌", secret: true, defaultValue: "abc" },
+        { name: "uid", label: "用户 ID", defaultValue: "" },
+      ],
+      functions: ["search", "explore"],
+    },
+  };
+  expect(sourceExploreCategories(native)).toEqual([{ title: "全部", url: "/all" }]);
+  expect(sourceTypeOf(native)).toBe(2);
+  expect(sourceKindOf(native)).toBe("comic");
+  expect(sourceLoginUrl(native)).toBe("https://native.test/login");
+  expect(sourceSessionSupport(native)).toEqual({ variable: true, cookie: true });
+  expect(sourceVariableHint(native)).toBe("填写登录令牌");
+  expect(sourceVariableOf(native)).toBe(JSON.stringify({ token: "abc", uid: "" }));
+  expect(sourceVariableFields(native)).toEqual([
+    { key: "token", value: "abc", placeholder: "令牌" },
+    { key: "uid", value: "", placeholder: "用户 ID" },
+  ]);
+  const parsed = parseSourceEntries([native]);
+  expect(parsed[0]?.meta).toEqual(native.meta);
 });

@@ -18,6 +18,10 @@ function taskModules(handler: (sourceJson: string, action: string, args: Record<
     },
     "Legado.completeTask": () => true,
     "Legado.cancelTask": () => true,
+    "Legado.execute": async (sourceJson: string, action: string, argsJson: string) =>
+      handler(sourceJson, action, JSON.parse(argsJson) as Record<string, unknown>),
+    "Legado.describeSource": "{}",
+    "Legado.events": () => "[]",
   };
 }
 
@@ -483,4 +487,68 @@ test("manages purification rules in the source manager", async () => {
 
   await app.press("id:replace-delete-0");
   await app.waitFor("id:replace-rules-empty");
+});
+
+test("imports a native JavaScript source with its declared metadata", async () => {
+  const script = 'defineSource({ meta: { name: "原生源", url: "https://native.test", type: "comic", group: "测试" }, variables: [{ name: "token", label: "令牌", defaultValue: "abc" }], async search() { return []; } })';
+  const seeded: string[] = [];
+  const app = await open("../App.tsx", {
+    platform: "linux",
+    modules: {
+      "quire-legado": {
+        ...taskModules((_sourceJson, action) => (action === "search" ? "[]" : "[]")),
+        "Legado.import": () =>
+          JSON.stringify({
+            bookSources: [],
+            bookScripts: [script],
+            rssSources: [],
+            replaceRules: [],
+            unknown: 0,
+          }),
+        "Legado.describeSource": JSON.stringify({
+          kind: "native",
+          name: "原生源",
+          url: "https://native.test",
+          group: "测试",
+          sourceType: 2,
+          exploreUrl: [{ title: "全部", url: "/all" }],
+          variables: [{ name: "token", label: "令牌", defaultValue: "abc" }],
+          functions: ["search"],
+        }),
+        "Legado.setSourceVariable": (_url: string, value: string) => {
+          seeded.push(value);
+          return "";
+        },
+        "Legado.sourceVariable": () => "",
+        "Legado.cookieHeader": () => "",
+        "Legado.setCookie": () => "",
+        "Legado.clearCookies": () => "",
+      },
+    },
+  });
+  await app.waitFor("id:library");
+  await app.press("id:tab-my");
+  await app.waitFor("id:my-page");
+  await app.press("id:my-sources");
+  await app.waitFor("id:source-manage-page");
+  await app.press("id:source-import-open");
+  await app.waitFor("id:source-import-sheet");
+  await app.type("id:source-import-input", script);
+  await app.press("id:source-import-save");
+  await app.waitUntil(() => {
+    const stored = JSON.parse(app.storage()["quire.sources"] ?? "[]") as {
+      id: string;
+      json: string;
+      meta?: { kind?: string; sourceType?: number; variables?: { name?: string }[] };
+    }[];
+    const entry = stored.find((item) => item.id === "https://native.test");
+    return (
+      entry?.json === script &&
+      entry.meta?.kind === "native" &&
+      entry.meta.sourceType === 2 &&
+      entry.meta.variables?.[0]?.name === "token"
+    );
+  });
+  await app.waitUntil(() => seeded.includes(JSON.stringify({ token: "abc" })));
+  expect(app.texts().join("\n")).toContain("原生源");
 });

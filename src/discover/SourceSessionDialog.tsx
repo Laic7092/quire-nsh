@@ -92,7 +92,7 @@ export function SourceSessionDialog(props: {
   effect(() => {
     const source = props.source();
     if (!source) return;
-    const key = `${source.id}\n${source.json}`;
+    const key = `${source.id}\n${source.updatedAt ?? 0}\n${source.json}`;
     if (loadedKey === key) return;
     loadedKey = key;
     const support = sourceSessionSupport(source);

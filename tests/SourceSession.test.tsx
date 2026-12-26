@@ -43,6 +43,9 @@ test("shows an actionable source session prompt and reads variable fields", asyn
           }),
         "Legado.completeTask": () => true,
         "Legado.cancelTask": () => true,
+        "Legado.execute": async () => {
+          throw new Error("需要先登录这个书源");
+        },
         "Legado.cookieHeader": () => "sid=secret",
         "Legado.setCookie": () => "",
         "Legado.clearCookies": () => "",
@@ -102,6 +105,8 @@ test("asks for a verification code through the host and resumes the task", async
       "quire-legado": {
         "Legado.available": () => true,
         "Legado.open": () => null,
+        "Legado.DIRECT_TASKS": false,
+        "Legado.execute": false,
         "Legado.startTask": (_sourceJson: string, action: string) => {
           const id = `task-${nextTaskId++}`;
           actions.set(id, action);
@@ -183,6 +188,7 @@ test("falls back to the source page when a cookie source has no loginUrl", async
         "Legado.nextTask": () => JSON.stringify({ status: "done", value: "[]" }),
         "Legado.completeTask": () => true,
         "Legado.cancelTask": () => true,
+        "Legado.execute": async () => "[]",
         "Legado.cookieHeader": () => "",
         "Legado.setCookie": () => "",
         "Legado.clearCookies": () => "",
@@ -221,6 +227,7 @@ test("reads variable fields from variableComment when the source has no variable
         "Legado.nextTask": () => JSON.stringify({ status: "done", value: "[]" }),
         "Legado.completeTask": () => true,
         "Legado.cancelTask": () => true,
+        "Legado.execute": async () => "[]",
         "Legado.cookieHeader": () => "",
         "Legado.setCookie": () => "",
         "Legado.clearCookies": () => "",

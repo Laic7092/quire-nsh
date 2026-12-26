@@ -3,6 +3,43 @@ import { expect, open, test } from "nsh/test";
 const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAADwAAAB4CAIAAAAhVwZfAAAAgklEQVR4nO3OAQkAIBAAMSMZyUhGNob3MFiArX3uOOv7QDpMWlo6QFpaOkBaWjpAWlo6QFpaOkBaWjpAWlo6QFpaOkBaWjpAWlo6QFpaOkBaWjpAWlo6QFpaOkBaWjpAWlo6QFpaOkBaWjpAWlo6QFpaOkBaWjpAWlo6QFpa";
 
+function comicValue(action: string): string {
+  if (action === "search" || action === "explorePage") {
+    return JSON.stringify([
+      {
+        name: "漫画书",
+        author: "作者",
+        bookUrl: "https://comic.test/book/1",
+        coverUrl: "",
+      },
+    ]);
+  }
+  if (action === "info") {
+    return JSON.stringify({
+      name: "漫画书",
+      author: "作者",
+      bookUrl: "https://comic.test/book/1",
+      coverUrl: "",
+      sourceType: 2,
+    });
+  }
+  if (action === "toc") {
+    return JSON.stringify([
+      { title: "第一话", url: "https://comic.test/book/1/1" },
+    ]);
+  }
+  if (action === "mediaContent") {
+    return JSON.stringify({
+      text: "",
+      media: [
+        { url: `data:image/png;base64,${PNG}` },
+        { url: "https://comic.test/page-2.png" },
+      ],
+    });
+  }
+  return "[]";
+}
+
 function taskModules() {
   let next = 1;
   const values = new Map<string, string>();
@@ -11,38 +48,7 @@ function taskModules() {
     "Legado.open": () => null,
     "Legado.startTask": (_sourceJson: string, action: string) => {
       const id = String(next++);
-      let value = "[]";
-      if (action === "search" || action === "explorePage") {
-        value = JSON.stringify([
-          {
-            name: "漫画书",
-            author: "作者",
-            bookUrl: "https://comic.test/book/1",
-            coverUrl: "",
-          },
-        ]);
-      } else if (action === "info") {
-        value = JSON.stringify({
-          name: "漫画书",
-          author: "作者",
-          bookUrl: "https://comic.test/book/1",
-          coverUrl: "",
-          sourceType: 2,
-        });
-      } else if (action === "toc") {
-        value = JSON.stringify([
-          { title: "第一话", url: "https://comic.test/book/1/1" },
-        ]);
-      } else if (action === "mediaContent") {
-        value = JSON.stringify({
-          text: "",
-          media: [
-            { url: `data:image/png;base64,${PNG}` },
-            { url: "https://comic.test/page-2.png" },
-          ],
-        });
-      }
-      values.set(id, value);
+      values.set(id, comicValue(action));
       return id;
     },
     "Legado.nextTask": (id: string) => {
@@ -52,6 +58,9 @@ function taskModules() {
     },
     "Legado.completeTask": () => true,
     "Legado.cancelTask": () => true,
+    "Legado.execute": async (_sourceJson: string, action: string) => comicValue(action),
+    "Legado.describeSource": "{}",
+    "Legado.events": () => "[]",
   };
 }
 

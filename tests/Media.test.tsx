@@ -18,6 +18,10 @@ function taskModules(handler: (sourceJson: string, action: string, args: Record<
     },
     "Legado.completeTask": () => true,
     "Legado.cancelTask": () => true,
+    "Legado.execute": async (sourceJson: string, action: string, argsJson: string) =>
+      handler(sourceJson, action, JSON.parse(argsJson) as Record<string, unknown>),
+    "Legado.describeSource": "{}",
+    "Legado.events": () => "[]",
   };
 }
 

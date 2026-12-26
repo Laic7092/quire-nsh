@@ -6,6 +6,7 @@ import {
   engineAvailable,
   getSourceVariable,
   importSourceText,
+  type NativeSourceImport,
   setCookieHeader,
   setSourceVariable,
 } from "./engine";
@@ -22,6 +23,8 @@ import type {
   RssSourceEntry,
   SourceDownloadOption,
   SourceEntry,
+  SourceEntryMeta,
+  SourceVariableDescription,
 } from "./types";
 
 const SOURCES_KEY = "quire.sources";
@@ -76,6 +79,7 @@ function sourceSignature(source: SourceEntry): string {
     source.group,
     source.enabled,
     source.json,
+    source.meta ?? null,
     source.addedAt ?? 0,
   ]);
 }
@@ -325,6 +329,7 @@ function rssSourceObjects(value: unknown): Record<string, unknown>[] {
 
 async function parseImport(raw: string): Promise<{
   objects: Record<string, unknown>[];
+  nativeSources: NativeSourceImport[];
   rssObjects: Record<string, unknown>[];
   replaceObjects: Record<string, unknown>[];
   unknown: number;
@@ -333,6 +338,7 @@ async function parseImport(raw: string): Promise<{
     const result = await importSourceText(raw);
     return {
       objects: result.bookSources,
+      nativeSources: result.nativeSources,
       rssObjects: result.rssSources,
       replaceObjects: result.replaceRules,
       unknown: result.unknown,
@@ -349,6 +355,7 @@ async function parseImport(raw: string): Promise<{
   const replaceObjects = replaceRuleObjects(parsed);
   return {
     objects,
+    nativeSources: [],
     rssObjects,
     replaceObjects,
     unknown:
@@ -392,7 +399,8 @@ export async function importBookSources(
   replaceSkipped: number;
   unknown: number;
 }> {
-  const { objects, rssObjects, replaceObjects, unknown } = await parseImport(text);
+  const { objects, nativeSources, rssObjects, replaceObjects, unknown } =
+    await parseImport(text);
   const existing = await loadSources();
   const ids = new Set(existing.map((source) => source.id));
   const entries: BookSourceEntry[] = [];
@@ -414,6 +422,55 @@ export async function importBookSources(
       enabled: true,
       json: JSON.stringify(source),
       addedAt: Date.now(),
+    };
+    entries.push(entry);
+    void seedSourceVariable(entry);
+  }
+  for (const item of nativeSources) {
+    const meta = item.meta as Partial<SourceEntryMeta>;
+    const url = String(meta.url ?? "").trim();
+    if (!url) continue;
+    if (ids.has(url)) {
+      skipped += 1;
+      continue;
+    }
+    ids.add(url);
+    const name = String(meta.name ?? "").trim() || url;
+    const group = String(meta.group ?? "").trim();
+    const sourceType = Number(meta.sourceType);
+    const entry: BookSourceEntry = {
+      id: url,
+      name,
+      url,
+      group,
+      enabled: true,
+      json: item.script,
+      addedAt: Date.now(),
+      meta: {
+        kind: "native",
+        name,
+        url,
+        group,
+        sourceType: Number.isFinite(sourceType) ? sourceType : 0,
+        ...(typeof meta.loginUrl === "string" && meta.loginUrl.trim()
+          ? { loginUrl: meta.loginUrl.trim() }
+          : {}),
+        ...(meta.exploreUrl !== undefined && meta.exploreUrl !== null
+          ? { exploreUrl: meta.exploreUrl }
+          : {}),
+        ...(typeof meta.comment === "string" && meta.comment.trim()
+          ? { comment: meta.comment.trim() }
+          : {}),
+        ...(typeof meta.variableComment === "string" && meta.variableComment.trim()
+          ? { variableComment: meta.variableComment.trim() }
+          : {}),
+        ...(Array.isArray(meta.variables)
+          ? { variables: meta.variables as SourceVariableDescription[] }
+          : {}),
+        ...(Array.isArray(meta.functions)
+          ? { functions: meta.functions.filter((value): value is string => typeof value === "string") }
+          : {}),
+      },
     };
     entries.push(entry);
     void seedSourceVariable(entry);
@@ -558,6 +615,7 @@ function parseCategories(raw: unknown): ExploreCategory[] {
 }
 
 export function sourceExploreCategories(source: BookSourceEntry): ExploreCategory[] {
+  if (source.meta?.kind === "native") return parseCategories(source.meta.exploreUrl);
   return parseCategories(parseSourceJson(source.json).exploreUrl);
 }
 
@@ -565,7 +623,21 @@ export function rssSortCategories(source: RssSourceEntry): ExploreCategory[] {
   return parseCategories(parseSourceJson(source.json).sortUrl);
 }
 
+function nativeVariableDefaults(source: BookSourceEntry): string {
+  const meta = source.meta;
+  if (meta?.kind !== "native") return "";
+  if (typeof meta.variable === "string") return meta.variable;
+  const value: Record<string, string> = {};
+  for (const variable of meta.variables ?? []) {
+    const name = variable.name.trim();
+    if (!name) continue;
+    value[name] = variable.defaultValue ?? "";
+  }
+  return Object.keys(value).length > 0 ? JSON.stringify(value) : "";
+}
+
 export function sourceVariableOf(source: BookSourceEntry): string {
+  if (source.meta?.kind === "native") return nativeVariableDefaults(source);
   const value = parseSourceJson(source.json).variable;
   if (typeof value === "string") return value;
   if (value && typeof value === "object") return JSON.stringify(value);
@@ -574,6 +646,15 @@ export function sourceVariableOf(source: BookSourceEntry): string {
 
 function variableCommentHints(source: BookSourceEntry): Map<string, string> {
   const hints = new Map<string, string>();
+  if (source.meta?.kind === "native") {
+    for (const variable of source.meta.variables ?? []) {
+      const name = variable.name.trim();
+      if (!name) continue;
+      const label = (variable.label ?? variable.description ?? "").trim();
+      if (label) hints.set(name, label);
+    }
+    return hints;
+  }
   const comment = parseSourceJson(source.json).variableComment;
   if (typeof comment !== "string") return hints;
   for (const block of comment.matchAll(/\{([^{}]*)\}/g)) {
@@ -634,20 +715,25 @@ export interface SourceSessionSupport {
 }
 
 export function sourceSessionSupport(source: BookSourceEntry): SourceSessionSupport {
-  const parsed = parseSourceJson(source.json);
+  const meta = source.meta?.kind === "native" ? source.meta : null;
+  const parsed = meta ? parseSourceJson("{}") : parseSourceJson(source.json);
   const raw = source.json;
   const variableValue = parsed.variable;
   const variableComment = parsed.variableComment;
   const variable =
+    (meta?.variables?.length ?? 0) > 0 ||
     (typeof variableValue === "string" && variableValue.trim().length > 0) ||
     (!!variableValue && typeof variableValue === "object") ||
     (typeof variableComment === "string" && variableComment.trim().length > 0) ||
+    (typeof meta?.variableComment === "string" && meta.variableComment.trim().length > 0) ||
     /source\.(getVariable|setVariable)\s*\(/.test(raw);
-  const loginUrl = typeof parsed.loginUrl === "string" ? parsed.loginUrl.trim() : "";
+  const loginUrl =
+    (meta ? typeof meta.loginUrl === "string" && meta.loginUrl.trim().length > 0 : false) ||
+    (typeof parsed.loginUrl === "string" && parsed.loginUrl.trim().length > 0);
   const loginUi = typeof parsed.loginUi === "string" ? parsed.loginUi.trim() : "";
   const cookie =
     parsed.enabledCookieJar === true ||
-    loginUrl.length > 0 ||
+    loginUrl ||
     loginUi.length > 0 ||
     /\b(?:cookie|source)\.(?:getCookie|setCookie|removeCookie)\s*\(/.test(raw) ||
     /\b(?:getCookie|setCookie)\s*\(/.test(raw);
@@ -660,7 +746,10 @@ export function sourceNeedsSession(source: BookSourceEntry): boolean {
 }
 
 export function sourceVariableHint(source: BookSourceEntry): string {
-  const comment = parseSourceJson(source.json).variableComment;
+  const comment =
+    source.meta?.kind === "native"
+      ? source.meta.variableComment
+      : parseSourceJson(source.json).variableComment;
   return typeof comment === "string" ? comment.trim() : "";
 }
 
@@ -681,15 +770,20 @@ export async function saveSourceSession(
   cookie: string | null,
 ): Promise<BookSourceEntry[]> {
   const list = await loadSources();
-  let updatedJson = source.json;
   let updated: BookSourceEntry = source;
   if (variable !== null) {
-    const parsed = parseSourceJson(source.json);
     const trimmed = variable.trim();
-    if (trimmed === "") delete parsed.variable;
-    else parsed.variable = trimmed;
-    updatedJson = JSON.stringify(parsed);
-    updated = { ...source, json: updatedJson };
+    if (source.meta?.kind === "native") {
+      const meta: SourceEntryMeta = { ...source.meta };
+      if (trimmed === "") delete meta.variable;
+      else meta.variable = trimmed;
+      updated = { ...source, meta };
+    } else {
+      const parsed = parseSourceJson(source.json);
+      if (trimmed === "") delete parsed.variable;
+      else parsed.variable = trimmed;
+      updated = { ...source, json: JSON.stringify(parsed) };
+    }
   }
   if (engineAvailable()) {
     if (variable !== null) {
@@ -713,7 +807,11 @@ export async function saveSourceSession(
 }
 
 export function sourceTypeOf(source: BookSourceEntry): number {
-  const value = Number(parseSourceJson(source.json).bookSourceType);
+  const value = Number(
+    source.meta?.kind === "native"
+      ? source.meta.sourceType
+      : parseSourceJson(source.json).bookSourceType,
+  );
   return Number.isFinite(value) ? value : 0;
 }
 
@@ -743,6 +841,9 @@ export function sourceTypeLabel(type: number | undefined): string {
 }
 
 export function sourceLoginUrl(source: BookSourceEntry): string | null {
+  if (source.meta?.kind === "native") {
+    return loginUrlOf({ loginUrl: source.meta.loginUrl ?? "" }, source.url);
+  }
   return loginUrlOf(parseSourceJson(source.json), source.url);
 }
 

@@ -10,9 +10,10 @@ publish = false
 nsh-core = "0.10.1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "blocking"] }
-rule-rt = { git = "https://github.com/Laic7092/rule-rt.git", rev = "02ffff99459536682e682dac698d9e070dc2113a" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate"] }
+rule-rt = { git = "https://github.com/Laic7092/rule-rt.git", rev = "bca6e12dbc1029bafb73a09eefdb30ada8d149d2" }
 encoding_rs = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }

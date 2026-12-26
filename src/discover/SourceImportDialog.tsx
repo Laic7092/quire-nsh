@@ -69,7 +69,7 @@ export function SourceImportDialog(props: {
           testID="source-import-input"
           accessibilityLabel="书源或订阅源内容"
           value={text()}
-          placeholder="粘贴书源/订阅源 JSON、链接或分享文本"
+          placeholder="粘贴书源/订阅源 JSON、JS 书源、链接或分享文本"
           autoCapitalize="none"
           autoCorrect={false}
           multiline

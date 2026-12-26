@@ -1,3 +1,27 @@
+export interface SourceVariableDescription {
+  name: string;
+  label?: string;
+  description?: string;
+  required?: boolean;
+  secret?: boolean;
+  defaultValue?: string | null;
+}
+
+export interface SourceEntryMeta {
+  kind: "native";
+  name: string;
+  url: string;
+  group: string;
+  sourceType: number;
+  loginUrl?: string | null;
+  exploreUrl?: unknown;
+  comment?: string | null;
+  variableComment?: string | null;
+  variable?: string;
+  variables?: SourceVariableDescription[];
+  functions?: string[];
+}
+
 export interface SourceEntry {
   id: string;
   name: string;
@@ -7,6 +31,7 @@ export interface SourceEntry {
   json: string;
   addedAt: number;
   updatedAt?: number;
+  meta?: SourceEntryMeta;
 }
 
 export type BookSourceEntry = SourceEntry;

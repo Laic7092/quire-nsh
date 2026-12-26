@@ -95,7 +95,19 @@ interface TaskReply {
 function sourceNameOf(sourceJson: string): string {
   const parsed = parseSourceJson(sourceJson);
   const named = typeof parsed.bookSourceName === "string" ? parsed.bookSourceName.trim() : "";
-  return named || "书源";
+  if (named) return named;
+  const api = Legado as unknown as {
+    describeSource?: (text: string) => string;
+  };
+  if (typeof api.describeSource === "function") {
+    try {
+      const described = JSON.parse(api.describeSource(sourceJson)) as { name?: string };
+      const value = typeof described.name === "string" ? described.name.trim() : "";
+      if (value) return value;
+    } catch {
+    }
+  }
+  return "书源";
 }
 
 export function parseDocumentCookies(url: string, cookieText: string): SourceCookie[] {
@@ -137,7 +149,10 @@ async function completeTask(
   );
 }
 
-async function answerTaskRequest(sourceJson: string, request: TaskRequestPayload): Promise<void> {
+async function handleTaskRequest(
+  sourceJson: string,
+  request: TaskRequestPayload,
+): Promise<Record<string, unknown> | null> {
   if (request.type === "browser" && request.request) {
     const browser = request.request;
     const marker =
@@ -159,16 +174,15 @@ async function answerTaskRequest(sourceJson: string, request: TaskRequestPayload
     });
     const captureUrl = capture?.url || url;
     if (!capture || (!capture.html && !capture.cookie)) {
-      await completeTask(request.requestId, {
+      return {
         type: "browser_error",
         message: "网页没有加载完成，已取消",
-      });
-      return;
+      };
     }
     const cookies = parseDocumentCookies(captureUrl, capture.cookie).map(
       (cookie) => `${cookie.name}=${cookie.value}`,
     );
-    await completeTask(request.requestId, {
+    return {
       type: "browser",
       response: {
         finalUrl: captureUrl,
@@ -177,23 +191,54 @@ async function answerTaskRequest(sourceJson: string, request: TaskRequestPayload
         headers: {},
         cookies,
       },
-    });
-    return;
+    };
   }
   if (request.type === "verification_code") {
     try {
       const code = await requestVerificationCode(request.imageUrl ?? "");
-      await completeTask(request.requestId, {
+      return {
         type: "verification_code",
         code,
-      });
+      };
     } catch (error) {
-      await completeTask(request.requestId, {
+      return {
         type: "verification_error",
         message: decodeLegadoError(error).message,
-      });
+      };
     }
   }
+  return null;
+}
+
+async function answerTaskRequest(sourceJson: string, request: TaskRequestPayload): Promise<void> {
+  const payload = await handleTaskRequest(sourceJson, request);
+  if (payload) await completeTask(request.requestId, payload);
+}
+
+async function executeDirect(
+  sourceJson: string,
+  action: string,
+  args: Record<string, unknown>,
+  timeoutMs: number,
+  onRequest: (requestJson: string) => Promise<string>,
+): Promise<string> {
+  const api = Legado as unknown as {
+    execute?: (
+      sourceJson: string,
+      action: string,
+      argsJson: string,
+      timeoutMs: number,
+      onRequest: (requestJson: string) => Promise<string> | string,
+    ) => Promise<string>;
+  };
+  if (typeof api.execute !== "function") throw new Error("direct execution unavailable");
+  return await api.execute(sourceJson, action, JSON.stringify(args), timeoutMs, onRequest);
+}
+
+async function taskResponse(sourceJson: string, requestJson: string): Promise<string> {
+  const request = JSON.parse(requestJson) as TaskRequestPayload;
+  const payload = await handleTaskRequest(sourceJson, request);
+  return JSON.stringify(payload ?? {});
 }
 
 async function runTask<T>(
@@ -203,6 +248,23 @@ async function runTask<T>(
   timeoutMessage: string,
   parse: (text: string) => T,
 ): Promise<T> {
+  const api = Legado as unknown as { execute?: unknown; DIRECT_TASKS?: boolean };
+  if (api.DIRECT_TASKS !== false && typeof api.execute === "function") {
+    try {
+      const raw = await invoke(
+        executeDirect(sourceJson, action, args, CALL_TIMEOUT_MS, (requestJson) =>
+          taskResponse(sourceJson, requestJson),
+        ),
+      );
+      return parse(raw);
+    } catch (error) {
+      const decoded = decodeLegadoError(error);
+      if (decoded.message.includes("timed out") || decoded.message.includes("超时")) {
+        throw new Error(timeoutMessage);
+      }
+      throw decoded;
+    }
+  }
   const taskId = await invoke(
     Promise.resolve().then(() => Legado.startTask(sourceJson, action, JSON.stringify(args))),
   );
@@ -260,10 +322,28 @@ export function cancelEngine(): void {
   }
 }
 
+export async function drainEngineEvents(): Promise<Record<string, unknown>[]> {
+  await openEngine();
+  const api = Legado as unknown as { events?: () => string };
+  if (typeof api.events !== "function") return [];
+  try {
+    const parsed = JSON.parse(invokeSync(() => api.events!())) as unknown;
+    return Array.isArray(parsed) ? (parsed as Record<string, unknown>[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export interface NativeSourceImport {
+  script: string;
+  meta: Record<string, unknown>;
+}
+
 export async function importSourceText(
   text: string,
 ): Promise<{
   bookSources: Record<string, unknown>[];
+  nativeSources: NativeSourceImport[];
   rssSources: Record<string, unknown>[];
   replaceRules: Record<string, unknown>[];
   unknown: number;
@@ -271,12 +351,29 @@ export async function importSourceText(
   await openEngine();
   const parsed = JSON.parse(await invoke(Legado.import(text))) as {
     bookSources?: Record<string, unknown>[];
+    bookScripts?: unknown[];
     rssSources?: Record<string, unknown>[];
     replaceRules?: Record<string, unknown>[];
     unknown?: number;
   };
+  const bookSources = parsed.bookSources ?? [];
+  const nativeSources: NativeSourceImport[] = [];
+  if (bookSources.length === 0 && Array.isArray(parsed.bookScripts)) {
+    const api = Legado as unknown as { describeSource?: (text: string) => string };
+    if (typeof api.describeSource === "function") {
+      for (const item of parsed.bookScripts) {
+        if (typeof item !== "string" || !item.trim()) continue;
+        const meta = JSON.parse(invokeSync(() => api.describeSource!(item))) as Record<
+          string,
+          unknown
+        >;
+        nativeSources.push({ script: item, meta });
+      }
+    }
+  }
   return {
-    bookSources: parsed.bookSources ?? [],
+    bookSources,
+    nativeSources,
     rssSources: parsed.rssSources ?? [],
     replaceRules: parsed.replaceRules ?? [],
     unknown: parsed.unknown ?? 0,
@@ -471,15 +568,12 @@ export async function fetchMediaContent(
   );
 }
 
-export async function downloadSourceFile(
-  sourceJson: string,
+function parseDownloadResult(
+  raw: string,
   url: string,
   destPath: string,
-): Promise<SourceDownloadResult> {
-  await openEngine();
-  const parsed = JSON.parse(
-    await invoke(Legado.download(sourceJson, url, destPath)),
-  ) as Partial<SourceDownloadResult>;
+): SourceDownloadResult {
+  const parsed = JSON.parse(raw) as Partial<SourceDownloadResult>;
   return {
     path: typeof parsed.path === "string" ? parsed.path : destPath,
     size: typeof parsed.size === "number" ? parsed.size : 0,
@@ -489,6 +583,32 @@ export async function downloadSourceFile(
     charset: typeof parsed.charset === "string" ? parsed.charset : "",
     url: typeof parsed.url === "string" ? parsed.url : url,
   };
+}
+
+export async function downloadSourceFile(
+  sourceJson: string,
+  url: string,
+  destPath: string,
+): Promise<SourceDownloadResult> {
+  await openEngine();
+  const api = Legado as unknown as {
+    DIRECT_TASKS?: boolean;
+    downloadInteractive?: (
+      sourceJson: string,
+      url: string,
+      destPath: string,
+      onRequest: (requestJson: string) => Promise<string> | string,
+    ) => Promise<string>;
+  };
+  if (api.DIRECT_TASKS !== false && typeof api.downloadInteractive === "function") {
+    const raw = await invoke(
+      api.downloadInteractive(sourceJson, url, destPath, (requestJson) =>
+        taskResponse(sourceJson, requestJson),
+      ),
+    );
+    return parseDownloadResult(raw, url, destPath);
+  }
+  return parseDownloadResult(await invoke(Legado.download(sourceJson, url, destPath)), url, destPath);
 }
 
 export async function importWebViewCapture(

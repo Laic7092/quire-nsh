@@ -283,6 +283,7 @@ function sourceSignature(source: SourceEntry): string {
     source.group,
     source.enabled,
     source.json,
+    source.meta ?? null,
     source.addedAt ?? 0,
     source.updatedAt ?? 0,
   ]);

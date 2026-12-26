@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rule_rt::{CookieStore, VariableStore};
+use rule_rt::{CacheStore, VariableStore};
 
 fn read_map(path: &Option<PathBuf>) -> BTreeMap<String, String> {
     path.as_ref()
@@ -77,7 +78,10 @@ impl VariableStore for PersistentVariables {
             .map(|entries| {
                 entries
                     .iter()
-                    .filter_map(|(key, value)| key.strip_prefix(&prefix).map(|name| (name.to_string(), value.clone())))
+                    .filter_map(|(key, value)| {
+                        key.strip_prefix(&prefix)
+                            .map(|name| (name.to_string(), value.clone()))
+                    })
                     .collect()
             })
             .unwrap_or_default()
@@ -131,7 +135,10 @@ impl CookieBank {
         self.entries
             .lock()
             .map(|entries| {
-                let mut pairs: Vec<&String> = entries.keys().filter(|key| key.starts_with(&prefix)).collect();
+                let mut pairs: Vec<&String> = entries
+                    .keys()
+                    .filter(|key| key.starts_with(&prefix))
+                    .collect();
                 pairs.sort();
                 pairs
                     .into_iter()
@@ -205,21 +212,210 @@ impl CookieBank {
     }
 }
 
-pub struct ScopedCookies {
-    pub source: String,
-    pub bank: Arc<CookieBank>,
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct CacheEntry {
+    value: String,
+    expires_at_ms: Option<u64>,
+    last_access: u64,
 }
 
-impl CookieStore for ScopedCookies {
-    fn cookie_header(&self, url: &str) -> String {
-        self.bank.header(&self.source, url)
+pub struct PersistentCache {
+    path: Option<PathBuf>,
+    capacity: usize,
+    entries: Mutex<BTreeMap<String, CacheEntry>>,
+    clock: Mutex<u64>,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0)
+}
+
+fn read_cache(path: &Option<PathBuf>) -> BTreeMap<String, CacheEntry> {
+    path.as_ref()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn write_cache(path: &Option<PathBuf>, map: &BTreeMap<String, CacheEntry>) {
+    let Some(path) = path else {
+        return;
+    };
+    if let Ok(text) = serde_json::to_string(map) {
+        let _ = fs::write(path, text);
+    }
+}
+
+impl PersistentCache {
+    pub fn new(dir: Option<&Path>, capacity: usize) -> Self {
+        let path = dir.map(|dir| dir.join("rule-rt-cache.json"));
+        let mut entries = read_cache(&path);
+        let now = now_ms();
+        let before = entries.len();
+        entries.retain(|_, slot| slot.expires_at_ms.is_none_or(|deadline| deadline > now));
+        if entries.len() != before {
+            write_cache(&path, &entries);
+        }
+        Self {
+            path,
+            capacity: capacity.max(1),
+            entries: Mutex::new(entries),
+            clock: Mutex::new(0),
+        }
     }
 
-    fn set_cookie(&self, url: &str, cookie: &str) {
-        self.bank.set(&self.source, url, cookie);
+    fn key(namespace: &str, key: &str) -> String {
+        format!("{namespace}\n{key}")
     }
 
-    fn clear_cookies(&self, url: &str) {
-        self.bank.clear_url(&self.source, url);
+    fn next_clock(&self) -> u64 {
+        let mut clock = self
+            .clock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *clock = clock.wrapping_add(1);
+        *clock
+    }
+}
+
+impl CacheStore for PersistentCache {
+    fn get(&self, namespace: &str, key: &str) -> Option<String> {
+        let lookup = Self::key(namespace, key);
+        let now = now_ms();
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard
+            .get(&lookup)
+            .and_then(|slot| slot.expires_at_ms)
+            .is_some_and(|deadline| deadline <= now)
+        {
+            guard.remove(&lookup);
+            write_cache(&self.path, &guard);
+            return None;
+        }
+        let clock = {
+            let mut counter = self
+                .clock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *counter = counter.wrapping_add(1);
+            *counter
+        };
+        let slot = guard.get_mut(&lookup)?;
+        slot.last_access = clock;
+        Some(slot.value.clone())
+    }
+
+    fn set(&self, namespace: &str, key: &str, value: &str, ttl: Option<Duration>) {
+        let lookup = Self::key(namespace, key);
+        let now = now_ms();
+        let clock = self.next_clock();
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.retain(|_, slot| slot.expires_at_ms.is_none_or(|deadline| deadline > now));
+        if ttl.is_some_and(|duration| duration.is_zero()) {
+            guard.remove(&lookup);
+            write_cache(&self.path, &guard);
+            return;
+        }
+        guard.insert(
+            lookup,
+            CacheEntry {
+                value: value.to_string(),
+                expires_at_ms: ttl.map(|duration| {
+                    now.saturating_add(duration.as_millis().min(u128::from(u64::MAX)) as u64)
+                }),
+                last_access: clock,
+            },
+        );
+        while guard.len() > self.capacity {
+            let Some(oldest) = guard
+                .iter()
+                .min_by_key(|(_, slot)| slot.last_access)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            guard.remove(&oldest);
+        }
+        write_cache(&self.path, &guard);
+    }
+
+    fn remove(&self, namespace: &str, key: &str) -> bool {
+        let lookup = Self::key(namespace, key);
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let removed = guard.remove(&lookup).is_some();
+        if removed {
+            write_cache(&self.path, &guard);
+        }
+        removed
+    }
+
+    fn clear(&self, namespace: &str) {
+        let prefix = format!("{namespace}\n");
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before = guard.len();
+        guard.retain(|key, _| !key.starts_with(&prefix));
+        if guard.len() != before {
+            write_cache(&self.path, &guard);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
+
+    fn temp_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "quire-legado-cache-test-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn persistent_cache_roundtrips_ttl_and_clear() {
+        let dir = temp_dir();
+        let cache = PersistentCache::new(Some(&dir), 4);
+        cache.set("source:a", "one", "1", None);
+        cache.set("source:a", "two", "2", Some(Duration::from_secs(60)));
+        cache.set("source:b", "three", "3", None);
+        assert_eq!(cache.get("source:a", "one").as_deref(), Some("1"));
+        assert_eq!(cache.get("source:a", "two").as_deref(), Some("2"));
+        assert_eq!(cache.get("source:b", "three").as_deref(), Some("3"));
+
+        let reopened = PersistentCache::new(Some(&dir), 4);
+        assert_eq!(reopened.get("source:a", "one").as_deref(), Some("1"));
+        assert_eq!(reopened.get("source:a", "two").as_deref(), Some("2"));
+
+        reopened.set("source:a", "two", "x", Some(Duration::ZERO));
+        assert_eq!(reopened.remove("source:a", "two"), false);
+        reopened.set("source:a", "expired", "x", Some(Duration::from_millis(1)));
+        std::thread::sleep(Duration::from_millis(10));
+        assert_eq!(reopened.get("source:a", "expired"), None);
+
+        reopened.clear("source:a");
+        assert_eq!(reopened.get("source:a", "one"), None);
+        assert_eq!(reopened.get("source:b", "three").as_deref(), Some("3"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
